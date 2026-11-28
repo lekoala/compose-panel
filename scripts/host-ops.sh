@@ -237,8 +237,8 @@ panel_password() {
 https_password_cleanup() {
     local result="$?"
     if [ "$rotation_complete" = 0 ]; then
-        if [ -n "$env_backup" ] && ! restore_file "$env_backup" "$ENV_FILE"; then
-            printf '  FAIL  Could not restore %s from %s.\n' "$ENV_FILE" "$env_backup" >&2
+        if [ -n "$rotation_env_backup" ] && ! restore_file "$rotation_env_backup" "$ENV_FILE"; then
+            printf '  FAIL  Could not restore %s from %s.\n' "$ENV_FILE" "$rotation_env_backup" >&2
             result=2
         fi
         if [ -n "$caddy_backup" ]; then
@@ -281,14 +281,15 @@ https_password() (
     lock_host_settings
     COMPOSE_PANEL_CADDY_LOCK_LIB=1 CADDY_MANAGED_DIR="$(dirname "$CADDYFILE")/compose-panel.d" \
         source "$REPO/deploy/caddy/with-caddy-lock.sh"
-    caddy_backup="" env_backup="" reload_attempted=0 rotation_complete=0
+    caddy_backup="" rotation_env_backup="" reload_attempted=0 rotation_complete=0
     trap https_password_cleanup EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
     acquire_caddy_lock || die "Could not acquire the Caddy configuration lock."
-    [ ! -L "$CADDYFILE" ] && [ "$(https_site "$domain")" = "$site" ] ||
+    if [ -L "$CADDYFILE" ] || [ "$(https_site "$domain")" != "$site" ]; then
         die "The site's Basic Auth configuration changed while you entered the password."
+    fi
 
     backup_file "$CADDYFILE" caddy_backup
     replace_https_hash "$address" "$user" "$old_hash" "$hash" || die "Could not update the $domain block."
@@ -319,7 +320,7 @@ https_password() (
         origin="${origin//[[:space:]]/}"
         if { [ "$origin" = "https://$domain" ] || [[ "$origin" =~ ^https://([^:]+):[0-9]+$ && "${BASH_REMATCH[1]}" = "$domain" ]]; } &&
             [ "$(env_value "$ENV_FILE" COMPOSE_PANEL_INSTALLER_PROXY_HASH || true)" = "$old_hash" ]; then
-            backup_file "$ENV_FILE" env_backup
+            backup_file "$ENV_FILE" rotation_env_backup
             set_env_key COMPOSE_PANEL_INSTALLER_PROXY_HASH "$hash"
             ok "installer proxy hash updated"
             break
@@ -356,8 +357,8 @@ managed_sites() {
     printf '  done  managed sites are %s.\n' "$state"
 }
 
-if [ "${COMPOSE_PANEL_HOST_OPS_LIB:-}" = 1 ]; then
-    return 0 2>/dev/null || exit 0
+if [[ "${BASH_SOURCE[0]}" != "$0" && "${COMPOSE_PANEL_HOST_OPS_LIB:-}" = 1 ]]; then
+    return 0
 fi
 
 case "${1:-}" in

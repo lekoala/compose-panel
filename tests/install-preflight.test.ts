@@ -131,7 +131,6 @@ describe.skipIf(process.platform !== "linux")("complete installer preflight (iso
             "head",
             "timeout",
             "cat",
-            "python3",
         ]) {
             await symlink(Bun.which(name)!, join(bin, name));
         }
@@ -257,7 +256,13 @@ printf 'STATE %s %s %s %s\\n' "$have_docker" "$have_panel" "$have_caddy" "$caddy
         );
     }
 
-    test("version preflight is read-only and refuses an unknown or malformed version", async () => {
+    test("version preflight refuses when Python is unavailable", async () => {
+        await run(0, ["--check"]);
+        await run(1, ["--check", "--version", "0.7.0"]);
+    });
+
+    test.skipIf(!Bun.which("python3"))("version preflight is read-only and refuses an unknown or malformed version", async () => {
+        await symlink(Bun.which("python3")!, join(bin, "python3"));
         await run(0, ["--check", "--version", "0.7.0"]);
         await run(1, ["--check", "--version", "0.99.99"]);
         await run(1, ["--check", "--version", "latest"]);

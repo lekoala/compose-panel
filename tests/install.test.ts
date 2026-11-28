@@ -53,7 +53,7 @@ describe.skipIf(process.platform === "win32")("host installer isolated fixtures"
         }
     });
 
-    test("pins the registered digest in the single production Compose file and reuses it", async () => {
+    test.skipIf(!Bun.which("python3"))("pins the registered digest in the single production Compose file and reuses it", async () => {
         const compose = join(dir, "compose.prod.yaml");
         const original = await Bun.file(new URL("../deploy/compose.prod.yaml", import.meta.url)).text();
         await writeFile(compose, original);
