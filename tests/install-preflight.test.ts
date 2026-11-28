@@ -17,6 +17,7 @@ const FILES = [
     "deploy/caddy/caddy-helper.socket",
     "deploy/caddy/caddy-helper@.service",
     "deploy/compose.prod.yaml",
+    "releases.json",
 ];
 const TOOLS: Record<string, string> = {
     uname: 'printf "%s\\n" "${KERNEL:-Linux}"',
@@ -130,6 +131,7 @@ describe.skipIf(process.platform !== "linux")("complete installer preflight (iso
             "head",
             "timeout",
             "cat",
+            "python3",
         ]) {
             await symlink(Bun.which(name)!, join(bin, name));
         }
@@ -254,6 +256,16 @@ printf 'STATE %s %s %s %s\\n' "$have_docker" "$have_panel" "$have_caddy" "$caddy
             0o600,
         );
     }
+
+    test("version preflight is read-only and refuses an unknown or malformed version", async () => {
+        await run(0, ["--check", "--version", "0.7.0"]);
+        await run(1, ["--check", "--version", "0.99.99"]);
+        await run(1, ["--check", "--version", "latest"]);
+        await run(1, ["--check", "--version"]);
+        await docker(true);
+        // An existing container on latest cannot be silently converted.
+        await run(1, ["--check", "--version", "0.7.0"]);
+    });
     async function docker(panel = false) {
         await tool("docker");
         env.PACKAGES = "docker-ce docker-compose-plugin";

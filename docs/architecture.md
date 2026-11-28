@@ -279,7 +279,7 @@ restore proof stay operator procedures ([ADR 0054](adr/0054-read-only-repository
 metadata-only check that reads only a SHA-256 digest, the constant-time token
 comparison, the strict request parser, the 300-second window and the durable
 bounded nonce/last-attempt record. `POST /api/managed-sites/<stack>/deploy` is
-dispatched before the browser session gate, authenticates its own bearer
+dispatched before the browser session gate, authenticates its own machine
 credential and starts the existing deploy operation under the stack lock; the
 deploy then requires the fetched ref tip to equal the requested commit. A
 bounded `GET` on the same path returns the site, ref, current release and last
@@ -294,7 +294,7 @@ nonce/timestamp request, the durable `trigger-state.json` facts (last attempt,
 last good snapshot, last verified restore, consumed nonces) and the overdue
 computation from the last-success timestamp. `POST
 /api/managed-sites/<stack>/backup` is dispatched before the browser session gate,
-authenticates its own bearer credential and starts the same backup operation as
+authenticates its own machine credential and starts the same backup operation as
 the browser button under the stack lock; a successful backup and a verified
 restore record their fact. A bounded `GET` returns the declared interval and the
 three facts. The panel runs no timer, deletes no snapshot and stores no usable

@@ -80,7 +80,7 @@ where settings and the log are.
   `/etc/apt/apt.conf.d/50unattended-upgrades` and does not rewrite it. The
   check proves the configured origins, not that updates were installed.
 - `/opt/stacks`, if absent, and the panel from
-  `ghcr.io/lekoala/compose-panel:latest`, through `deploy/compose.prod.yaml`.
+  `ghcr.io/lekoala/compose-panel:latest` by default, through `deploy/compose.prod.yaml`.
 - The Caddy helper using `setup-caddy.sh --install --yes --production`,
   compiled from the image the panel actually runs. The helper socket is tested
   from inside the container before success is reported.
@@ -89,10 +89,22 @@ Packages already present are never upgraded (`apt-get install --no-upgrade`).
 An existing Docker or Caddy service that is not enabled at boot is reported,
 not changed.
 
-Trust is based on HTTPS downloads and APT signatures: the Docker and Caddy
-repository keys are fetched over TLS without a pinned fingerprint, and the
-first panel image is the `latest` tag as served by GHCR. Its digest is not yet
-compared with `releases.json`; later updates through About do check it.
+Trust is based on HTTPS downloads and APT signatures. The installer fetches
+the Docker and Caddy repository keys over TLS without a pinned fingerprint.
+
+For a reproducible panel image, use a trusted checkout with the desired entry
+in `releases.json` and Python 3 installed:
+
+```sh
+sudo bash scripts/install.sh --check --version 0.7.0
+sudo bash scripts/install.sh --version 0.7.0
+```
+
+The installer pulls the registered digest and records it in the local
+`deploy/compose.prod.yaml`. Keep that file and the registry revision with the
+deployment. Reruns preserve the pin. An existing panel with a different image
+reference is refused, and a digest-pinned panel requires manual updates.
+See [ADR 0062](adr/0062-digest-pinned-host-installation.md).
 
 The installer never removes conflicting packages, adds users to the Docker
 group, modifies SSH or firewall rules, or reboots. Review the plan as root:
@@ -275,10 +287,14 @@ sudo bash scripts/host-ops.sh managed-sites on|off
   session.
 - `https-password` replaces the bcrypt hash of the single Basic Auth user in the
   named `Caddyfile` block and reloads Caddy. For the panel's own domain it also
-  updates `COMPOSE_PANEL_INSTALLER_PROXY_HASH`, so a later installer rerun does
-  not restore the old password.
+  updates `COMPOSE_PANEL_INSTALLER_PROXY_HASH` when the old hash belongs to the
+  installer. It checks for an unauthenticated 401 and verifies the new password
+  through the local TLS listener with the site hostname. If validation, reload
+  or either probe fails, it restores the previous configuration and reports
+  whether the restore also failed. The verification source is loopback, so an
+  IP allow-list that denies loopback will cause the rotation to roll back.
 - `managed-sites` writes `COMPOSE_PANEL_MANAGED_SITES_ENABLED` and recreates the
-  panel; the flag is read at startup.
+  panel when the setting changes. The flag is read at startup.
 
 The script accepts only these commands. It refuses a settings file that is not
 root-owned `0600` and a site block without exactly one Basic Auth user. It does

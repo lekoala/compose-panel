@@ -53,6 +53,54 @@ describe.skipIf(process.platform === "win32")("host installer isolated fixtures"
         }
     });
 
+    test("pins the registered digest in the single production Compose file and reuses it", async () => {
+        const compose = join(dir, "compose.prod.yaml");
+        const original = await Bun.file(new URL("../deploy/compose.prod.yaml", import.meta.url)).text();
+        await writeFile(compose, original);
+        await chmod(compose, 0o640);
+        const registry = {
+            schema: 1,
+            releases: [
+                { version: "0.7.0", digest: `sha256:${"a".repeat(64)}` },
+                { version: "0.7.0", digest: `sha256:${"b".repeat(64)}` },
+            ],
+        };
+        await writeFile(join(dir, "releases.json"), JSON.stringify(registry));
+        const result = await shell(
+            'REPO="$1"; COMPOSE_FILE="$2"; select_panel_image 0.7.0; pin_panel_image; select_panel_image ""; printf "%s" "$IMAGE"',
+            [dir, compose],
+            "",
+            { SUDO_UID: String(process.getuid!()), SUDO_GID: String(process.getgid!()) },
+        );
+        expect(result.code).toBe(0);
+        const image = `ghcr.io/lekoala/compose-panel@sha256:${"b".repeat(64)}`;
+        expect(result.stdout).toBe(image);
+        expect(await readFile(compose, "utf8")).toBe(original.replace("ghcr.io/lekoala/compose-panel:latest", image));
+        expect((await stat(compose)).mode & 0o777).toBe(0o640);
+    });
+
+    test("recreating the helper-enabled panel uses the matching digest without retagging an image", async () => {
+        const script = `
+COMPOSE_PANEL_SETUP_LIB=1 source "$1"
+panel_image_ref="$2"
+panel_image=sha256:running
+resolved="$3"
+docker() {
+    [ "$*" = "image inspect -f {{.Id}} $panel_image_ref" ] || return 97
+    printf '%s' "$resolved"
+}
+panel_compose() { printf '%s' "$*"; }
+recreate_panel
+`;
+        const digest = `ghcr.io/lekoala/compose-panel@sha256:${"a".repeat(64)}`;
+        const matching = await shell(script, [SETUP, digest, "sha256:running"]);
+        expect(matching.code).toBe(0);
+        expect(matching.stdout).toBe("up -d --no-deps --no-build --pull never panel");
+        const mismatch = await shell(script, [SETUP, digest, "sha256:different"]);
+        expect(mismatch.code).not.toBe(0);
+        expect(mismatch.stdout).toBe("");
+    });
+
     test("Docker's repository file follows the detected distribution family", async () => {
         for (const [distro, codename, arch] of [
             ["debian", "trixie", "arm64"],

@@ -20,6 +20,7 @@ export const MACHINE_WINDOW_MS = 5 * 60 * 1000;
 export const MACHINE_MAX_NONCES = 32;
 export const MACHINE_FAILURE_WINDOW_MS = 60 * 1000;
 export const MACHINE_MAX_FAILURES = 10;
+export const MACHINE_MAX_FAILURE_KEYS = 1024;
 
 /** One full lowercase commit id: only the deploy request carries one. */
 export const MACHINE_COMMIT = /^[0-9a-f]{40}$/;
@@ -32,6 +33,18 @@ const DIGEST_BODY = /^([0-9a-f]{64})\n?$/;
 /** One bearer token: 32-128 characters of `[A-Za-z0-9_-]`. */
 export function isMachineToken(value: string): boolean {
     return TOKEN.test(value);
+}
+
+/** Fetch joins duplicate headers with a comma, which is outside the token alphabet. */
+export function machineRequestToken(headers: Headers): string {
+    const authorization = headers.get("authorization");
+    const dedicated = headers.get("x-compose-panel-token");
+    if (dedicated !== null) {
+        if (authorization !== null && !/^Basic [A-Za-z0-9+/]+={0,2}$/i.test(authorization)) return "";
+        return isMachineToken(dedicated) ? dedicated : "";
+    }
+    const bearer = /^Bearer ([A-Za-z0-9_-]{32,128})$/.exec(authorization ?? "");
+    return bearer?.[1] ?? "";
 }
 
 export function hashMachineToken(token: string): string {
@@ -242,20 +255,18 @@ export function parseMachineTimestamp(
     return { ok: true, timestamp: value, at };
 }
 
-const DEFAULT_FAILURE_WINDOW_MS = MACHINE_FAILURE_WINDOW_MS;
-const DEFAULT_MAX_FAILURES = MACHINE_MAX_FAILURES;
-
 /**
- * In-memory per-site authentication failure counter. A restart only forgets
- * recent noise; it never weakens a token.
+ * Bounded per-endpoint failure counter. Consult it only after a failed
+ * verification so an unauthenticated client cannot lock out a valid token.
  */
 export class MachineAuthLimiter {
     private readonly failures = new Map<string, { count: number; resetAt: number }>();
 
     constructor(
         private readonly now: () => number = Date.now,
-        private readonly windowMs = DEFAULT_FAILURE_WINDOW_MS,
-        private readonly maxFailures = DEFAULT_MAX_FAILURES,
+        private readonly windowMs = MACHINE_FAILURE_WINDOW_MS,
+        private readonly maxFailures = MACHINE_MAX_FAILURES,
+        private readonly maxKeys = MACHINE_MAX_FAILURE_KEYS,
     ) {}
 
     limited(key: string): boolean {
@@ -272,10 +283,15 @@ export class MachineAuthLimiter {
         const now = this.now();
         const entry = this.failures.get(key);
         if (!entry || entry.resetAt <= now) {
+            this.failures.delete(key);
+            if (this.failures.size >= this.maxKeys) {
+                const oldest = this.failures.keys().next().value!;
+                this.failures.delete(oldest);
+            }
             this.failures.set(key, { count: 1, resetAt: now + this.windowMs });
             return;
         }
-        entry.count += 1;
+        entry.count = Math.min(entry.count + 1, this.maxFailures);
     }
 
     clear(key: string): void {

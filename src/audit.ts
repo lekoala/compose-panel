@@ -28,6 +28,8 @@ export interface AuditEntry extends AuditEvent {
     ts: string;
 }
 
+type AuditNoise = "login" | "machine";
+
 export interface AuditLogOptions {
     /** Absolute directory that holds the period files. Created owner-only. */
     dir: string;
@@ -98,8 +100,9 @@ export class AuditLog {
     private lastPeriod: string | null = null;
     private readonly suspended = new Set<string>();
     private noisyMinute = -1;
-    private noisyCount = 0;
-    private noisyDropped = 0;
+    private readonly noisyCount = { login: 0, machine: 0 };
+    private readonly noisyDropped = { login: 0, machine: 0 };
+    private pendingWrite = Promise.resolve();
 
     constructor(options: AuditLogOptions) {
         this.dir = options.dir;
@@ -121,8 +124,8 @@ export class AuditLog {
 
     /**
      * Append one event. Never throws; a failure is surfaced through `onError`.
-     * `noisy` marks events an unauthenticated client can trigger at will (sign-in
-     * refusals and failures): past `noisyPerMinute` they are only counted, and
+     * `noisy` marks events an unauthenticated client can trigger at will.
+     * Past `noisyPerMinute` they are only counted, and
      * one summary line later records how many were left out.
      */
     async record(event: AuditEvent, options: { noisy?: boolean } = {}): Promise<void> {
@@ -130,34 +133,48 @@ export class AuditLog {
         try {
             const ts = this.now();
             const period = this.periodFor(ts);
-            const lines: string[] = [];
+            const noisyLines = { login: "", machine: "" };
+            let regularLine = "";
             const minute = Math.floor(ts / 60_000);
             if (minute !== this.noisyMinute) {
-                if (this.noisyDropped > 0) {
-                    lines.push(
-                        this.format(ts, {
+                for (const kind of ["login", "machine"] as const) {
+                    const dropped = this.noisyDropped[kind];
+                    if (dropped > 0) {
+                        noisyLines[kind] = this.format(ts, {
                             event: "audit",
                             result: "suppressed",
-                            detail: `${this.noisyDropped} more sign-in refusals or failures were not recorded individually (limit ${this.noisyPerMinute} per minute)`,
-                        }),
-                    );
+                            detail: `${dropped} more ${kind} authentication refusals or failures were not recorded individually (limit ${this.noisyPerMinute} per minute)`,
+                        });
+                    }
+                    this.noisyCount[kind] = 0;
+                    this.noisyDropped[kind] = 0;
                 }
                 this.noisyMinute = minute;
-                this.noisyCount = 0;
-                this.noisyDropped = 0;
             }
-            if (options.noisy && ++this.noisyCount > this.noisyPerMinute) {
-                this.noisyDropped += 1;
+            if (options.noisy) {
+                const kind = event.event === "login" ? "login" : "machine";
+                if (++this.noisyCount[kind] <= this.noisyPerMinute) {
+                    noisyLines[kind] += this.format(ts, event);
+                } else {
+                    this.noisyDropped[kind] += 1;
+                }
             } else {
-                lines.push(this.format(ts, event));
+                regularLine = this.format(ts, event);
             }
-            if (lines.length === 0) return;
-            await this.ensureDir();
-            await this.append(period, lines.join(""), ts);
-            if (this.lastPeriod !== period) {
-                this.lastPeriod = period;
-                await this.prune();
-            }
+            if (!noisyLines.login && !noisyLines.machine && !regularLine) return;
+            // Serialize the size check and append so concurrent requests cannot
+            // use the same remaining space.
+            this.pendingWrite = this.pendingWrite
+                .then(async () => {
+                    await this.ensureDir();
+                    await this.append(period, regularLine, noisyLines, ts);
+                    if (this.lastPeriod !== period) {
+                        this.lastPeriod = period;
+                        await this.prune();
+                    }
+                })
+                .catch((error) => this.onError(error));
+            await this.pendingWrite;
         } catch (error) {
             this.onError(error);
         }
@@ -184,11 +201,18 @@ export class AuditLog {
      * that period are dropped. The marker is looked up in the file's tail after
      * a restart, so it is written once.
      */
-    private async append(period: string, text: string, ts: number): Promise<void> {
+    private async append(period: string, regularLine: string, noisyLines: Record<AuditNoise, string>, ts: number): Promise<void> {
         if (this.suspended.has(period)) return;
         const path = join(this.dir, `${period}.log`);
         const size = await this.regularFileSize(path);
         const limit = this.maxFileBytes - MARKER_HEADROOM;
+        // Machine traffic stops before the login reserve, and both stop before
+        // the authenticated reserve. The on-disk size survives a restart.
+        let prefix = "";
+        if (size + Buffer.byteLength(noisyLines.machine, "utf8") <= Math.floor(limit / 4)) prefix = noisyLines.machine;
+        if (size + Buffer.byteLength(prefix + noisyLines.login, "utf8") <= Math.floor(limit / 2)) prefix += noisyLines.login;
+        const text = prefix + regularLine;
+        if (!text) return;
         if (size + Buffer.byteLength(text, "utf8") <= limit) {
             await this.appendLine(path, text);
             return;

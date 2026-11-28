@@ -195,6 +195,11 @@ restore_panel_tag() {
 
 recreate_panel() {
     local result=0
+    if [[ "$panel_image_ref" == *@sha256:* ]]; then
+        [ "$(docker image inspect -f '{{.Id}}' "$panel_image_ref")" = "$panel_image" ] || return 1
+        panel_compose up -d --no-deps --no-build --pull never panel
+        return
+    fi
     [ -z "${saved_tag_image:-}" ] || restore_panel_tag || return 1
     saved_tag_image="$(docker image inspect -f '{{.Id}}' "$panel_image_ref")" || return 1
     docker image tag "$panel_image" "$panel_image_ref" || return 1
@@ -428,13 +433,13 @@ if docker inspect "$CONTAINER" >/dev/null 2>&1; then
     panel_image="$(docker inspect -f '{{.Image}}' "$CONTAINER")"
     panel_image_ref="$(docker inspect -f '{{.Config.Image}}' "$CONTAINER")"
     if [[ ! "$panel_image" =~ ^sha256:[0-9a-f]{64}$ ]] ||
-        [[ ! "$panel_image_ref" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/:+-]*$ ]] ||
-        [[ "$panel_image_ref" == sha256:* ]]; then
-        bad "The panel must use a tagged image with a valid running image ID."
+        { [[ ! "$panel_image_ref" =~ ^ghcr\.io/lekoala/compose-panel@sha256:[0-9a-f]{64}$ ]] &&
+          { [[ ! "$panel_image_ref" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/:+-]*$ ]] || [[ "$panel_image_ref" == sha256:* ]]; }; }; then
+        bad "The panel must use a tagged image or official digest with a valid running image ID."
     elif [ "$(panel_compose config --images panel 2>/dev/null)" != "$panel_image_ref" ]; then
         bad "The Compose panel image differs from the running container's image reference."
     elif ! docker image inspect "$panel_image_ref" >/dev/null 2>&1; then
-        bad "The panel image tag is missing locally; restore it before running setup."
+        bad "The panel image reference is missing locally; restore it before running setup."
     fi
     panel_port="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER" | sed -n 's/^PORT=//p' | tail -n 1)"
     panel_port="${panel_port:-5081}"

@@ -1267,12 +1267,15 @@ SHA-256 verifier; the token stays in the CI secret store.
    only; the request must use the configured `deploy.git.ref`.
 
 3. Send one request with the tested commit. On the host, call the loopback
-   listener directly; a remote CI uses the reviewed TLS proxy.
+   listener directly; a remote CI uses the reviewed TLS proxy with its IP allow-list and Basic Auth.
 
    ```bash
    sha=$(git rev-parse HEAD)
-   curl -fsS -X POST https://panel.example.com/api/managed-sites/acme-shop/deploy \
-     -H "Authorization: Bearer $TOKEN" \
+   edge_credentials="$CADDY_USER:$CADDY_PASSWORD"
+   edge_credentials="${edge_credentials//\\/\\\\}"
+   edge_credentials="${edge_credentials//\"/\\\"}"
+   printf 'user = "%s"\nheader = "X-Compose-Panel-Token: %s"\n' "$edge_credentials" "$TOKEN" |
+     curl -q --config - -fsS -X POST https://panel.example.com/api/managed-sites/acme-shop/deploy \
      -H 'Content-Type: application/json' \
      -d "{\"sha\":\"$sha\",\"ref\":\"refs/heads/main\",\"nonce\":\"$(openssl rand -hex 16)\",\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%S.000Z)\"}"
    ```
@@ -1283,15 +1286,38 @@ SHA-256 verifier; the token stays in the CI secret store.
    a panel shutting down or updating itself. The nonce is single-use and the
    timestamp must be within 300 seconds of the panel clock.
 
-   Two limits were measured on a real host. The installer's Caddy entry protects
-   **every** panel route with Basic Auth, and Basic Auth and a bearer token both
-   use the `Authorization` header, so a remote CI behind that proxy cannot
-   present both: Caddy answers `401` before the panel sees the request. Until a
-   proxy route excludes `/api/managed-sites/*`, trigger the endpoint from the
-   host loopback or through a proxy that adds no Basic Auth. A SHA that is no
-   longer the branch tip is still accepted with `202` and then refused by the
-   fetch, before anything is stopped (the audit log records `started` then
-   `refused`), so treat `202` as "accepted", not "deployed".
+   Keep the CI runner IP on the existing allow-list. Give it the Caddy
+   credential and this site's deploy token through CI secrets. Keep Basic Auth
+   on every route. On the SSH tunnel or host loopback, the existing
+   `Authorization: Bearer` format remains available. The backup endpoint
+   supports the same header with its own backup token.
+
+   Before sending a real token, check the error logger as well as any HTTP
+   access logs. Caddy can log the request headers on a proxy error even with
+   access logging disabled. New installer HTTPS configurations include the
+   following global filter. For an existing Caddyfile, merge it into the
+   global options before using this header.
+
+   ```caddyfile
+   {
+       log {
+           format filter {
+               request>headers>X-Compose-Panel-Token delete
+           }
+       }
+   }
+   ```
+
+   Apply the same `format filter` to any separately configured access or error
+   logger that can receive panel traffic. Keep request tracing and credential
+   logging disabled in CI and intermediate proxies.
+   [Caddy log filters](https://caddyserver.com/docs/caddyfile/directives/log),
+   [Caddy global log options](https://caddyserver.com/docs/caddyfile/options#log),
+   [ADR 0061](adr/0061-machine-credentials-behind-basic-auth.md).
+
+   A SHA that is no longer the branch tip may receive `202` and then be refused during
+   fetch, before anything stops. Read the final state before treating the
+   request as deployed.
 
 4. The fetch must still resolve the configured ref to `sha`; otherwise the
    deploy is refused before anything is stopped. Trigger CI from the branch tip
@@ -1532,14 +1558,15 @@ its socket, public DNS/TLS, the actual proxy header chain, a host reboot, two
 sites on one host, or the Debian/Ubuntu mount and permission behaviour. The
 checklist below was run and recorded on a disposable Ubuntu 26.04 VPS on
 2026-11-27 ([record](validation/managed-site-pilot-2026-11-27.md)): eleven of the
-twelve lines pass, and CI through the installed TLS proxy stays partial for the
+twelve lines pass, and CI through the installed 0.7.0 TLS proxy was partial for the
 Basic Auth/Bearer conflict. Enabling the pilot on a production host remains an
 explicit operator decision, the flag stays off by default, and the published
 image must still be installed by digest and rerun before that path is called
 validated. The disposable suites are never run against a production daemon.
 
-1. Run the installer on a disposable VM and verify the panel health, the Caddy
-   helper socket and `docker compose version`.
+1. Run the installer on a disposable VM with `--version` set to the release to
+   verify. Check that the running image reference matches the recorded digest,
+   then verify panel health, the Caddy helper socket and `docker compose version`.
 2. Enable `COMPOSE_PANEL_MANAGED_SITES_ENABLED`; create two sites on the two
    offered channels and confirm the reserved ports, the generated files and the
    absence of drift.
@@ -1554,10 +1581,12 @@ validated. The disposable suites are never run against a production daemon.
    reservation or attempt blocks the next action.
 7. Revoke the deploy key and confirm the next deploy fails closed without
    touching the active release.
-8. Trigger one CI deploy through the reviewed TLS proxy with a rotated token,
-   confirm the exact tested SHA is served, refuse a stale SHA after a new
-   commit, and revoke the verifier; confirm the next request is `401` and the
-   active release is unchanged.
+8. From an allowed CI runner, send Basic Auth plus a rotated machine token
+   through the TLS proxy. Confirm each credential is required and an
+   off-allow-list runner is refused. Check that the token is absent from proxy
+   access and error logs, including when the panel is stopped. Confirm the exact
+   tested SHA is served, refuse a stale SHA after a new commit, and revoke the
+   verifier. The next request should be `401` with the same active release.
 9. Install one backup timer, record one accepted run and its last-good
    snapshot, stop the timer long enough to see overdue on the card and the
    status, then revoke the verifier and confirm the next request is `401` with
@@ -1706,7 +1735,7 @@ in one display time zone. Set `COMPOSE_PANEL_TIMEZONE` to an IANA name (e.g.
 reader's browser zone. Timestamps are always stored and emitted in UTC: this
 only changes presentation, and an invalid zone is refused at startup.
 
-Every failed login is a line like:
+A failed login within the audit budget produces a line like:
 
 ```json
 {"ts":"2026-10-10T09:00:00.000Z","event":"login","result":"failure","actor":"203.0.113.7","username":"admin account","detail":"over limit, delayed"}

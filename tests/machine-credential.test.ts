@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+    machineRequestToken,
     MACHINE_MAX_FAILURES,
     MACHINE_MAX_NONCES,
     MACHINE_WINDOW_MS,
@@ -176,6 +177,36 @@ describe("MachineAuthLimiter", () => {
         expect(limiter.limited("demo")).toBe(false);
         limiter.refuse("demo");
         expect(limiter.limited("demo")).toBe(false);
+    });
+});
+
+describe("machine request credentials", () => {
+    test("accepts an explicit token and rejects ambiguous credentials", () => {
+        const token = "t".repeat(64);
+        const dedicated = { "X-Compose-Panel-Token": token };
+        expect(machineRequestToken(new Headers({ ...dedicated, Authorization: "Basic dXNlcjpwYXNz" }))).toBe(token);
+        expect(machineRequestToken(new Headers(dedicated))).toBe(token);
+        expect(machineRequestToken(new Headers({ Authorization: `Bearer ${token}` }))).toBe(token);
+        expect(machineRequestToken(new Headers({ ...dedicated, Authorization: `Bearer ${token}` }))).toBe("");
+        expect(
+            machineRequestToken(
+                new Headers([
+                    ["X-Compose-Panel-Token", token],
+                    ["X-Compose-Panel-Token", token],
+                ]),
+            ),
+        ).toBe("");
+        expect(machineRequestToken(new Headers({ Authorization: "Basic dXNlcjpwYXNz" }))).toBe("");
+    });
+
+    test("retains a fixed number of failure keys", () => {
+        const limiter = new MachineAuthLimiter(() => 0, 60_000, 1, 2);
+        limiter.refuse("first");
+        limiter.refuse("second");
+        limiter.refuse("third");
+        expect(limiter.limited("first")).toBe(false);
+        expect(limiter.limited("second")).toBe(true);
+        expect(limiter.limited("third")).toBe(true);
     });
 });
 

@@ -56,13 +56,7 @@ import { parseContainerFilter, type ContainerFilter } from "./container-state.ts
 import { createContainerInspector, isContainerId, sanitizeTailLines, type ContainerInspector } from "./containers.ts";
 import { createContainerMutator, type ContainerMutator } from "./container-mutations.ts";
 import { createActionRunner, type ActionRunner } from "./action-runner.ts";
-import {
-    checkRolloutEligibility,
-    parseRolloutDeclaration,
-    parseRolloutInspect,
-    type RolloutDeclaration,
-    type RolloutInspect,
-} from "./rollout.ts";
+import { checkRolloutEligibility, parseRolloutDeclaration, parseRolloutInspect, type RolloutInspect } from "./rollout.ts";
 import { runRollout, type RolloutDependencies, type RolloutPreparation } from "./rollout-run.ts";
 import { parseImageInspect, parseComposePs, summarizeServices } from "./compose-state.ts";
 import { actionArgv, buildCatalog, isActionName, parseToolboxSources, type ToolboxAction, type ToolboxSource } from "./toolbox.ts";
@@ -83,14 +77,7 @@ import { parseContainerInspect, parseContainerLs, type ContainerPort } from "./c
 import { createDiskUsageCache, loadInsights } from "./insights.ts";
 import { StackConflictError, StackPartialError, StackValidationError, readEditableStack, saveEditableStack } from "./editor.ts";
 import { OperationManager, OperationsDisabledError, isOperationAction, type AppActionOutcome, type OperationView } from "./operations.ts";
-import {
-    ImageCheckBusyError,
-    ImageCheckDisabledError,
-    ImageCheckManager,
-    ImageCheckRefusedError,
-    summarizeCheck,
-    type ImageCheckView,
-} from "./image-check.ts";
+import { ImageCheckBusyError, ImageCheckDisabledError, ImageCheckManager, ImageCheckRefusedError, summarizeCheck } from "./image-check.ts";
 import { HostMaintenance, MaintenanceDisabledError } from "./host-maintenance.ts";
 import { isMaintenanceScope } from "./maintenance.ts";
 import { MaintenanceBusyError, StackBusyError, StackLocks } from "./locks.ts";
@@ -118,7 +105,6 @@ import {
     renderManagedSiteArtifacts,
     MANAGED_SITE_GATEWAY_CONFIG,
     MANAGED_SITE_OPCACHE_CONFIG,
-    type ManagedSiteDraft,
 } from "./managed-site-generate.ts";
 import { createManagedSite, findManagedSitePortOwner, ManagedSiteCreationPartialError } from "./create-managed-site.ts";
 import { publishManagedSiteBaseline } from "./managed-site-baseline.ts";
@@ -153,7 +139,7 @@ import {
     type ManagedSiteCiCheck,
     type ManagedSiteCiStateRead,
 } from "./managed-site-ci.ts";
-import { MachineAuthLimiter, verifyMachineToken, type MachineDigestCheck } from "./machine-credential.ts";
+import { MachineAuthLimiter, machineRequestToken, verifyMachineToken, type MachineDigestCheck } from "./machine-credential.ts";
 import {
     MANAGED_SITE_BACKUP_TRIGGER_MAX_BODY_BYTES,
     acceptManagedSiteBackupTriggerNonce,
@@ -283,12 +269,6 @@ function machineJson(body: Record<string, unknown>, status: number): Response {
         status,
         headers: { "Content-Type": "application/json; charset=utf-8", ...BASE_HEADERS },
     });
-}
-
-/** The one accepted authorization scheme; anything else yields an empty token. */
-function bearerToken(request: Request): string {
-    const header = request.headers.get("authorization") ?? "";
-    return header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
 }
 
 function methodNotAllowed(allow: string): Response {
@@ -4703,50 +4683,62 @@ export function createApp(options: AppOptions): App {
         return deployResultOutcome(result, input.record, input.onOutput);
     }
 
+    async function refuseMachineAuth(
+        event: "deploy" | "backup",
+        actor: string,
+        name: string,
+        detail: string,
+        status: 401 | 404 = 401,
+        enabled = false,
+    ): Promise<Response> {
+        const key = `${event}:${name}`;
+        const limited = enabled && machineAuth.limited(key);
+        if (enabled && !limited) machineAuth.refuse(key);
+        await audit.record(
+            {
+                event,
+                result: "refused",
+                actor,
+                stack: name,
+                action: event === "deploy" ? "ci-deploy" : "scheduled-backup",
+                detail,
+            },
+            { noisy: true },
+        );
+        if (limited) return machineJson({ error: "Too Many Requests" }, 429);
+        return machineJson({ error: status === 404 ? "Not Found" : "Unauthorized" }, status);
+    }
+
     /**
      * CI-triggered deploy (ADR 0050). The route authenticates a site-scoped
-     * bearer token, validates one bounded request and starts the same deploy
+     * machine token, validates one bounded request and starts the same deploy
      * operation as the browser. It never accepts a session cookie, never parses
      * a body before authentication and never returns output.
      */
     async function handleCiDeploy(request: Request, name: string, method: string): Promise<Response> {
         const actor = clientKey(request, config);
-        if (machineAuth.limited(`ci:${name}`)) {
-            return machineJson({ error: "Too Many Requests" }, 429);
-        }
-
-        const refuseAuth = async (detail: string): Promise<Response> => {
-            machineAuth.refuse(`ci:${name}`);
-            await recordAudit({ event: "deploy", result: "refused", actor, stack: name, action: "ci-deploy", detail });
-            return machineJson({ error: "Unauthorized" }, 401);
-        };
+        const token = machineRequestToken(request.headers);
+        if (!token) return refuseMachineAuth("deploy", actor, name, "invalid or missing machine credential");
 
         let stackDir: string;
         try {
             stackDir = await managedSiteStackDir(name);
         } catch {
-            return refuseAuth("the stack could not be located");
+            return refuseMachineAuth("deploy", actor, name, "the stack could not be located");
         }
         const manifestResult = await readManagedSiteManifest(stackDir);
-        if (!manifestResult.ok) return refuseAuth(manifestResult.reason);
+        if (!manifestResult.ok) return refuseMachineAuth("deploy", actor, name, "the site manifest is unavailable");
         const manifest = manifestResult.manifest;
         if (manifest.owner !== "managed" || !manifest.ci) {
-            await recordAudit({
-                event: "deploy",
-                result: "refused",
-                actor,
-                stack: name,
-                action: "ci-deploy",
-                detail: "this site does not declare ci",
-            });
-            return machineJson({ error: "Not Found" }, 404);
+            return refuseMachineAuth("deploy", actor, name, "this site does not declare ci", 404);
         }
 
         const verifier = await (options.ciCheckVerifier ?? checkManagedSiteCiVerifier)(stackDir);
-        if (!verifier.ok) return refuseAuth(verifier.reason);
-        const bearer = bearerToken(request);
-        if (!verifyManagedSiteCiToken(bearer, verifier.digest)) return refuseAuth("the machine credential did not verify");
-        machineAuth.clear(`ci:${name}`);
+        if (!verifier.ok) return refuseMachineAuth("deploy", actor, name, "the machine verifier is unavailable", 401, true);
+        if (!verifyManagedSiteCiToken(token, verifier.digest)) {
+            return refuseMachineAuth("deploy", actor, name, "the machine credential did not verify", 401, true);
+        }
+        machineAuth.clear(`deploy:${name}`);
 
         if (method === "GET") {
             const state = await readManagedSiteCiState(stackDir, manifest.siteId);
@@ -4806,7 +4798,7 @@ export function createApp(options: AppOptions): App {
                     }
                     const currentVerifier = await (options.ciCheckVerifier ?? checkManagedSiteCiVerifier)(currentDir);
                     if (!currentVerifier.ok) return { refused: currentVerifier.reason };
-                    if (!verifyManagedSiteCiToken(bearer, currentVerifier.digest)) {
+                    if (!verifyManagedSiteCiToken(token, currentVerifier.digest)) {
                         return { refused: "The CI machine credential changed; nothing was run." };
                     }
                     if (await pendingDeployAttempt(currentDir)) return { refused: MANAGED_SITE_PENDING_MESSAGE };
@@ -4894,56 +4886,35 @@ export function createApp(options: AppOptions): App {
     }
 
     /**
-     * Timer-triggered backup (ADR 0051). Authenticates one site-scoped bearer
+     * Timer-triggered backup (ADR 0051). Authenticates one site-scoped machine
      * token, validates one bounded nonce/timestamp request and starts the same
      * backup operation as the browser button. It accepts no session cookie and
      * returns no output.
      */
     async function handleBackupTrigger(request: Request, name: string, method: string): Promise<Response> {
         const actor = clientKey(request, config);
-        if (machineAuth.limited(`backup:${name}`)) {
-            return machineJson({ error: "Too Many Requests" }, 429);
-        }
-
-        const refuseAuth = async (detail: string): Promise<Response> => {
-            machineAuth.refuse(`backup:${name}`);
-            await recordAudit({
-                event: "backup",
-                result: "refused",
-                actor,
-                stack: name,
-                action: "scheduled-backup",
-                detail,
-            });
-            return machineJson({ error: "Unauthorized" }, 401);
-        };
+        const token = machineRequestToken(request.headers);
+        if (!token) return refuseMachineAuth("backup", actor, name, "invalid or missing machine credential");
 
         let stackDir: string;
         try {
             stackDir = await managedSiteStackDir(name);
         } catch {
-            return refuseAuth("the stack could not be located");
+            return refuseMachineAuth("backup", actor, name, "the stack could not be located");
         }
         const manifestResult = await readManagedSiteManifest(stackDir);
-        if (!manifestResult.ok) return refuseAuth(manifestResult.reason);
+        if (!manifestResult.ok) return refuseMachineAuth("backup", actor, name, "the site manifest is unavailable");
         const manifest = manifestResult.manifest;
         const trigger = manifest.backup?.trigger;
         if (manifest.owner !== "managed" || !trigger) {
-            await recordAudit({
-                event: "backup",
-                result: "refused",
-                actor,
-                stack: name,
-                action: "scheduled-backup",
-                detail: "this site declares no backup trigger",
-            });
-            return machineJson({ error: "Not Found" }, 404);
+            return refuseMachineAuth("backup", actor, name, "this site declares no backup trigger", 404);
         }
 
         const verifier = await (options.backupTriggerCheckVerifier ?? checkManagedSiteBackupTriggerVerifier)(stackDir);
-        if (!verifier.ok) return refuseAuth(verifier.reason);
-        const bearer = bearerToken(request);
-        if (!verifyMachineToken(bearer, verifier.digest)) return refuseAuth("the backup machine credential did not verify");
+        if (!verifier.ok) return refuseMachineAuth("backup", actor, name, "the machine verifier is unavailable", 401, true);
+        if (!verifyMachineToken(token, verifier.digest)) {
+            return refuseMachineAuth("backup", actor, name, "the machine credential did not verify", 401, true);
+        }
         machineAuth.clear(`backup:${name}`);
 
         if (method === "GET") {
@@ -5008,7 +4979,7 @@ export function createApp(options: AppOptions): App {
                     }
                     const currentVerifier = await (options.backupTriggerCheckVerifier ?? checkManagedSiteBackupTriggerVerifier)(currentDir);
                     if (!currentVerifier.ok) return { refused: currentVerifier.reason };
-                    if (!verifyMachineToken(bearer, currentVerifier.digest)) {
+                    if (!verifyMachineToken(token, currentVerifier.digest)) {
                         return { refused: "The backup machine credential changed; nothing was run." };
                     }
                     if (await pendingDeployAttempt(currentDir)) return { refused: MANAGED_SITE_PENDING_MESSAGE };
@@ -5773,8 +5744,7 @@ export function createApp(options: AppOptions): App {
         };
     }
 
-    function rolloutDependencies(context: ProjectContext): RolloutDependencies {
-        const target = rolloutTarget(context);
+    function rolloutDependencies(): RolloutDependencies {
         return {
             pull: (rolloutTargetValue, service, onOutput, timeoutMs) =>
                 provider.pullService({ ...rolloutTargetValue, service, onOutput, timeoutMs }),
@@ -5922,7 +5892,7 @@ export function createApp(options: AppOptions): App {
                     const prepared = await prepareRollout(name, service);
                     if (prepared.kind === "refused") return { refused: prepared.reason };
                     record({ containerId: prepared.preparation.oldContainerId });
-                    return runRollout(rolloutDependencies(prepared.context), {
+                    return runRollout(rolloutDependencies(), {
                         target: rolloutTarget(prepared.context),
                         service,
                         pull,
@@ -6007,14 +5977,16 @@ export function createApp(options: AppOptions): App {
             return methodNotAllowed("GET, POST");
         }
 
-        // The machine endpoints authenticate their own bearer credential and
+        // The machine endpoints authenticate their own machine credential and
         // never accept a session cookie (ADR 0050, ADR 0051), so they are
         // dispatched before the browser session gate.
         const ciDeployMatch = /^\/api\/managed-sites\/([^/]+)\/deploy$/.exec(url.pathname);
         if (ciDeployMatch && config.managedSitesEnabled) {
             if (method !== "GET" && method !== "POST") return methodNotAllowed("GET, POST");
+            const name = safeName(ciDeployMatch[1]!);
+            if (!name || !isValidStackName(name)) return machineJson({ error: "Not Found" }, 404);
             try {
-                return await handleCiDeploy(request, decodeName(ciDeployMatch[1]!), method);
+                return await handleCiDeploy(request, name, method);
             } catch (error) {
                 console.error("CI deploy endpoint failed", error);
                 return machineJson({ error: "Internal error." }, 500);
@@ -6024,8 +5996,10 @@ export function createApp(options: AppOptions): App {
         const backupTriggerMatch = /^\/api\/managed-sites\/([^/]+)\/backup$/.exec(url.pathname);
         if (backupTriggerMatch && config.managedSitesEnabled) {
             if (method !== "GET" && method !== "POST") return methodNotAllowed("GET, POST");
+            const name = safeName(backupTriggerMatch[1]!);
+            if (!name || !isValidStackName(name)) return machineJson({ error: "Not Found" }, 404);
             try {
-                return await handleBackupTrigger(request, decodeName(backupTriggerMatch[1]!), method);
+                return await handleBackupTrigger(request, name, method);
             } catch (error) {
                 console.error("Backup trigger endpoint failed", error);
                 return machineJson({ error: "Internal error." }, 500);

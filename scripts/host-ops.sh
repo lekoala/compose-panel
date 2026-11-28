@@ -50,6 +50,15 @@ require_installer() {
     [ "$(stat -c '%u %a' "$ENV_FILE")" = "0 600" ] || die "$ENV_FILE must be a root-owned 0600 file."
 }
 
+lock_host_settings() {
+    local lock=/run/compose-panel-install.lock
+    if [ -L "$lock" ] || { [ -e "$lock" ] && [ ! -f "$lock" ]; }; then
+        die "Installer lock path is not a regular file."
+    fi
+    exec 9>>"$lock"
+    flock -n 9 || die "Another installer or host operation holds the settings lock."
+}
+
 env_value() {
     local line value
     line="$(grep -E "^$2=" "$1" | tail -n 1)" || return 1
@@ -60,10 +69,22 @@ env_value() {
 }
 
 backup_file() {
-    local stamp
-    stamp="$(date +%Y%m%dT%H%M%S)"
-    cp -a "$1" "$1.bak-ops-$stamp"
-    ok "backup $1.bak-ops-$stamp"
+    local backup
+    backup="$(mktemp "$1.bak-ops-$(date +%Y%m%dT%H%M%S)-XXXXXX")" || return 1
+    if ! cp -p -- "$1" "$backup"; then
+        rm -f -- "$backup"
+        return 1
+    fi
+    if [ "$#" -gt 1 ]; then printf -v "$2" '%s' "$backup"; fi
+    ok "backup $backup"
+}
+
+restore_file() {
+    local temporary
+    temporary="$(mktemp "$2.rollback-XXXXXX")" || return 1
+    if cp -p -- "$1" "$temporary" && mv -fT -- "$temporary" "$2"; then return 0; fi
+    rm -f -- "$temporary"
+    return 1
 }
 
 # Replace or append one key. The rendered value follows the installer: a value
@@ -95,53 +116,57 @@ os.replace(temporary, path)
 PY
 }
 
-# Print the single Basic Auth user of a site block, or fail.
-https_user() {
-    DOMAIN="$1" TARGET="$CADDYFILE" python3 - <<'PY'
+# Print the site address, HTTPS port, and single Basic Auth credential.
+https_site() {
+    DOMAIN="$1" TARGET="$CADDYFILE" python3 - <<'PYTHON'
 import os, pathlib, re
 
 lines = pathlib.Path(os.environ["TARGET"]).read_text().splitlines()
-domain = os.environ["DOMAIN"]
-if domain + " {" not in lines:
+domain = re.escape(os.environ["DOMAIN"])
+address = re.compile(rf"^((?:https://)?{domain}(?::([0-9]{{1,5}}))?) \{{$")
+matches = [(i, m) for i, line in enumerate(lines) if (m := address.fullmatch(line))]
+if len(matches) != 1:
     raise SystemExit(1)
-start = lines.index(domain + " {")
+start, match = matches[0]
 end = next((i for i in range(start + 1, len(lines)) if lines[i] == "}"), None)
-if end is None:
+port = int(match.group(2) or 443)
+if end is None or not 1 <= port <= 65535:
     raise SystemExit(1)
-pattern = re.compile(r"^\s+([A-Za-z0-9._-]+)\s+\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}\s*$")
-users = [m.group(1) for line in lines[start + 1 : end] if (m := pattern.match(line))]
+pattern = re.compile(r"^\s+([A-Za-z0-9._-]+)\s+(\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53})\s*$")
+users = [m.groups() for line in lines[start + 1 : end] if (m := pattern.fullmatch(line))]
 if len(users) != 1:
     raise SystemExit(1)
-print(users[0])
-PY
+print(match.group(1), port, *users[0])
+PYTHON
 }
 
 # Replace the credential line inside one site block; every other byte is kept.
 replace_https_hash() {
-    DOMAIN="$1" BASIC_USER="$2" BASIC_HASH="$3" TARGET="$CADDYFILE" python3 - <<'PY'
+    SITE_ADDRESS="$1" BASIC_USER="$2" OLD_HASH="$3" BASIC_HASH="$4" TARGET="$CADDYFILE" python3 - <<'PY'
 import os, pathlib, re, stat, tempfile
 
 path = pathlib.Path(os.environ["TARGET"])
-domain = os.environ["DOMAIN"]
+address = os.environ["SITE_ADDRESS"]
 user = os.environ["BASIC_USER"]
+old_hash = os.environ["OLD_HASH"]
 new_hash = os.environ["BASIC_HASH"]
-lines = path.read_text().splitlines()
-start = lines.index(domain + " {")
-end = next((i for i in range(start + 1, len(lines)) if lines[i] == "}"), None)
+lines = path.read_bytes().decode("utf-8").splitlines(keepends=True)
+start = next(i for i, line in enumerate(lines) if line.rstrip("\r\n") == address + " {")
+end = next((i for i in range(start + 1, len(lines)) if lines[i].rstrip("\r\n") == "}"), None)
 if end is None:
     raise SystemExit("unterminated site block")
-pattern = re.compile(r"^(\s+)([A-Za-z0-9._-]+)(\s+)\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}\s*$")
+pattern = re.compile(r"^([ \t]+)" + re.escape(user) + r"([ \t]+)" + re.escape(old_hash) + r"([ \t]*\r?\n?)$")
 for index in range(start + 1, end):
-    match = pattern.match(lines[index])
+    match = pattern.fullmatch(lines[index])
     if match:
-        lines[index] = f"{match.group(1)}{user}{match.group(3)}{new_hash}"
+        lines[index] = f"{match.group(1)}{user}{match.group(2)}{new_hash}{match.group(3)}"
         break
 else:
     raise SystemExit("no Basic Auth credential line in that block")
 metadata = path.stat()
 fd, temporary = tempfile.mkstemp(dir=str(path.parent), prefix=".Caddyfile.")
-with os.fdopen(fd, "w") as handle:
-    handle.write("\n".join(lines) + "\n")
+with os.fdopen(fd, "wb") as handle:
+    handle.write("".join(lines).encode("utf-8"))
 os.chmod(temporary, stat.S_IMODE(metadata.st_mode))
 os.chown(temporary, metadata.st_uid, metadata.st_gid)
 os.replace(temporary, path)
@@ -153,14 +178,14 @@ PY
 read_secret() {
     local value repeat bytes minimum="$3" maximum="$4"
     while :; do
-        read -rsp "$2" value || die "Input closed; nothing changed."
+        IFS= read -rsp "$2" value || die "Input closed; nothing changed."
         printf '\n'
         bytes="$(LC_ALL=C; printf '%s' "$value" | wc -c)"
         if [ "${#value}" -lt "$minimum" ] || [ "$bytes" -gt "$maximum" ]; then
             printf '  Use %s characters or more, %s bytes at most.\n' "$minimum" "$maximum"
             continue
         fi
-        read -rsp '  Repeat it: ' repeat || die "Input closed; nothing changed."
+        IFS= read -rsp '  Repeat it: ' repeat || die "Input closed; nothing changed."
         printf '\n'
         [ "$value" = "$repeat" ] || {
             printf '  The passwords differ.\n'
@@ -182,9 +207,9 @@ hash_panel_password() {
 recreate_panel() {
     timeout --kill-after=10 600 env -u COMPOSE_FILE -u COMPOSE_ENV_FILES -u COMPOSE_PROFILES COMPOSE_DISABLE_ENV_FILE=true \
         docker compose -p compose-panel --project-directory "$REPO/deploy" -f "$COMPOSE_FILE" \
-        up -d --no-build --pull never --force-recreate --wait --wait-timeout 120 panel
+        up -d --no-build --pull never --force-recreate --wait --wait-timeout 120 panel || return
     curl -fsS --max-time 10 http://127.0.0.1:5081/health/live >/dev/null ||
-        die "The panel did not answer after the restart."
+        return 1
     ok "panel healthy on 127.0.0.1:5081"
 }
 
@@ -194,6 +219,7 @@ panel_password() {
     require_installer
     require_python
     [ "$#" -eq 0 ] || die "panel-password takes no argument."
+    lock_host_settings
     user="$(env_value "$ENV_FILE" COMPOSE_PANEL_ADMIN_USER)" || die "COMPOSE_PANEL_ADMIN_USER is missing."
     printf 'Changing the panel password for %s.\n' "$user"
     read_secret password '  New panel password: ' 12 1024
@@ -204,12 +230,36 @@ panel_password() {
     backup_file "$ENV_FILE"
     set_env_key COMPOSE_PANEL_ADMIN_PASSWORD_HASH "$hash"
     ok "$ENV_FILE updated"
-    recreate_panel
+    recreate_panel || die "The panel did not recover after the password change."
     printf '  done  sign in with the new password; every session ended.\n'
 }
 
-https_password() {
-    local domain="${1:-}" password hash user panel_domain no_auth code netrc
+https_password_cleanup() {
+    local result="$?"
+    if [ "$rotation_complete" = 0 ]; then
+        if [ -n "$env_backup" ] && ! restore_file "$env_backup" "$ENV_FILE"; then
+            printf '  FAIL  Could not restore %s from %s.\n' "$ENV_FILE" "$env_backup" >&2
+            result=2
+        fi
+        if [ -n "$caddy_backup" ]; then
+            if ! restore_file "$caddy_backup" "$CADDYFILE"; then
+                printf '  FAIL  Could not restore %s from %s.\n' "$CADDYFILE" "$caddy_backup" >&2
+                result=2
+            elif [ "$reload_attempted" = 1 ] && ! timeout --kill-after=5 30 systemctl reload caddy; then
+                printf '  FAIL  Restored the Caddyfile but could not reload it.\n' >&2
+                result=2
+            else
+                ok "previous Caddyfile restored"
+            fi
+        fi
+    fi
+    release_caddy_lock || result=2
+    exit "$result"
+}
+
+https_password() (
+    local domain="${1:-}" password hash site address port user old_hash origins origin code
+    local -a origin_list probe
     require_root
     require_installer
     require_python
@@ -219,43 +269,68 @@ https_password() {
     if [ ! -f "$CADDYFILE" ] || [ -L "$CADDYFILE" ]; then
         die "No regular $CADDYFILE."
     fi
-    user="$(https_user "$domain")" || die "No single Basic Auth user in the $domain block."
+    site="$(https_site "$domain")" || die "No unambiguous Basic Auth site for $domain."
+    read -r address port user old_hash <<< "$site"
     printf 'Changing the HTTPS password for %s (user %s).\n' "$domain" "$user"
     read_secret password '  New HTTPS password: ' 12 72
     hash="$(printf '%s\n' "$password" | timeout --kill-after=5 60 caddy hash-password)" ||
         die "The Caddy password hasher failed."
     [[ "$hash" =~ ^\$2[aby]\$[0-9]{2}\$[a-zA-Z0-9./]{53}$ ]] ||
         die "Caddy returned an invalid hash."
-    backup_file "$CADDYFILE"
-    replace_https_hash "$domain" "$user" "$hash" || die "Could not update the $domain block."
-    caddy validate --config "$CADDYFILE" >/dev/null 2>&1 ||
-        die "Caddy refused the modified configuration; restore the backup above."
-    systemctl reload caddy || die "Caddy reload failed."
-    ok "Caddy reloaded"
-    panel_domain="$(env_value "$ENV_FILE" COMPOSE_PANEL_PROXY_ORIGINS 2>/dev/null || true)"
-    panel_domain="${panel_domain#https://}"
-    if [ "$domain" = "$panel_domain" ]; then
-        backup_file "$ENV_FILE"
-        set_env_key COMPOSE_PANEL_INSTALLER_PROXY_HASH "$hash"
-        ok "installer proxy hash updated"
-    fi
-    no_auth="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://$domain/")" || true
-    netrc="$(mktemp)"
-    chmod 600 "$netrc"
-    printf 'machine %s login %s password %s\n' "$domain" "$user" "$password" >"$netrc"
-    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 --netrc-file "$netrc" "https://$domain/")" || true
-    rm -f "$netrc"
+
+    lock_host_settings
+    COMPOSE_PANEL_CADDY_LOCK_LIB=1 CADDY_MANAGED_DIR="$(dirname "$CADDYFILE")/compose-panel.d" \
+        source "$REPO/deploy/caddy/with-caddy-lock.sh"
+    caddy_backup="" env_backup="" reload_attempted=0 rotation_complete=0
+    trap https_password_cleanup EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    acquire_caddy_lock || die "Could not acquire the Caddy configuration lock."
+    [ ! -L "$CADDYFILE" ] && [ "$(https_site "$domain")" = "$site" ] ||
+        die "The site's Basic Auth configuration changed while you entered the password."
+
+    backup_file "$CADDYFILE" caddy_backup
+    replace_https_hash "$address" "$user" "$old_hash" "$hash" || die "Could not update the $domain block."
+    timeout --kill-after=5 30 caddy validate --config "$CADDYFILE" >/dev/null 2>&1 ||
+        die "Caddy refused the modified configuration."
+    reload_attempted=1
+    timeout --kill-after=5 30 systemctl reload caddy || die "Caddy reload failed."
+
+    # Connect to the local Caddy listener with the real TLS name. Disable
+    # curlrc, proxies and redirects before sending the password on stdin.
+    probe=(--noproxy '*' --silent --output /dev/null --write-out '%{http_code}' --max-time 15
+        --resolve "$domain:$port:127.0.0.1" "https://$domain:$port/")
+    code="$(curl -q "${probe[@]}")" || die "Could not verify unauthenticated HTTPS access."
+    [ "$code" = 401 ] || die "Expected HTTP 401 without credentials (received $code)."
+    password="${password//\\/\\\\}"
+    password="${password//\"/\\\"}"
+    code="$(printf 'user = "%s:%s"\n' "$user" "$password" | curl -q --config - "${probe[@]}")" ||
+        die "Could not verify the new password."
     unset password
     case "$code" in
         2* | 3*) ;;
-        *) die "The new password was refused (HTTP ${code:-no response}); restore the backup above." ;;
+        *) die "The new password was refused (HTTP $code)." ;;
     esac
-    [ "$no_auth" = 401 ] || printf '  note  without credentials: HTTP %s (expected 401)\n' "$no_auth"
+
+    origins="$(env_value "$ENV_FILE" COMPOSE_PANEL_PROXY_ORIGINS || true)"
+    IFS=, read -ra origin_list <<< "$origins"
+    for origin in "${origin_list[@]}"; do
+        origin="${origin//[[:space:]]/}"
+        if { [ "$origin" = "https://$domain" ] || [[ "$origin" =~ ^https://([^:]+):[0-9]+$ && "${BASH_REMATCH[1]}" = "$domain" ]]; } &&
+            [ "$(env_value "$ENV_FILE" COMPOSE_PANEL_INSTALLER_PROXY_HASH || true)" = "$old_hash" ]; then
+            backup_file "$ENV_FILE" env_backup
+            set_env_key COMPOSE_PANEL_INSTALLER_PROXY_HASH "$hash"
+            ok "installer proxy hash updated"
+            break
+        fi
+    done
+    rotation_complete=1
     ok "https://$domain answers with the new password"
-}
+)
 
 managed_sites() {
-    local state="${1:-}" flag
+    local state="${1:-}" flag current env_backup
     require_root
     require_installer
     require_python
@@ -265,12 +340,25 @@ managed_sites() {
         off) flag=false ;;
         *) die "Use on or off." ;;
     esac
-    backup_file "$ENV_FILE"
+    lock_host_settings
+    current="$(env_value "$ENV_FILE" COMPOSE_PANEL_MANAGED_SITES_ENABLED || true)"
+    if [ "${current:-false}" = "$flag" ]; then
+        ok "managed sites are already $state"
+        return
+    fi
+    backup_file "$ENV_FILE" env_backup
     set_env_key COMPOSE_PANEL_MANAGED_SITES_ENABLED "$flag"
     ok "COMPOSE_PANEL_MANAGED_SITES_ENABLED=$flag"
-    recreate_panel
+    if ! recreate_panel; then
+        restore_file "$env_backup" "$ENV_FILE" || die "Could not restore the settings from $env_backup."
+        die "The settings were restored. Inspect the panel container before retrying."
+    fi
     printf '  done  managed sites are %s.\n' "$state"
 }
+
+if [ "${COMPOSE_PANEL_HOST_OPS_LIB:-}" = 1 ]; then
+    return 0 2>/dev/null || exit 0
+fi
 
 case "${1:-}" in
     panel-password)

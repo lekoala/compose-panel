@@ -4,6 +4,9 @@ Status: Accepted (managed-site pilot, 2026-11-25). Implemented in the same
 change; the real-host checklist was run and recorded on 2026-11-27
 ([record](../validation/managed-site-pilot-2026-11-27.md)).
 
+[ADR 0061](0061-machine-credentials-behind-basic-auth.md) updates the credential
+transport and how failed authentications affect requests and audit.
+
 ## Context
 
 - ADR 0049 ships a manual, administrator-triggered offsite backup. It explicitly

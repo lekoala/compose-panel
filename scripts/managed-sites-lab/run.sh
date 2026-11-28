@@ -123,7 +123,7 @@ fetch_path() {
 wait_for_revision() {
     local expected="$1" i body
     body=""
-    for i in $(seq 1 160); do
+    for _ in $(seq 1 160); do
         body="$(probe_request 2>/dev/null || true)"
         if [ "$body" = "$expected" ]; then
             return 0
@@ -135,7 +135,7 @@ wait_for_revision() {
 
 wait_for_any_revision() {
     local i body
-    for i in $(seq 1 160); do
+    for _ in $(seq 1 160); do
         body="$(probe_request 2>/dev/null || true)"
         if [ -n "$body" ]; then
             printf '%s' "$body"

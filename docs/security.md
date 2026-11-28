@@ -342,11 +342,12 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
   operator procedure, because it is a destructive mutation with its own failure
   boundary.
 
-## CI-triggered deploy (ADR 0050)
+## CI-triggered deploy (ADRs 0050 and 0061)
 
 - `POST /api/managed-sites/<stack>/deploy` is not a browser mutation: it accepts
   no session cookie and no ambient credential. It requires an explicit
-  `Authorization: Bearer` token and `Content-Type: application/json`. CSRF is
+  `Authorization: Bearer` token or one `X-Compose-Panel-Token` credential, plus
+  `Content-Type: application/json`. CSRF is
   not applicable because a cross-site form cannot set that header or content
   type, and the panel enables no CORS. Every browser mutation keeps its Origin,
   CSRF and session checks.
@@ -359,8 +360,10 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
 - The request body is bounded to 8 KiB and must contain exactly one 40-hex
   commit, the configured ref, a 16-64 character nonce and an ISO timestamp
   within 300 seconds of the panel clock. A nonce is consumed once and stored in
-  a durable bounded record, so a captured request cannot be replayed. Ten failed
-  authentications per site in 60 seconds answer `429`.
+  a durable bounded record, so a captured request cannot be replayed. Subsequent
+  invalid tokens receive `429` after ten failures for the enabled site and
+  operation in 60 seconds. A valid token is verified before that threshold is
+  applied. The counter retains at most 1,024 entries.
 - The locked closure re-reads the manifest and re-checks the digest, nonce,
   deploy marker and backup marker before starting the existing deploy. After the
   Git fetch, the ref tip must equal the requested commit; a moved branch is
@@ -368,13 +371,14 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
   marker and never authorizes a second deploy.
 - The token is never logged, never returned, never stored by the panel and never
   placed in a URL. The endpoint stays on the loopback listener or the reviewed
-  TLS proxy; the CI stores the token as a secret. Revocation is deleting the
-  verifier or removing the `ci` block.
+  TLS proxy; preserve its IP allow-list and Basic Auth on the machine routes.
+  The CI stores the token as a secret. Delete the verifier or remove the `ci`
+  block to revoke it. [Proxy log filter](deployment.md#trigger-a-deploy-from-ci)
 
 ## Timer-triggered backup (ADR 0051)
 
 - `POST /api/managed-sites/<stack>/backup` follows the same machine-endpoint
-  rule: an explicit `Authorization: Bearer` token and `Content-Type:
+  rule: an explicit Bearer token or `X-Compose-Panel-Token` and `Content-Type:
   application/json`, no session cookie, no CORS. It is a separate credential and
   a separate verifier file, so a leaked deploy token cannot export data and a
   leaked backup token cannot deploy.
@@ -386,7 +390,8 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
   character nonce and an ISO timestamp within 300 seconds. A deploy-shaped body
   (a `sha`, a `ref`, a repository) is refused rather than ignored: the manifest
   always owns the repository, the roots and the SQL scope. A nonce is consumed
-  once in the durable facts record, and repeated failures answer `429`.
+  once in the durable facts record. The same threshold applies to invalid
+  tokens, independently of deploy.
 - The locked closure re-reads the manifest and re-checks the digest, nonce,
   deploy marker and backup marker before starting the existing backup. A crash
   keeps the normal backup attempt marker and never authorizes a second backup.
@@ -710,7 +715,7 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
 - The one-shot log history (`GET /stacks/<name>/logs`) is authenticated like every read, resolves the same fail-closed project context as the follow, and is bounded by the Docker read timeout and output cap. It answers `text/plain` with `no-store`; Docker stderr is never echoed (logs may contain secrets), only a fixed failure message, and it never starts a follow subprocess.
 
 ## Audit trail (P7)
-- An append-only activity log records sign-ins (success/failure/refusal), sign-outs, file-save outcomes, backup purges and operation starts/refusals as NDJSON, one file per day under `<stacksRoot>/.compose-panel/audit/` (override `COMPOSE_PANEL_AUDIT_DIR`), keeping the most recent `COMPOSE_PANEL_AUDIT_RETAIN_FILES` files. Lines never contain passwords, hashes, `.env` values or Compose output, nor the typed username (only whether it matched the admin account); fields are single-line and length-capped. Each period file is size-capped (`COMPOSE_PANEL_AUDIT_MAX_FILE_BYTES`, closed by one `suspended` marker) and sign-in refusals/failures are capped per minute with a `suppressed` summary line, so unauthenticated traffic cannot fill the disk.
+- An append-only activity log records sign-ins (success/failure/refusal), sign-outs, file-save outcomes, backup purges and operation starts/refusals as NDJSON, one file per day under `<stacksRoot>/.compose-panel/audit/` (override `COMPOSE_PANEL_AUDIT_DIR`), keeping the most recent `COMPOSE_PANEL_AUDIT_RETAIN_FILES` files. Lines never contain passwords, hashes, `.env` values or Compose output, nor the typed username (only whether it matched the admin account); fields are single-line and length-capped. Each period file is size-capped (`COMPOSE_PANEL_AUDIT_MAX_FILE_BYTES`, closed by one `suspended` marker) and unauthenticated sign-in and machine refusals have independent per-minute caps with `suppressed` summaries. Machine refusals stop at one quarter of the usable period size and sign-in refusals at half, preserving space for authenticated activity.
 - It is read-only in the UI (`/audit`) behind auth, `no-store` and HTML escaping. Reads are bounded to the tail of a single period; filenames are derived from a validated period, never from user input. The directory is created owner-only and a symlinked directory or log file is refused. In the default layout every component from the stacks root down (`.compose-panel`, `audit`) is lstat-checked for writes, reads and pruning, like backups; with `COMPOSE_PANEL_AUDIT_DIR` the configured folder itself is checked and its parents are trusted. Listing and retention only consider regular files named exactly `<period>.log`, so other files in the folder are never deleted. The same privileged-local-writer assumption as for backups covers the window between these checks and the file operation.
 - Writes are best-effort and never fail the request that produced the event. The log is the operator's trail and the input for a host-level ban (fail2ban/CrowdSec), not an in-panel firewall.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install Compose Panel on Debian 12/13 or Ubuntu Server 24.04/26.04,
 # amd64/arm64 (ADR 0033).
-# sudo bash scripts/install.sh [--check | --install] [--yes]
+# sudo bash scripts/install.sh [--check | --install] [--yes] [--version X.Y.Z]
 # --check is read-only; --yes skips confirmation, not credential prompts.
 # Guard chains deliberately fail when any check fails; library mode supports
 # both sourcing and direct invocation.
@@ -82,6 +82,18 @@ render_env() {
 
 render_caddy() {
     printf '# Compose Panel installer v1 (ADR 0031)\n'
+    if [ -n "$domain" ] && [ "${1:-}" != legacy ]; then
+        # The default logger includes HTTP proxy errors, even with access logging off.
+        cat <<'EOF'
+{
+    log {
+        format filter {
+            request>headers>X-Compose-Panel-Token delete
+        }
+    }
+}
+EOF
+    fi
     printf 'import /etc/caddy/compose-panel.d/*.caddy\n'
     if [ -n "$domain" ]; then
         cat <<EOF
@@ -464,6 +476,10 @@ check_caddy_state() {
         caddy_version_supported "$(timeout 20 caddy version)" || installer_die "Caddy 2.8 or later is required; upgrade it manually."
         if [ -f "$ENV_FILE" ] && [ -f "$CADDYFILE" ] && cmp -s "$CADDYFILE" <(render_caddy); then
             caddy_owned=1
+        elif [ -n "$domain" ] && [ -f "$ENV_FILE" ] && [ -f "$CADDYFILE" ] &&
+            cmp -s "$CADDYFILE" <(render_caddy legacy); then
+            caddy_owned=1
+            printf '  WARN  Existing HTTPS Caddyfile kept. Add the log filter in docs/deployment.md before using machine tokens over HTTPS.\n'
         elif packaged_caddyfile; then
             # Resume after a failure that preceded the installer's Caddyfile.
             if [ -d "$MANAGED_DIR" ]; then
@@ -592,12 +608,66 @@ load_installer_checkout() {
         installer_die "The checkout or one of its parent directories can be changed by another user; it must belong to root or the sudo user, without group/other write access."
     COMPOSE_FILE="$REPO/deploy/compose.prod.yaml"
     ENV_FILE="$REPO/deploy/compose-panel.env"
-    IMAGE=ghcr.io/lekoala/compose-panel:latest
     LOG=/var/log/compose-panel-install.log
     LOCK_FILE=/run/compose-panel-install.lock
     # Reuse the exact Compose identity and invocation boundary of the host helper.
     COMPOSE_PANEL_SETUP_LIB=1 source "$REPO/scripts/setup-caddy.sh"
     COMPOSE_PANEL_CADDY_LOCK_LIB=1 CADDY_MANAGED_DIR="$MANAGED_DIR" source "$REPO/deploy/caddy/with-caddy-lock.sh"
+}
+
+release_digest() {
+    python3 - "$1" "$2" <<'PY'
+import json, re, sys
+
+try:
+    with open(sys.argv[1], "rb") as source:
+        registry = json.loads(source.read(1024 * 1024 + 1))
+        if source.tell() > 1024 * 1024:
+            raise ValueError
+    if registry["schema"] != 1 or not isinstance(registry["releases"], list):
+        raise ValueError
+    for entry in reversed(registry["releases"]):
+        if entry["version"] == sys.argv[2]:
+            digest = entry["digest"]
+            if re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                print(digest)
+                sys.exit(0)
+            break
+except (ValueError, KeyError, TypeError, OSError):
+    pass
+sys.exit(1)
+PY
+}
+
+select_panel_image() {
+    local version="$1" registry digest
+    COMPOSE_IMAGE="$(sed -n 's/^    image: //p' "$COMPOSE_FILE")"
+    [[ "$COMPOSE_IMAGE" =~ ^ghcr\.io/lekoala/compose-panel(:latest|@sha256:[0-9a-f]{64})$ ]] ||
+        installer_die "Unexpected image in $COMPOSE_FILE."
+    IMAGE="$COMPOSE_IMAGE"
+    [ -n "$version" ] || return 0
+    command -v python3 >/dev/null || installer_die "python3 is required for --version."
+    registry="$REPO/releases.json"
+    [ -f "$registry" ] && [ ! -L "$registry" ] && trusted_path "$registry" 0 ||
+        installer_die "Release registry must be a trusted file in this checkout."
+    digest="$(release_digest "$registry" "$version")" || installer_die "No valid registered digest for $version in releases.json."
+    IMAGE="ghcr.io/lekoala/compose-panel@$digest"
+    [ "$COMPOSE_IMAGE" = ghcr.io/lekoala/compose-panel:latest ] || [ "$COMPOSE_IMAGE" = "$IMAGE" ] ||
+        installer_die "This checkout already pins a different image."
+}
+
+pin_panel_image() {
+    [ "$IMAGE" != "$COMPOSE_IMAGE" ] || return 0
+    local candidate
+    candidate="$(mktemp "$COMPOSE_FILE.pin-XXXXXX")" || return 1
+    if sed "s|^    image: ghcr\.io/lekoala/compose-panel:latest\$|    image: $IMAGE|" "$COMPOSE_FILE" > "$candidate" &&
+        [ "$(sed -n 's/^    image: //p' "$candidate")" = "$IMAGE" ] &&
+        chown --reference="$COMPOSE_FILE" "$candidate" && chmod --reference="$COMPOSE_FILE" "$candidate" &&
+        mv -fT -- "$candidate" "$COMPOSE_FILE"; then
+        return 0
+    fi
+    rm -f -- "$candidate"
+    return 1
 }
 
 installer_prepare() {
@@ -835,7 +905,10 @@ deploy_panel() {
         publish_new "$work/panel.env" "$ENV_FILE" 0600
         printf '  ok    Settings written to %s (root only)\n' "$ENV_FILE"
     fi
-    panel_compose config --quiet >/dev/null 2>&1 || installer_die "Production Compose configuration is invalid."
+    pin_panel_image || installer_die "Could not pin the image in $COMPOSE_FILE."
+    panel_compose config --quiet >/dev/null 2>&1 &&
+        [ "$(panel_compose config --images panel 2>/dev/null)" = "$IMAGE" ] ||
+        installer_die "Production Compose configuration does not resolve to the selected image."
     if [ "$have_panel" = 0 ]; then
         logged panel_compose up -d --no-build --pull never --wait --wait-timeout 120 panel
     else
@@ -894,7 +967,11 @@ show_summary() {
     printf '  %-9s %s (do not edit by hand)\n' "Settings" "$ENV_FILE"
     printf '  %-9s %s\n' "Log" "$LOG"
     printf '  %-9s sudo bash scripts/doctor.sh --production\n' "Check"
-    printf '  %-9s About > Update in the panel, then: sudo bash scripts/setup-caddy.sh --install --production\n' "Update"
+    if [[ "$IMAGE" == *@sha256:* ]]; then
+        printf '  %-9s Manual update for this digest-pinned installation (docs/deployment.md)\n' "Update"
+    else
+        printf '  %-9s About > Update in the panel, then: sudo bash scripts/setup-caddy.sh --install --production\n' "Update"
+    fi
 }
 
 installer_apply() {
@@ -916,16 +993,24 @@ installer_apply() {
 }
 
 installer_main() {
+    local version=""
     MODE=install
     ASSUME_YES=0
-    for arg in "$@"; do
-        case "$arg" in
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
             --check) MODE=check ;;
             --install) MODE=install ;;
             --yes) ASSUME_YES=1 ;;
+            --version)
+                [ -z "$version" ] && [[ "${2:-}" =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]] ||
+                    installer_die "Specify --version once, followed by X.Y.Z."
+                version="$2"
+                shift
+                ;;
             -h|--help) sed -n '2,4p' "$0" | sed 's/^# //'; exit 0 ;;
-            *) installer_die "Unknown option: $arg" ;;
+            *) installer_die "Unknown option: $1" ;;
         esac
+        shift
     done
 
     # Always the real host for CLI execution, independent of inherited variables.
@@ -936,6 +1021,7 @@ installer_main() {
         umask 077
         acquire_installer_lock
     fi
+    select_panel_image "$version"
     installer_preflight "$inspection_root"
     show_install_plan
     if [ "$MODE" = check ]; then

@@ -9,7 +9,7 @@
  */
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
-import { fetchAndPublishGitRelease, type GitReleasePrepare, type GitReleaseResult } from "./git-release.ts";
+import { fetchAndPublishGitRelease, type GitReleasePrepare } from "./git-release.ts";
 import { MANAGED_SITE_PATHS, type ManagedSiteManifest } from "./managed-site.ts";
 import { readBaseline, switchCurrent } from "./managed-site-deploy.ts";
 

@@ -5,6 +5,11 @@
 	auto_https disable_redirects
 	http_port 8080
 	https_port 8443
+	log {
+		format filter {
+			request>headers>X-Compose-Panel-Token delete
+		}
+	}
 }
 
 panel.localhost:8443 {
@@ -12,5 +17,19 @@ panel.localhost:8443 {
 }
 
 alt.localhost:8443 {
+	reverse_proxy 127.0.0.1:5081
+}
+
+machine.localhost:8443 {
+	log {
+		format filter {
+			request>headers>X-Compose-Panel-Token delete
+		}
+	}
+	@outside not remote_ip 127.0.0.1
+	respond @outside 403
+	basic_auth {
+		ci {$PROXY_E2E_BASIC_HASH}
+	}
 	reverse_proxy 127.0.0.1:5081
 }

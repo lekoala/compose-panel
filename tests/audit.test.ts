@@ -188,6 +188,41 @@ describe("AuditLog", () => {
         }
     });
 
+    test("reserves space for authenticated events across a concurrent refusal flood and restart", async () => {
+        const dir = await tempDir();
+        try {
+            let now = Date.parse("2024-03-01T10:00:00.000Z");
+            const options = { dir, now: () => now, maxFileBytes: 4096 };
+            const audit = new AuditLog(options);
+            await Promise.all(
+                Array.from({ length: 100 }, () =>
+                    audit.record({ event: "deploy", result: "refused", detail: "x".repeat(500) }, { noisy: true }),
+                ),
+            );
+            await audit.record({ event: "login", result: "failure" }, { noisy: true });
+            expect((await audit.readPeriod("2024-03-01")).some((entry) => entry.event === "login" && entry.result === "failure")).toBe(
+                true,
+            );
+            now += 60_000;
+            await audit.record({ event: "login", result: "failure" }, { noisy: true });
+            const restarted = new AuditLog(options);
+            for (let index = 0; index < 60; index += 1) {
+                await restarted.record({ event: "backup", result: "refused" }, { noisy: true });
+            }
+            const path = join(dir, "2024-03-01.log");
+            expect(Buffer.byteLength(await readFile(path))).toBeLessThanOrEqual((4096 - 1024) / 2);
+            await restarted.record({ event: "login", result: "success" });
+            await restarted.record({ event: "save", result: "success" });
+            const entries = await restarted.readPeriod("2024-03-01");
+            expect(entries.slice(-2).map(({ event, result }) => [event, result])).toEqual([
+                ["login", "success"],
+                ["save", "success"],
+            ]);
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+        }
+    });
+
     test("disabled log is a no-op", async () => {
         const dir = await tempDir();
         try {

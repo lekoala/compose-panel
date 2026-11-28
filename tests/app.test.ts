@@ -5961,6 +5961,25 @@ describe("CI-triggered deploy (ADR 0050)", () => {
             );
             expect(notEnabled.status).toBe(404);
 
+            for (let index = 0; index < 12; index += 1) {
+                const refused = await app.fetch(
+                    new Request(`${ORIGIN}/api/managed-sites/missing/deploy`, {
+                        headers: { authorization: `Bearer ${TOKEN}` },
+                    }),
+                );
+                expect(refused.status).toBe(401);
+            }
+            for (let index = 0; index < 11; index += 1) {
+                const refused = await request(app, "POST", payload(), "w".repeat(64));
+                expect(refused.status).toBe(index === 10 ? 429 : 401);
+            }
+            const withProxyAuth = await app.fetch(
+                new Request(`${ORIGIN}/api/managed-sites/demo/deploy`, {
+                    headers: { authorization: "Basic dXNlcjpwYXNz", "x-compose-panel-token": TOKEN },
+                }),
+            );
+            expect(withProxyAuth.status).toBe(200);
+
             const malformed = await request(app, "POST", { ...payload(), sha: "latest" });
             expect(malformed.status).toBe(400);
             expect(app.operations.forStack("demo")).toBeNull();
@@ -6359,7 +6378,7 @@ describe("timer-triggered backup (ADR 0051)", () => {
         }
     });
 
-    test("rate-limits repeated authentication failures", async () => {
+    test("limits invalid credentials while still accepting the backup token", async () => {
         const dir = await timerRoot();
         try {
             const { provider } = controllableProvider();
@@ -6370,8 +6389,9 @@ describe("timer-triggered backup (ADR 0051)", () => {
             for (let index = 0; index < 10; index += 1) {
                 expect((await request(app, "POST", payload(), "w".repeat(64))).status).toBe(401);
             }
-            const limited = await request(app, "POST", payload());
+            const limited = await request(app, "POST", payload(), "w".repeat(64));
             expect(limited.status).toBe(429);
+            expect((await request(app, "GET")).status).toBe(200);
             expect(app.operations.forStack("demo")).toBeNull();
             await app.beginShutdown(100);
         } finally {
