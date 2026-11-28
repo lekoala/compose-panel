@@ -1,6 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.7.1
+
+This patch release hardens managed-site machine routes and the HTTPS installer
+workflow.
+
+### Security
+
+- Machine clients can send `X-Compose-Panel-Token` alongside Caddy Basic Auth.
+  Deploy and backup retain separate site-scoped verifiers and the existing
+  Bearer format. Keep the proxy's IP allow-list and Basic Auth on every route.
+  New installer HTTPS configurations filter the token from Caddy's default
+  logger, including upstream errors. Existing installations must review their
+  proxy log filters before sending the dedicated header. See the
+  [HTTPS CI setup](docs/deployment.md#trigger-a-deploy-from-ci).
+- Repeated invalid tokens can no longer lock out valid machine credentials.
+  The failure counter is bounded and tracks only enabled operations. Machine
+  refusals have a separate audit budget that reserves room for sign-in
+  failures and authenticated activity.
+- The managed-site machine routes now live in one module. Browser and machine
+  routes continue to share the same locked deploy and backup operations.
 
 ### Installer
 
@@ -9,6 +28,12 @@
   password of one HTTPS site (keeping the installer's stored hash in sync for
   the panel domain), and toggle the managed-site flag. Each command keeps a
   timestamped backup and refuses anything outside those actions.
+- HTTPS password rotation streams the credential to a local TLS probe and
+  restores the previous configuration if validation, reload or verification
+  fails. An already-selected managed-site setting skips panel recreation.
+- `install.sh --version X.Y.Z` uses the trusted checkout's release registry
+  to pin the image digest in the production Compose file. The optional pin
+  path requires Python 3. See the [installer guide](docs/installation.md).
 - Debian 13 (trixie) amd64 is validated: a reset VPS ran the published 0.7.0
   image through a fresh installer install with HTTPS and Basic Auth, then
   `doctor.sh --production`, a reboot and a rerun that kept the same settings
@@ -24,6 +49,9 @@
 
 ### Validation scope
 
+- This patch uses the installer fixtures and the disposable Caddy TLS
+  integration. The fresh Debian 13 and Ubuntu 26.04 host runs documented in
+  the installation guide were performed for 0.7.0.
 - The release gate is one fresh-host run on the newest Debian stable and the
   newest Ubuntu LTS on amd64 ([ADR 0060](docs/adr/0060-host-installation-validation-scope.md)).
   Debian 12 and arm64 stay supported as best effort: the installer still accepts
