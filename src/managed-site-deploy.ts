@@ -25,6 +25,9 @@ import {
     type ManagedSiteManifestResult,
 } from "./managed-site.ts";
 
+export const MANAGED_SITE_PENDING_MESSAGE =
+    "A previous deploy of this site has an unconfirmed outcome. Inspect the current pointer, the Docker service state and the revision probe, then acknowledge that attempt before running another modifying action.";
+
 export const MANAGED_SITE_ATTEMPT_FILE = "deploy-attempt.json";
 export const MANAGED_SITE_PROBE_PATH = "/.compose-panel/revision";
 export const MANAGED_SITE_PROBE_DEADLINE_MS = 5000;

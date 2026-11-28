@@ -5822,6 +5822,30 @@ describe("managed-site backup (ADR 0049)", () => {
     });
 });
 
+describe("managed-site machine routing", () => {
+    test("keeps Host validation and opt-in ahead of the machine credential gate", async () => {
+        const enabled = makeApp({ managedSitesEnabled: true });
+        const disabled = makeApp({ managedSitesEnabled: false });
+        try {
+            for (const action of ["deploy", "backup"]) {
+                const route = `/api/managed-sites/demo/${action}`;
+                expect((await enabled.fetch(new Request(`http://foreign.example${route}`))).status).toBe(400);
+                expect((await disabled.fetch(new Request(`${ORIGIN}${route}`))).status).toBe(302);
+                expect((await enabled.fetch(new Request(`${ORIGIN}${route}`))).status).toBe(401);
+                const unsupported = await enabled.fetch(new Request(`${ORIGIN}${route}`, { method: "PATCH" }));
+                expect(unsupported.status).toBe(405);
+                expect(unsupported.headers.get("allow")).toBe("GET, POST");
+                for (const invalid of ["%ZZ", "demo%2Fother"]) {
+                    expect((await enabled.fetch(new Request(`${ORIGIN}/api/managed-sites/${invalid}/${action}`))).status).toBe(404);
+                }
+            }
+        } finally {
+            await enabled.beginShutdown(100);
+            await disabled.beginShutdown(100);
+        }
+    });
+});
+
 describe("CI-triggered deploy (ADR 0050)", () => {
     const TOKEN = "t".repeat(64);
     const DIGEST = hashManagedSiteCiToken(TOKEN);

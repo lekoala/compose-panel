@@ -219,6 +219,24 @@ export async function updateManagedSiteBackupTriggerState(
     return { ok: true, state: next };
 }
 
+/**
+ * Record one durable backup trigger fact. A bookkeeping failure never turns
+ * a successful backup or restore into a failure.
+ */
+export async function recordBackupTriggerFact(
+    stackDir: string,
+    siteId: string,
+    mutate: (state: ManagedSiteBackupTriggerState) => ManagedSiteBackupTriggerState,
+    onOutput: (chunk: string) => void,
+): Promise<void> {
+    try {
+        const result = await updateManagedSiteBackupTriggerState(stackDir, siteId, mutate);
+        if (!result.ok) onOutput(`The backup trigger record was not updated: ${result.reason}\n`);
+    } catch {
+        onOutput("The backup trigger record could not be written; the on-disk facts are stale.\n");
+    }
+}
+
 export function managedSiteBackupTriggerNonceSeen(state: ManagedSiteBackupTriggerState, nonce: string): boolean {
     return machineNonceSeen(state.nonces, nonce);
 }

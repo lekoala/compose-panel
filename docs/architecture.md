@@ -53,9 +53,11 @@ same view functions for its rows and is bounded to the dynamic zones
 ## Web layer and live regions
 The HTML is server-rendered in `src/html.ts`, with each feature moving to
 `src/features/<feature>/views.ts` as it is touched (`src/features/server/` first)
-and shared formatting in `src/web/`. `src/app.ts` keeps the single `fetch`
-dispatcher and its guard order — Host, static assets, session, routes — because
-every mutation depends on that one choke point. Routers (Hono, h3 or
+and shared HTTP helpers and formatting in `src/web/`. `src/app.ts` keeps the
+single `fetch` dispatcher and the guard order. Host validation comes first,
+with an exemption for the liveness probe. Public assets, login and the opt-in
+machine routes are dispatched before the browser session gate. Browser routes
+follow that gate. Routers (Hono, h3 or
 `Bun.serve({ routes })`) stay deferred until route declaration or per-route
 guarding becomes a recurring difficulty.
 
@@ -287,6 +289,9 @@ attempt. The panel stores no usable token and gains no scheduler or generic
 webhook ([ADR 0050](adr/0050-ci-triggered-deploy.md)).
 
 ## Timer-triggered backup (opt-in)
+`src/features/managed-sites/machine-routes.ts` owns dispatch, authentication
+and audit for both machine routes. The app supplies the same operation manager
+and locked deploy and backup functions used by the browser.
 `src/machine-credential.ts` holds the verifier, token, nonce and rate-limit
 primitives both machine routes share. `src/managed-site-backup-trigger.ts` owns
 the fixed `site/private/backup/trigger-token.sha256` verifier, the strict
