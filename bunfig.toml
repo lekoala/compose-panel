@@ -3,3 +3,9 @@
 [fmt]
 printWidth = 140
 tabWidth = 4
+
+# private/ holds local checkouts and vendored copies (for example
+# private/kiri/tree) whose tests import modules that only exist in that copy.
+# Keep them out of the project suite: `bun test` must only run tests/.
+[test]
+pathIgnorePatterns = ["private/**"]
