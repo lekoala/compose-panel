@@ -230,3 +230,17 @@ describe("loadConfig Caddy domains preview", () => {
         ).toThrow(/absolute/);
     });
 });
+
+describe("loadConfig instance name", () => {
+    const user = { ...base, COMPOSE_PANEL_ADMIN_USER: "lekoala" };
+
+    test("defaults to empty and trims an operator value", () => {
+        expect(loadConfig(user).instanceName).toBe("");
+        expect(loadConfig({ ...user, COMPOSE_PANEL_INSTANCE_NAME: "  oracle-ampere  " }).instanceName).toBe("oracle-ampere");
+    });
+
+    test("refuses control characters and an overlong name", () => {
+        expect(() => loadConfig({ ...user, COMPOSE_PANEL_INSTANCE_NAME: "oracle\nampere" })).toThrow(/control characters/);
+        expect(() => loadConfig({ ...user, COMPOSE_PANEL_INSTANCE_NAME: "x".repeat(61) })).toThrow(/60 characters/);
+    });
+});

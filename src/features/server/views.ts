@@ -203,6 +203,7 @@ const MAINTENANCE_CARDS: Record<MaintenanceScope, { title: string; button: strin
 export interface ServerPageOptions {
     csrf: string;
     access?: string;
+    instanceName?: string;
     timezone?: string;
     nav?: NavigationOptions;
     insights: Insights;
@@ -355,6 +356,7 @@ export function serverPage(options: ServerPageOptions): string {
     return documentHtml("Server", body, {
         logoutCsrf: options.csrf,
         access: options.access,
+        instanceName: options.instanceName,
         timezone: options.timezone,
         scripts: ["/app.js"],
         nav: options.nav,

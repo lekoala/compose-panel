@@ -93,6 +93,12 @@ export interface DocumentOptions {
     logoutCsrf?: string;
     /** How the panel is reached, shown in the footer (e.g. "127.0.0.1:5081 (loopback)"). */
     access?: string;
+    /**
+     * Optional operator-set instance name (e.g. the server host name), shown in
+     * the browser tab so several open panels can be told apart. Never user
+     * input; escaped before output.
+     */
+    instanceName?: string;
     /** Same-origin scripts to load with defer (e.g. "/app.js"). */
     scripts?: string[];
     /**
@@ -180,7 +186,7 @@ export function documentHtml(title: string, body: string, options: DocumentOptio
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F4F4F2">
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0E0E10">
   ${refresh}
-  <title>${escapeHtml(title)} · Compose Panel</title>
+  <title>${escapeHtml(title)}${options.instanceName ? ` · ${escapeHtml(options.instanceName)}` : ""} · Compose Panel</title>
   <link rel="stylesheet" href="/styles.css">
   <link id="favicon-svg" rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -206,7 +212,7 @@ export function messagePage(title: string, message: string, back: { href: string
     return documentHtml(title, options.bare ? `<div class="login card">${content}</div>` : content, options);
 }
 
-export function loginPage(options: { csrf: string; error?: string | null }): string {
+export function loginPage(options: { csrf: string; error?: string | null; instanceName?: string }): string {
     const error = options.error ? note("error", options.error) : "";
     return documentHtml(
         "Sign in",
@@ -221,7 +227,7 @@ export function loginPage(options: { csrf: string; error?: string | null }): str
   <button type="submit" class="btn btn-primary">Sign in</button>
 </form>
 </div>`,
-        { bare: true },
+        { bare: true, instanceName: options.instanceName },
     );
 }
 
@@ -229,6 +235,7 @@ export interface EditPageOptions {
     name: string;
     csrf: string;
     access?: string;
+    instanceName?: string;
     timezone?: string;
     nav?: NavigationOptions;
     composeFilename: string;
@@ -251,6 +258,7 @@ export function createStackPage(options: {
     envSource?: string;
     error?: string;
     access?: string;
+    instanceName?: string;
     timezone?: string;
     nav?: NavigationOptions;
     /** Curated starting points offered above the form (ADR 0058). */
@@ -291,7 +299,14 @@ ${options.error ? note("error", options.error) : ""}
   </label>
   <div class="form-actions"><button type="submit" class="btn btn-primary" data-busy-label="Checking and creating…">Check and create stack</button><a href="/" class="btn">Cancel</a></div>
 </form>`,
-        { logoutCsrf: options.csrf, access: options.access, timezone: options.timezone, nav: options.nav, scripts: ["/app.js"] },
+        {
+            logoutCsrf: options.csrf,
+            access: options.access,
+            instanceName: options.instanceName,
+            timezone: options.timezone,
+            nav: options.nav,
+            scripts: ["/app.js"],
+        },
     );
 }
 
@@ -322,6 +337,7 @@ export function newSitePage(options: {
     draft?: Partial<NewSiteDraft>;
     error?: string;
     access?: string;
+    instanceName?: string;
     timezone?: string;
     nav?: NavigationOptions;
 }): string {
@@ -389,7 +405,14 @@ ${options.error ? note("error", options.error) : ""}
     <a href="/" class="btn">Cancel</a>
   </div>
 </form>`,
-        { logoutCsrf: options.csrf, access: options.access, timezone: options.timezone, nav: options.nav, scripts: ["/app.js"] },
+        {
+            logoutCsrf: options.csrf,
+            access: options.access,
+            instanceName: options.instanceName,
+            timezone: options.timezone,
+            nav: options.nav,
+            scripts: ["/app.js"],
+        },
     );
 }
 
@@ -401,6 +424,7 @@ export function newSitePreviewPage(options: {
     gateway: string;
     opcache: string;
     access?: string;
+    instanceName?: string;
     timezone?: string;
     nav?: NavigationOptions;
 }): string {
@@ -444,7 +468,14 @@ ${note("info", "After creation, publish the first release before starting the si
     <a href="/new-site" class="btn">Cancel</a>
   </div>
 </form>`,
-        { logoutCsrf: options.csrf, access: options.access, timezone: options.timezone, nav: options.nav, scripts: ["/app.js"] },
+        {
+            logoutCsrf: options.csrf,
+            access: options.access,
+            instanceName: options.instanceName,
+            timezone: options.timezone,
+            nav: options.nav,
+            scripts: ["/app.js"],
+        },
     );
 }
 
@@ -494,7 +525,14 @@ ${error}${notice}
   </div>
     </form>
 ${backupsSection(options.name, options.csrf, options.backups)}`,
-        { logoutCsrf: options.csrf, access: options.access, timezone: options.timezone, scripts: ["/app.js"], nav: options.nav },
+        {
+            logoutCsrf: options.csrf,
+            access: options.access,
+            instanceName: options.instanceName,
+            timezone: options.timezone,
+            scripts: ["/app.js"],
+            nav: options.nav,
+        },
     );
 }
 
@@ -1195,6 +1233,7 @@ export interface ToolboxSourceView {
 export interface ToolboxPageOptions {
     csrf: string;
     access?: string;
+    instanceName?: string;
     timezone?: string;
     nav?: NavigationOptions;
     stack: string;
@@ -1278,7 +1317,14 @@ export function toolboxPage(options: ToolboxPageOptions): string {
             error +
             operation +
             body,
-        { logoutCsrf: options.csrf, access: options.access, timezone: options.timezone, nav: options.nav, scripts: ["/app.js"] },
+        {
+            logoutCsrf: options.csrf,
+            access: options.access,
+            instanceName: options.instanceName,
+            timezone: options.timezone,
+            nav: options.nav,
+            scripts: ["/app.js"],
+        },
     );
 }
 
@@ -1304,6 +1350,7 @@ export interface RolloutPageOptions {
     notice?: { kind: NoteKind; text: string };
     error?: { title: string; message: string };
     access?: string;
+    instanceName?: string;
     timezone?: string;
     nav?: NavigationOptions;
 }
@@ -1416,13 +1463,21 @@ export function rolloutPage(options: RolloutPageOptions): string {
             notice +
             error +
             body,
-        { logoutCsrf: options.csrf, access: options.access, timezone: options.timezone, nav: options.nav, scripts: ["/app.js"] },
+        {
+            logoutCsrf: options.csrf,
+            access: options.access,
+            instanceName: options.instanceName,
+            timezone: options.timezone,
+            nav: options.nav,
+            scripts: ["/app.js"],
+        },
     );
 }
 
 export interface AuditPageOptions {
     csrf: string;
     access?: string;
+    instanceName?: string;
     timezone?: string;
     nav?: NavigationOptions;
     periods: string[];
@@ -1495,7 +1550,14 @@ export function auditPage(options: AuditPageOptions): string {
                 ? `<p class="muted">Showing <code>${escapeHtml(options.selected)}.log</code> (${options.entries.length} entries, most recent last).</p>`
                 : "") +
             table,
-        { logoutCsrf: options.csrf, access: options.access, timezone: options.timezone, scripts: ["/app.js"], nav: options.nav },
+        {
+            logoutCsrf: options.csrf,
+            access: options.access,
+            instanceName: options.instanceName,
+            timezone: options.timezone,
+            scripts: ["/app.js"],
+            nav: options.nav,
+        },
     );
 }
 
@@ -1508,6 +1570,7 @@ const ACCESS_STATUS: Record<AccessStatus, { label: string; cls: string }> = {
 export interface AccessPageOptions {
     csrf: string;
     access?: string;
+    instanceName?: string;
     timezone?: string;
     nav?: NavigationOptions;
     report: AccessReport;
@@ -1540,6 +1603,7 @@ ${warnings}
     return documentHtml("Access & security", body, {
         logoutCsrf: options.csrf,
         access: options.access,
+        instanceName: options.instanceName,
         timezone: options.timezone,
         scripts: ["/app.js"],
         nav: options.nav,
@@ -1619,6 +1683,7 @@ export function otherContainersSection(
 export interface ContainersPageOptions {
     csrf: string;
     access?: string;
+    instanceName?: string;
     timezone?: string;
     nav?: NavigationOptions;
     filter: ContainerFilter;
@@ -1663,6 +1728,7 @@ export function containersPage(options: ContainersPageOptions): string {
     return documentHtml("Containers", body, {
         logoutCsrf: options.csrf,
         access: options.access,
+        instanceName: options.instanceName,
         timezone: options.timezone,
         scripts: ["/app.js"],
         nav: options.nav,
@@ -1768,6 +1834,7 @@ export function containerLogsPanel(id: string, tailLines: number, timezone = "")
 export interface ContainerDetailPageOptions {
     csrf: string;
     access?: string;
+    instanceName?: string;
     timezone?: string;
     nav?: NavigationOptions;
     container: ClassifiedContainer;
@@ -1825,6 +1892,7 @@ export function containerDetailPage(options: ContainerDetailPageOptions): string
     return documentHtml(name, body, {
         logoutCsrf: options.csrf,
         access: options.access,
+        instanceName: options.instanceName,
         timezone: options.timezone,
         scripts: ["/app.js"],
         nav: options.nav,
@@ -1854,6 +1922,7 @@ export function htmlResponse(body: string, status = 200): Response {
 export interface AboutPageOptions {
     csrf: string;
     access?: string;
+    instanceName?: string;
     timezone?: string;
     nav?: NavigationOptions;
     status: SelfUpdateStatus;
@@ -2008,6 +2077,7 @@ ${error}${notice}${panelCard}${updatesCard}${lastCard}`;
     return documentHtml("About", body, {
         logoutCsrf: options.csrf,
         access: options.access,
+        instanceName: options.instanceName,
         timezone: options.timezone,
         scripts: ["/app.js"],
         nav: options.nav,

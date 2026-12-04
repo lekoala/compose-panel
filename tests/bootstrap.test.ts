@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { bootstrap } from "../src/bootstrap.ts";
 import { loadConfig } from "../src/config.ts";
@@ -63,11 +63,14 @@ test("every Docker boundary of the production app uses the real runner", async (
 
     const origin = "http://127.0.0.1:5081";
     const login = await app.fetch(new Request(`${origin}/login`));
+    const loginHtml = await login.text();
+    // No explicit name: the tab title falls back to the machine host name.
+    expect(loginHtml).toContain(`<title>Sign in · ${hostname().trim()} · Compose Panel</title>`);
     const csrfCookie = login.headers
         .getSetCookie()
         .find((cookie) => cookie.startsWith("cp_csrf="))!
         .split(";")[0]!;
-    const csrf = /name="csrf" value="([^"]+)"/.exec(await login.text())![1]!;
+    const csrf = /name="csrf" value="([^"]+)"/.exec(loginHtml)![1]!;
     const signedIn = await app.fetch(
         new Request(`${origin}/login`, {
             method: "POST",

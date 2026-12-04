@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Interface
+
+- The browser tab title shows the panel instance name, so several open panels can be told apart. It defaults to the machine host name (the Docker host's name with the supported host-network deployment); set `COMPOSE_PANEL_INSTANCE_NAME` to a shorter or friendlier name. The value is display-only and escaped before it reaches the title.
+
 ## 0.7.1
 
 This patch release hardens managed-site machine routes and the HTTPS installer

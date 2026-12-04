@@ -160,6 +160,7 @@ async function harness(options: { audit?: boolean } = {}): Promise<Harness> {
         allowLoopback: false,
         allowOpaqueOrigin: false,
         devMode: false,
+        instanceName: "",
         sessionTtlMs: 3_600_000,
         sessionIdleMs: 3_600_000,
         loginRateLimit: { windowMs: 60_000, maxAttempts: 5, backoffMaxMs: 1 },

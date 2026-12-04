@@ -629,8 +629,13 @@ export function createApp(options: AppOptions): App {
     ]
         .filter(Boolean)
         .join(", ");
-    function pageChrome(csrf: string | undefined): { logoutCsrf?: string; access: string; timezone?: string } {
-        return { logoutCsrf: csrf, access, timezone: config.timeZone || undefined };
+    function pageChrome(csrf: string | undefined): { logoutCsrf?: string; access: string; instanceName?: string; timezone?: string } {
+        return {
+            logoutCsrf: csrf,
+            access,
+            instanceName: config.instanceName || undefined,
+            timezone: config.timeZone || undefined,
+        };
     }
 
     /**
@@ -654,7 +659,7 @@ export function createApp(options: AppOptions): App {
                 "Signed out",
                 "Your session has ended (signed out, timed out, or the panel restarted), so nothing was done. Sign in again, then retry.",
                 { href: "/login", label: "Sign in" },
-                { bare: true },
+                { bare: true, instanceName: config.instanceName || undefined },
             ),
             401,
         );
@@ -716,7 +721,7 @@ export function createApp(options: AppOptions): App {
 
     function loginFailure(request: Request, message: string | null, status: number, retryAfterSec?: number): Response {
         const { csrf, issue } = loginCsrfToken(request);
-        const response = htmlResponse(loginPage({ csrf, error: message }), status);
+        const response = htmlResponse(loginPage({ csrf, error: message, instanceName: config.instanceName || undefined }), status);
         if (issue) response.headers.append("Set-Cookie", csrfCookie(csrf, cookieSecureFor(request, config)));
         if (retryAfterSec !== undefined) response.headers.set("Retry-After", String(retryAfterSec));
         return response;
@@ -728,7 +733,9 @@ export function createApp(options: AppOptions): App {
         if (id && sessions.get(id)) return redirect("/", 302);
         const { csrf, issue } = loginCsrfToken(request);
         const blocked = new URL(request.url).searchParams.get("e") === "blocked";
-        const response = htmlResponse(loginPage({ csrf, error: blocked ? ORIGIN_BLOCKED_MESSAGE : null }));
+        const response = htmlResponse(
+            loginPage({ csrf, error: blocked ? ORIGIN_BLOCKED_MESSAGE : null, instanceName: config.instanceName || undefined }),
+        );
         if (issue) response.headers.append("Set-Cookie", csrfCookie(csrf, cookieSecureFor(request, config)));
         return response;
     }
@@ -908,7 +915,16 @@ export function createApp(options: AppOptions): App {
             }
         }
         return htmlResponse(
-            auditPage({ csrf, access, timezone: config.timeZone || undefined, periods, selected, entries, nav: await sidebarNav("audit") }),
+            auditPage({
+                csrf,
+                access,
+                instanceName: config.instanceName || undefined,
+                timezone: config.timeZone || undefined,
+                periods,
+                selected,
+                entries,
+                nav: await sidebarNav("audit"),
+            }),
         );
     }
 
@@ -922,7 +938,16 @@ export function createApp(options: AppOptions): App {
             allowOpaqueOrigin: config.allowOpaqueOrigin,
             currentAccess: accessOf(request, config),
         });
-        return htmlResponse(accessPage({ csrf, access, timezone: config.timeZone || undefined, report, nav: await sidebarNav("access") }));
+        return htmlResponse(
+            accessPage({
+                csrf,
+                access,
+                instanceName: config.instanceName || undefined,
+                timezone: config.timeZone || undefined,
+                report,
+                nav: await sidebarNav("access"),
+            }),
+        );
     }
 
     async function renderServer(csrf: string, request: Request, notice?: string): Promise<Response> {
@@ -947,6 +972,7 @@ export function createApp(options: AppOptions): App {
             serverPage({
                 csrf,
                 access,
+                instanceName: config.instanceName || undefined,
                 timezone: config.timeZone || undefined,
                 insights,
                 disk,
@@ -1021,6 +1047,7 @@ export function createApp(options: AppOptions): App {
             containersPage({
                 csrf,
                 access,
+                instanceName: config.instanceName || undefined,
                 timezone: config.timeZone || undefined,
                 filter,
                 containers,
@@ -1043,6 +1070,7 @@ export function createApp(options: AppOptions): App {
             containerDetailPage({
                 csrf,
                 access,
+                instanceName: config.instanceName || undefined,
                 timezone: config.timeZone || undefined,
                 container: detail.container,
                 details: detail.details,
@@ -1333,6 +1361,7 @@ export function createApp(options: AppOptions): App {
                 name,
                 csrf,
                 access,
+                instanceName: config.instanceName || undefined,
                 timezone: config.timeZone || undefined,
                 composeFilename: stack.composeFilename,
                 // A kept draft keeps the versions it was based on, so a change made
@@ -3368,6 +3397,7 @@ export function createApp(options: AppOptions): App {
             aboutPage({
                 csrf,
                 access,
+                instanceName: config.instanceName || undefined,
                 timezone: config.timeZone || undefined,
                 status,
                 output: output === null ? null : stripAnsi(output),
@@ -3975,6 +4005,7 @@ export function createApp(options: AppOptions): App {
             toolboxPage({
                 csrf,
                 access,
+                instanceName: config.instanceName || undefined,
                 timezone: config.timeZone || undefined,
                 stack: name,
                 sources,
@@ -5279,6 +5310,7 @@ export function createApp(options: AppOptions): App {
                 notice: options.notice,
                 error: options.error,
                 access,
+                instanceName: config.instanceName || undefined,
                 timezone: config.timeZone || undefined,
                 nav: await sidebarNav("stacks", name),
             }),

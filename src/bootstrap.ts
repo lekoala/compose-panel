@@ -1,3 +1,4 @@
+import { hostname } from "node:os";
 import { createApp, type App } from "./app.ts";
 import { createComposeProvider, type ComposeCapabilities } from "./compose-provider.ts";
 import type { AppConfig } from "./config.ts";
@@ -23,6 +24,10 @@ export async function bootstrap(
     });
     const provider = createComposeProvider({ runner, engine: config.composeEngine, dockerPath: config.dockerPath });
     const capabilities = await provider.detect();
-    const app = createApp({ config, stacksRoot, provider, runner });
+    // Without an explicit operator name, fall back to the machine host name so
+    // several open panels can be told apart. With the supported host-network
+    // deployment the container sees the Docker host's name, not its own ID.
+    const instanceName = config.instanceName || hostname().trim();
+    const app = createApp({ config: { ...config, instanceName }, stacksRoot, provider, runner });
     return { app, stacksRoot, capabilities };
 }

@@ -57,6 +57,14 @@ export interface AppConfig {
      */
     timeZone: string;
     /**
+     * Optional operator-set display name for this panel instance (for example
+     * the server's host name), shown in the browser tab so several open panels
+     * can be told apart. Empty means bootstrap falls back to the machine host
+     * name. Presentation only: it never affects routing, access checks or
+     * Docker calls.
+     */
+    instanceName: string;
+    /**
      * Opt-in local-testing relaxation: accept an absent or opaque (`null`)
      * Origin when Fetch Metadata says the request is same-origin/none. Default
      * false — the panel must not be driven from an embedded/sandboxed context.
@@ -223,6 +231,25 @@ function parseTimeZone(env: Env): string {
         new Intl.DateTimeFormat("en-US", { timeZone: raw });
     } catch {
         throw new Error(`COMPOSE_PANEL_TIMEZONE must be a valid IANA time zone (e.g. "Europe/Brussels"), got "${raw}".`);
+    }
+    return raw;
+}
+
+/** Browser tab titles stay readable; a longer name would only be truncated. */
+const MAX_INSTANCE_NAME_LENGTH = 60;
+
+/**
+ * Display-only name for this panel instance. Empty means the bootstrap falls
+ * back to the machine host name. Escaped before it reaches the document title,
+ * but control characters are refused here so a broken operator value fails at
+ * startup instead of producing an unusable tab title.
+ */
+function parseInstanceName(env: Env): string {
+    const raw = env.COMPOSE_PANEL_INSTANCE_NAME?.trim() ?? "";
+    if (raw === "") return "";
+    if (containsControlCharacters(raw)) throw new Error("COMPOSE_PANEL_INSTANCE_NAME contains control characters.");
+    if (raw.length > MAX_INSTANCE_NAME_LENGTH) {
+        throw new Error(`COMPOSE_PANEL_INSTANCE_NAME must be ${MAX_INSTANCE_NAME_LENGTH} characters or fewer.`);
     }
     return raw;
 }
@@ -420,6 +447,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
         caddySocketPath: parseCaddySocketPath(env, caddyEnabled),
         hostStacksPathAliases: parsePathAliases(env),
         timeZone: parseTimeZone(env),
+        instanceName: parseInstanceName(env),
         dockerTimeoutMs: parsePositiveInt(env, "COMPOSE_PANEL_DOCKER_TIMEOUT_MS", 5000),
         dockerMaxBytes: parsePositiveInt(env, "COMPOSE_PANEL_DOCKER_MAX_BYTES", 1024 * 1024),
         insightsTimeoutMs: parsePositiveInt(env, "COMPOSE_PANEL_INSIGHTS_TIMEOUT_MS", 10_000),

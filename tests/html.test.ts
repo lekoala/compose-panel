@@ -498,3 +498,15 @@ test("operationPanel labels an intervention explicitly", () => {
     const html = operationPanel(operation({ status: "intervention" }));
     expect(html).toContain("Intervention required");
 });
+
+test("documentHtml shows the instance name in the tab title and escapes it", () => {
+    const unnamed = documentHtml("Stacks", "");
+    expect(unnamed).toContain("<title>Stacks · Compose Panel</title>");
+
+    const named = documentHtml("Stacks", "", { instanceName: "oracle-ampere" });
+    expect(named).toMatch(/<title>[^<]*oracle-ampere[^<]*<\/title>/);
+
+    const escaped = documentHtml("Stacks", "", { instanceName: "<oracle&co>" });
+    expect(escaped).toContain("&lt;oracle&amp;co&gt;");
+    expect(escaped).not.toContain("<oracle&co>");
+});
