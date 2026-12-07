@@ -50,9 +50,12 @@ ARG REVISION=unknown
 # gnupg would only add unused packages (and their CVEs) to the image.
 # Targeted base-package security fixes (ADR 0038), not a blanket upgrade.
 # libzstd1 1.5.7+dfsg-1+deb13u1 fixes CVE-2026-124851 in the 2026-11-25 report.
-# Install before curl or Docker repository access so downloads use fixed apt.
+# openssl/libssl3t64/openssl-provider-legacy 3.5.10-1~deb13u1 fix
+# CVE-2026-107494 and CVE-2026-124709 in the 2026-12-07 report; trixie-security
+# carries that version. Install before curl or Docker repository access so
+# downloads use fixed apt and TLS libraries.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends apt=3.0.4 libapt-pkg7.0=3.0.4 zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 libzstd1=1.5.7+dfsg-1+deb13u1 \
+    && apt-get install -y --no-install-recommends apt=3.0.4 libapt-pkg7.0=3.0.4 zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 libzstd1=1.5.7+dfsg-1+deb13u1 libssl3t64=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 openssl-provider-legacy=3.5.10-1~deb13u1 \
     && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client \
     && install -m 0755 -d /etc/apt/keyrings \
     && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \

@@ -60,8 +60,10 @@ builds are security-scanned, but exact byte-for-byte reproducibility is not
 guaranteed (apt resolves `ca-certificates` and `curl` at build time).
 
 The 2026-11-09 image report requires apt/libapt-pkg7.0 3.0.4 and zlib1g
-1:1.3.dfsg+really1.3.1-1+deb13u1, and the 2026-11-25 report requires libzstd1
-1.5.7+dfsg-1+deb13u1 (CVE-2026-124851); the Dockerfile installs these exact
+1:1.3.dfsg+really1.3.1-1+deb13u1, the 2026-11-25 report requires libzstd1
+1.5.7+dfsg-1+deb13u1 (CVE-2026-124851), and the 2026-12-07 report requires
+openssl, libssl3t64 and openssl-provider-legacy 3.5.10-1~deb13u1
+(CVE-2026-107494, CVE-2026-124709); the Dockerfile installs these exact
 fixes. A base digest refresh that already carries them should replace the
 matching pins.
 

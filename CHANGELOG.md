@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Security
+
+- The image pins openssl, libssl3t64 and openssl-provider-legacy
+  3.5.10-1~deb13u1 over the Bun base. This fixes the two fixable HIGH findings
+  in the 2026-12-07 Trivy report (CVE-2026-107494, CVE-2026-124709) without a
+  blanket upgrade, following the targeted-pin policy in ADR 0038. No Trivy
+  exception is added.
+
 ### Interface
 
 - The browser tab title shows the panel instance name, so several open panels can be told apart. It defaults to the machine host name (the Docker host's name with the supported host-network deployment); set `COMPOSE_PANEL_INSTANCE_NAME` to a shorter or friendlier name. The value is display-only and escaped before it reaches the title.

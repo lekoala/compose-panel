@@ -58,3 +58,23 @@ ignore file reports only the two documented Go-module findings, and Trivy
 0.76.2 with `--severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
 --ignorefile .trivyignore.yaml` exits 0. The arm64 build and the CI runner
 remain the release gates for those platforms.
+
+## Amendment 2026-12-07
+
+The same targeted-pin decision covers `openssl`, `libssl3t64` and
+`openssl-provider-legacy` 3.5.10-1~deb13u1 for CVE-2026-107494 and
+CVE-2026-124709, the only fixable HIGH findings in the 2026-12-07 report. That
+version is the current trixie-security release of the `openssl` source package;
+the Dockerfile installs all three exact versions in the same early apt step so
+the pinned base's 3.5.7 packages are replaced before any other package or
+repository access. No Trivy exception is added and no other package is
+upgraded. Remove these pins when a base digest refresh already carries them.
+
+Verified on 2026-12-07 with a linux/amd64 build of the pinned base on Windows
+Docker Desktop: `dpkg-query -W` shows `openssl`, `libssl3t64` and
+`openssl-provider-legacy` 3.5.10-1~deb13u1 (3.5.10 reports itself), the
+socket-less CI smoke test passes, a Trivy 0.76.2 scan with
+`--severity HIGH,CRITICAL --ignore-unfixed` reports zero Debian findings and
+only the two documented Go-module findings, and the same scan with
+`--ignorefile .trivyignore.yaml` exits 0. The arm64 build and the CI runner
+remain the release gates for those platforms.
