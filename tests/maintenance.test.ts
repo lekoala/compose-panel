@@ -260,8 +260,8 @@ describe("prune estimate", () => {
             ]),
             NOW,
         );
-        expect(preview["unused-images"]).toEqual({ count: 2, bytes: 105_000_000, bound: "at-least" });
-        expect(preview["dangling-images"]).toEqual({ count: 1, bytes: 5_000_000, bound: "at-least" });
+        expect(preview["unused-images"]).toEqual({ count: 2, bytes: 105_000_000 });
+        expect(preview["dangling-images"]).toEqual({ count: 1, bytes: 5_000_000 });
     });
 
     test("counts build cache neither in use nor shared, last used more than a week ago", () => {
@@ -272,7 +272,7 @@ describe("prune estimate", () => {
             ),
             NOW,
         );
-        expect(preview["build-cache"]).toEqual({ count: 1, bytes: 10_000_000, bound: "at-most" });
+        expect(preview["build-cache"]).toEqual({ count: 1, bytes: 10_000_000 });
     });
 
     test("an unreadable size keeps the count but drops the total", () => {

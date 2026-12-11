@@ -56,19 +56,10 @@ export function parseReclaimedBytes(stdout: string): number | null {
  */
 export const MAINTENANCE_PREVIEW_ARGV = ["system", "df", "-v", "--format", "{{json .}}"];
 
-/**
- * How the estimate relates to what the prune will free. Image sizes count only
- * the layers each image does not share, so removing several images that share
- * layers frees at least that much. Build cache records may be kept by BuildKit
- * rules the listing does not show, so they free at most that much.
- */
-export type EstimateBound = "at-least" | "at-most";
-
 export interface ScopeEstimate {
     count: number;
-    /** null when Docker printed a size the panel cannot read. */
+    /** Sum of Docker's rounded sizes, or null when a size cannot be read. */
     bytes: number | null;
-    bound: EstimateBound;
 }
 
 export type MaintenancePreview = Record<MaintenanceScope, ScopeEstimate>;
@@ -132,9 +123,9 @@ export function estimatePrune(stdout: string, now: number): MaintenancePreview {
     }
     const listing = record(parsed);
     const preview: MaintenancePreview = {
-        "build-cache": { count: 0, bytes: 0, bound: "at-most" },
-        "dangling-images": { count: 0, bytes: 0, bound: "at-least" },
-        "unused-images": { count: 0, bytes: 0, bound: "at-least" },
+        "build-cache": { count: 0, bytes: 0 },
+        "dangling-images": { count: 0, bytes: 0 },
+        "unused-images": { count: 0, bytes: 0 },
     };
     for (const image of list(listing.Images)) {
         if (text(image.Containers) !== "0" || !old(image.CreatedAt, now)) continue;

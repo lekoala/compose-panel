@@ -52,11 +52,10 @@ read with one fixed command, `docker system df -v --format {{json .}}`, and
 - The panel applies each prune's own rules to Docker's listing: images no
   container references, created more than a week ago (dangling: untagged too);
   build cache neither in use nor shared, last used more than a week ago.
-- The figures are bounds, labelled as such. Image space counts only the layers
-  each image does not share, so it is "at least"; build cache records may be
-  kept by BuildKit rules the listing does not show, so it is "up to". An
-  unreadable size or date never adds a guess: the total becomes unknown, or the
-  record is not counted.
+- The figures are approximate. Image space uses only each image's unique size.
+  Docker already rounds the listed sizes, and the engine or BuildKit can use
+  age and retention information absent from the listing. An unreadable size
+  makes the total unknown, and an unreadable date excludes the record.
 
 ### Amendment (Unreleased): follow a run on the card
 
@@ -82,5 +81,8 @@ JavaScript, the Refresh status button does the same by hand.
 
 Unit and route tests cover the fixed scopes, refusals, single-flight and the
 lock rules; the destructive path is checked on an isolated disposable daemon,
-never on a working host. Rollback removes the route, card and module; there is
+never on a working host. On a disposable daemon with images and build cache,
+open **Server** and request the estimate. Check that the card shows estimated
+counts and sizes, and that requesting the estimate leaves the Docker inventory
+intact. Rollback removes the route, card and module; there is
 no data migration and no Docker resource is changed by reverting.

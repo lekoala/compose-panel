@@ -106,13 +106,17 @@ async function imageExists(tag: string): Promise<boolean> {
     return (await docker(["image", "inspect", tag])).code === 0;
 }
 
-async function prune(scope: "build-cache" | "dangling-images" | "unused-images"): Promise<string> {
-    const maintenance = new HostMaintenance(new StackLocks(), createDockerRunner({ timeoutMs: 120_000 }), {
+function createMaintenance(): HostMaintenance {
+    return new HostMaintenance(new StackLocks(), createDockerRunner({ timeoutMs: 120_000 }), {
         timeoutMs: 300_000,
         maxBytes: 1024 * 1024,
         previewTimeoutMs: 60_000,
         previewTtlMs: 60_000,
     });
+}
+
+async function prune(scope: "build-cache" | "dangling-images" | "unused-images"): Promise<string> {
+    const maintenance = createMaintenance();
     maintenance.start(scope);
     const deadline = Date.now() + 240_000;
     while (maintenance.last()?.status === "running") {
@@ -215,6 +219,15 @@ suite("Docker storage maintenance on a disposable daemon (ADR 0040)", () => {
         }
         if (work) await rm(work, { recursive: true, force: true });
     }, 120_000);
+
+    test("preview reads the daemon listing without changing the image inventory", async () => {
+        const args = ["image", "ls", "--all", "--quiet", "--no-trunc"];
+        const before = (await dockerOk(args)).trim().split("\n").sort();
+        const view = await createMaintenance().preview();
+        expect(view.note).toBeNull();
+        expect(view.preview?.["unused-images"].count).toBeGreaterThan(0);
+        expect((await dockerOk(args)).trim().split("\n").sort()).toEqual(before);
+    });
 
     test("build cache pruning leaves images and containers alone", async () => {
         await prune("build-cache");

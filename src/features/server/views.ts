@@ -13,7 +13,7 @@ import {
     type StackUsage,
 } from "../../insights.ts";
 import { MAINTENANCE_SCOPES, type MaintenancePreview, type MaintenanceScope } from "../../maintenance.ts";
-import { formatByteBound, formatBytes, formatPercent } from "../../web/format.ts";
+import { formatBytes, formatPercent } from "../../web/format.ts";
 
 const ATTENTION_LABELS: Record<AttentionReason, string> = {
     unhealthy: "Unhealthy",
@@ -208,14 +208,7 @@ function timeTag(ms: number): string {
 function estimateRows(preview: MaintenancePreview): string {
     return MAINTENANCE_SCOPES.map((scope) => {
         const estimate = preview[scope];
-        const space =
-            estimate.count === 0
-                ? "—"
-                : estimate.bytes === null
-                  ? "unknown"
-                  : estimate.bound === "at-least"
-                    ? `at least ${formatByteBound(estimate.bytes, "down")}`
-                    : `up to ${formatByteBound(estimate.bytes, "up")}`;
+        const space = estimate.count === 0 ? "—" : estimate.bytes === null ? "unknown" : formatBytes(estimate.bytes);
         return `<tr><td>${escapeHtml(MAINTENANCE_CARDS[scope].title)}</td><td>${estimate.count}</td><td class="num">${escapeHtml(space)}</td></tr>`;
     }).join("");
 }
@@ -227,9 +220,9 @@ function estimateBlock(view: MaintenancePreviewView | null): string {
         return `${note("warn", view.note ?? "The estimate is unavailable.")}<p><a class="btn" href="${href}">Try again</a></p>`;
     }
     const readAt = view.readAt === null ? "" : ` ${timeTag(view.readAt)}`;
-    return `<div class="table-wrap"><table class="table"><thead><tr><th>Scope</th><th>Items</th><th class="num">Space freed</th></tr></thead>
+    return `<div class="table-wrap"><table class="table"><thead><tr><th>Scope</th><th>Estimated items</th><th class="num">Estimated space</th></tr></thead>
 <tbody>${estimateRows(view.preview)}</tbody></table></div>
-<p class="muted">Estimated${readAt} from Docker's listing, with each scope's own rules. Unused images include the dangling ones. · <a href="${href}">Estimate again</a></p>`;
+<p class="muted">Estimated${readAt} from Docker's rounded disk usage figures. Actual prune results can differ. Unused images include the dangling ones. · <a href="${href}">Estimate again</a></p>`;
 }
 
 export interface ServerPageOptions {
