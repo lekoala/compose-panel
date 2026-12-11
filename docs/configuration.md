@@ -78,7 +78,8 @@ budgets; they are not feature switches, and no operator file needs them.
 | `COMPOSE_PANEL_BACKUP_RETAIN` | `10` | Previous `compose.yaml`/`.env` copies kept per stack. |
 | `COMPOSE_PANEL_DOCKER_TIMEOUT_MS` | 5 s | General Docker command deadline. |
 | `COMPOSE_PANEL_DOCKER_MAX_BYTES` | 1 MiB | Captured Docker output cap. |
-| `COMPOSE_PANEL_INSIGHTS_TIMEOUT_MS` | 10 s | Server-page `docker info`, `stats` and `system df` deadline. |
+| `COMPOSE_PANEL_INSIGHTS_TIMEOUT_MS` | 10 s | Server-page `docker info` and `stats` deadline. |
+| `COMPOSE_PANEL_DISK_USAGE_TIMEOUT_MS` | 30 s | On-demand `docker system df` deadline, also used by the prune estimate. The Server page runs project discovery and the container list (each up to `COMPOSE_PANEL_DOCKER_TIMEOUT_MS`), then the diagnostics, then this read: keep 2 × Docker + insights + disk usage below the 60-second HTTP idle timeout, with headroom (50 s with the defaults). |
 | `COMPOSE_PANEL_DISK_USAGE_TTL_MS` | 5 min | In-memory cache for the on-demand disk-usage read. |
 | `COMPOSE_PANEL_OPERATION_TIMEOUT_MS` | 5 min | Maximum duration of one mutating Compose operation. |
 | `COMPOSE_PANEL_SHUTDOWN_GRACE_MS` | 30 s | Drain window for running operations on shutdown. Keep `stop_grace_period` above it. |

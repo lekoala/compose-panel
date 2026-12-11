@@ -26,6 +26,7 @@ import {
     writeManagedSiteBackupTriggerState,
     type ManagedSiteBackupTriggerState,
 } from "../src/managed-site-backup-trigger.ts";
+import { MAINTENANCE_PREVIEW_ARGV } from "../src/maintenance.ts";
 import { MANAGED_SITE_GATEWAY_CONFIG, MANAGED_SITE_OPCACHE_CONFIG, renderManagedSiteArtifacts } from "../src/managed-site-generate.ts";
 import type { SelfUpdater } from "../src/self-update.ts";
 import {
@@ -101,6 +102,7 @@ function makeApp(
         dockerTimeoutMs: 5000,
         dockerMaxBytes: 1024 * 1024,
         insightsTimeoutMs: 10_000,
+        diskUsageTimeoutMs: 30_000,
         diskUsageTtlMs: 300_000,
         operationTimeoutMs: 60_000,
         rolloutEnabled: false,
@@ -4282,6 +4284,32 @@ describe("server page", () => {
         expect(calls).toBe(1);
     });
 
+    test("reads disk usage with its own deadline, not the diagnostics one", async () => {
+        let diskTimeout: number | undefined;
+        let statsTimeout: number | undefined;
+        const inspector = serverInspector({ list: containerFixture() });
+        inspector.diskUsage = async (options) => {
+            diskTimeout = options?.timeoutMs;
+            return SERVER_DF;
+        };
+        inspector.stats = async (options) => {
+            statsTimeout = options?.timeoutMs;
+            return { code: 0, stdout: "", stderr: "", timedOut: false, truncated: false };
+        };
+        const app = makeApp(
+            { insightsTimeoutMs: 7_000, diskUsageTimeoutMs: 40_000 },
+            undefined,
+            serverProvider(),
+            undefined,
+            root,
+            inspector,
+        );
+        const session = await login(app);
+        await authed(app, "/server?disk=1", session);
+        expect(statsTimeout).toBe(7_000);
+        expect(diskTimeout).toBe(40_000);
+    });
+
     test.each([
         { ...SERVER_DF, code: 1, stdout: "", stderr: "fixture-secret" },
         { ...SERVER_DF, timedOut: true, stderr: "fixture-secret" },
@@ -4436,6 +4464,53 @@ describe("Docker maintenance (ADR 0040)", () => {
         }
     }
 
+    test("estimates what each scope removes only when asked", async () => {
+        const calls: string[][] = [];
+        const app = appWith(async (args) => {
+            calls.push(args);
+            return { ...emptyOk, stdout: JSON.stringify({ Images: [], Containers: [], Volumes: [], BuildCache: [] }) };
+        });
+        const session = await login(app);
+        const plain = await (await authed(app, "/server", session)).text();
+        expect(calls).toEqual([]);
+        expect(plain).toContain('href="/server?estimate=1#maintenance"');
+
+        const response = await authed(app, "/server?estimate=1", session);
+        expect(response.status).toBe(200);
+        expect(calls).toEqual([MAINTENANCE_PREVIEW_ARGV]);
+    });
+
+    test("reads disk usage and the estimate together when both are asked", async () => {
+        const started: string[] = [];
+        let release: () => void = () => {};
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        const empty = JSON.stringify({ Images: [], Containers: [], Volumes: [], BuildCache: [] });
+        const inspector = serverInspector({ list: containerFixture() });
+        inspector.diskUsage = async () => {
+            started.push("disk");
+            await gate;
+            return SERVER_DF;
+        };
+        const app = appWith(
+            async (args) => {
+                if (args[0] === "system") {
+                    started.push("estimate");
+                    await gate;
+                    return { ...emptyOk, stdout: empty };
+                }
+                return emptyOk;
+            },
+            {},
+            inspector,
+        );
+        const session = await login(app);
+        const page = authed(app, "/server?disk=1&estimate=1", session);
+        await until(() => started.length === 2);
+        expect(started.sort()).toEqual(["disk", "estimate"]);
+        release();
+        expect((await page).status).toBe(200);
+    });
+
     test("is available by default and the route requires a session", async () => {
         const app = appWith(async () => emptyOk);
         const session = await login(app);
@@ -4464,14 +4539,39 @@ describe("Docker maintenance (ADR 0040)", () => {
         const csrf = await csrfOf(app, session);
         const response = await postMaintenance(app, session, { csrf, scope: "unused-images", confirm: "1" });
         expect(response.status).toBe(303);
-        expect(response.headers.get("location")).toBe("/server?maintenance=1");
+        expect(response.headers.get("location")).toBe("/server#maintenance");
         await until(() => app.maintenance.last()?.status !== "running");
         expect(calls).toContainEqual(["image", "prune", "-a", "-f", "--filter", "until=168h"]);
         expect(app.maintenance.last()!.status).toBe("succeeded");
         expect(app.maintenance.last()!.reclaimedBytes).toBe(3_000_000_000);
-        const html = await (await authed(app, "/server?maintenance=1", session)).text();
+        const html = await (await authed(app, "/server", session)).text();
         expect(html).toContain('id="maintenance"');
         expect(html).toContain("3GB");
+    });
+
+    test("reports a running prune so the card can follow it, and only to a session", async () => {
+        let finish: (result: CommandResult) => void = () => {};
+        const app = appWith((args) =>
+            args[1] === "prune" ? new Promise<CommandResult>((resolve) => (finish = resolve)) : Promise.resolve(emptyOk),
+        );
+        const session = await login(app);
+        const status = async () => (await (await authed(app, "/server/maintenance/status", session)).json()) as { status: string };
+
+        expect((await status()).status).toBe("idle");
+        const csrf = await csrfOf(app, session);
+        await postMaintenance(app, session, { csrf, scope: "build-cache", confirm: "1" });
+        expect((await status()).status).toBe("running");
+        expect(await (await authed(app, "/server", session)).text()).toContain('data-maintenance-wait="/server/maintenance/status"');
+
+        finish({ ...emptyOk, stdout: "Total reclaimed space: 1MB\n" });
+        await until(() => app.maintenance.last()?.status !== "running");
+        expect((await status()).status).toBe("succeeded");
+        expect(await (await authed(app, "/server", session)).text()).not.toContain("data-maintenance-wait");
+
+        // Without a session a page request goes to sign-in, never to the status.
+        const anonymous = await app.fetch(new Request(`${ORIGIN}/server/maintenance/status`));
+        expect(anonymous.status).toBe(302);
+        expect(anonymous.headers.get("content-type") ?? "").not.toContain("application/json");
     });
 
     test("refuses without confirmation, with an unknown scope or a foreign origin, and runs nothing", async () => {

@@ -37,6 +37,37 @@ their images. Reclaimed size is best effort, never a claim of zero.
 Nothing is scheduled: recurring cleanup stays a host timer, outside the panel
 and outside its guarantees.
 
+### Amendment (Unreleased): estimate before pruning
+
+Each confirmation was blind: the only figure was the reclaimed size, after the
+run. The card now offers an on-demand estimate of what each scope would remove,
+read with one fixed command, `docker system df -v --format {{json .}}`, and
+`BUILDX_BUILDER=default` like the build-cache prune.
+
+- It is a read, never a dry run: nothing is removed, locked or simulated. It
+  follows ADR 0015's rule for `system df`: read only when the administrator
+  asks, never on page load or live refresh, with the disk-usage deadline and
+  reuse window. It is dropped when a run finishes, and a failure is shown,
+  not cached and never reported as zero.
+- The panel applies each prune's own rules to Docker's listing: images no
+  container references, created more than a week ago (dangling: untagged too);
+  build cache neither in use nor shared, last used more than a week ago.
+- The figures are bounds, labelled as such. Image space counts only the layers
+  each image does not share, so it is "at least"; build cache records may be
+  kept by BuildKit rules the listing does not show, so it is "up to". An
+  unreadable size or date never adds a guess: the total becomes unknown, or the
+  record is not counted.
+
+### Amendment (Unreleased): follow a run on the card
+
+Starting a run redirects to the maintenance card, which carries the only
+running note. While the run is going, the card polls `GET
+/server/maintenance/status` (session required; status and start time only)
+every few seconds, shows the elapsed time and reloads once the status is no
+longer `running`, so the outcome replaces the note. This is a read of the
+in-memory record, not a stream: no SSE channel and no output is sent. Without
+JavaScript, the Refresh status button does the same by hand.
+
 ## Consequences
 
 - The panel gains its first engine-wide mutation; it is fixed and bounded by a

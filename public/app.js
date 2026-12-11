@@ -886,6 +886,74 @@
         setTimeout(tick, 2000);
     }
 
+    /* Docker maintenance (ADR 0040): while a prune runs, show how long it has
+     * been running and poll its status; reload on the card once it ends (or
+     * once another run replaced it), so the outcome replaces the running note.
+     * A signed-out session stops the observation instead of retrying. Without
+     * JS, the Refresh status button does the same by hand. */
+    function wireMaintenanceWait(section) {
+        var statusUrl = section.getAttribute("data-maintenance-wait");
+        var startedAt = Number(section.getAttribute("data-started-at"));
+        var elapsed = section.querySelector("[data-maintenance-elapsed]");
+        var hint = section.querySelector("[data-maintenance-hint]");
+        var stopped = false;
+        var clock = null;
+        if (hint && hint.getAttribute("data-live-text")) hint.textContent = hint.getAttribute("data-live-text");
+        function stop() {
+            stopped = true;
+            if (clock) clearInterval(clock);
+            clock = null;
+        }
+        function showOutcome() {
+            stop();
+            // A hash-only change does not reload: reload in place when already
+            // on the plain page, else load the card.
+            if (window.location.pathname === "/server" && !window.location.search) window.location.reload();
+            else window.location.replace("/server#maintenance");
+        }
+        function signedOut() {
+            stop();
+            if (elapsed) elapsed.textContent = "";
+            if (hint && hint.getAttribute("data-signed-out-text")) hint.textContent = hint.getAttribute("data-signed-out-text");
+        }
+        function showElapsed() {
+            if (!elapsed || !startedAt) return;
+            var seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+            var minutes = Math.floor(seconds / 60);
+            elapsed.textContent = " · running for " + (minutes > 0 ? minutes + " min " : "") + (seconds % 60) + " s";
+        }
+        function poll() {
+            if (stopped) return;
+            // `manual`: a sign-in redirect must not be followed and parsed.
+            fetch(statusUrl, { cache: "no-store", redirect: "manual", headers: { Accept: "application/json" } })
+                .then(function (response) {
+                    if (stopped) return;
+                    if (response.type === "opaqueredirect" || response.status === 401 || response.status === 403) {
+                        signedOut();
+                        return;
+                    }
+                    if (!response.ok) throw new Error("status " + response.status);
+                    return response.json().then(function (payload) {
+                        if (stopped) return;
+                        if (payload.status !== "running" || payload.startedAt !== startedAt) showOutcome();
+                        else setTimeout(poll, 3000);
+                    });
+                })
+                .catch(function () {
+                    if (!stopped) setTimeout(poll, 5000);
+                });
+        }
+        showElapsed();
+        clock = setInterval(showElapsed, 1000);
+        setTimeout(poll, 3000);
+        window.addEventListener("pagehide", stop);
+        // A page restored from the back/forward cache keeps its stopped state:
+        // read the current state from the server instead of a stale card.
+        window.addEventListener("pageshow", function (event) {
+            if (event.persisted) window.location.reload();
+        });
+    }
+
     document.addEventListener("DOMContentLoaded", function () {
         var op = document.querySelector("[data-op-stream]");
         var logs = document.querySelector("[data-logs-stream]");
@@ -903,5 +971,7 @@
         if (editor) wireEditor(editor);
         if (serverLive) wireServerLive(serverLive);
         if (document.querySelector("[data-self-update-wait]")) wireSelfUpdateWait();
+        var maintenanceWait = document.querySelector("[data-maintenance-wait]");
+        if (maintenanceWait) wireMaintenanceWait(maintenanceWait);
     });
 })();

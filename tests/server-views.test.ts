@@ -57,7 +57,7 @@ function tbody(html: string, id: string): string {
 
 test("the first render and the live refresh share their rows", () => {
     const view = insights();
-    const page = serverPage({ csrf: "token", insights: view, disk: null, maintenance: { last: null } });
+    const page = serverPage({ csrf: "token", insights: view, disk: null, maintenance: { last: null, preview: null } });
     const live = serverLiveView(view, INFO.memoryTotalBytes);
     expect(tbody(page, "live-stats")).toBe(live.statsHtml!);
     expect(tbody(page, "live-stacks")).toBe(live.stacksHtml!);

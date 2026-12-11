@@ -532,6 +532,9 @@ export function createApp(options: AppOptions): App {
     const maintenance = new HostMaintenance(locks, options.runner ?? unavailableRunner, {
         timeoutMs: config.maintenanceTimeoutMs,
         maxBytes: config.dockerMaxBytes,
+        // The estimate is the same on-demand listing as disk usage, in detail.
+        previewTimeoutMs: config.diskUsageTimeoutMs,
+        previewTtlMs: config.diskUsageTtlMs,
         onFinish: (view) => {
             diskCache.clear();
             void recordAudit({
@@ -950,7 +953,7 @@ export function createApp(options: AppOptions): App {
         );
     }
 
-    async function renderServer(csrf: string, request: Request, notice?: string): Promise<Response> {
+    async function renderServer(csrf: string, request: Request): Promise<Response> {
         // Reuse the same classification as the container views (ADR 0014) so a
         // container is attributed to a stack on the same strict basis.
         const { containers, note: containerNote } = await loadContainers(stacksRoot, provider, inspector, config.hostStacksPathAliases);
@@ -961,13 +964,18 @@ export function createApp(options: AppOptions): App {
         if (containerNote) insights.notes.unshift(containerNote);
         // Disk usage is only read when explicitly requested, and served from the
         // cache within its TTL so a repeated click does not hit the daemon.
-        const wantsDisk = new URL(request.url).searchParams.get("disk") === "1";
-        const disk = wantsDisk
-            ? await diskCache.read(inspector, Date.now(), config.diskUsageTtlMs, {
-                  timeoutMs: config.insightsTimeoutMs,
-                  maxBytes: config.dockerMaxBytes,
-              })
-            : null;
+        const params = new URL(request.url).searchParams;
+        // The prune estimate follows the same rule: read only when asked. Both
+        // reads run together, so asking for both costs one deadline, not two.
+        const [disk, preview] = await Promise.all([
+            params.get("disk") === "1"
+                ? diskCache.read(inspector, Date.now(), config.diskUsageTtlMs, {
+                      timeoutMs: config.diskUsageTimeoutMs,
+                      maxBytes: config.dockerMaxBytes,
+                  })
+                : null,
+            params.get("estimate") === "1" ? maintenance.preview() : null,
+        ]);
         return htmlResponse(
             serverPage({
                 csrf,
@@ -976,8 +984,7 @@ export function createApp(options: AppOptions): App {
                 timezone: config.timeZone || undefined,
                 insights,
                 disk,
-                notice,
-                maintenance: { last: maintenance.last() },
+                maintenance: { last: maintenance.last(), preview },
                 nav: await sidebarNav("server"),
             }),
         );
@@ -1018,7 +1025,17 @@ export function createApp(options: AppOptions): App {
             throw error;
         }
         // The run is not cancelled by a disconnected browser and is never replayed.
-        return redirect("/server?maintenance=1", 303);
+        // Land on the card, which shows the running state and follows it.
+        return redirect("/server#maintenance", 303);
+    }
+
+    /** Whether a run is still going, for the card to reload once it ends. */
+    function maintenanceStatus(): Response {
+        const last = maintenance.last();
+        const payload = { status: last?.status ?? "idle", startedAt: last?.startedAt ?? null };
+        return new Response(JSON.stringify(payload), {
+            headers: { "Content-Type": "application/json; charset=utf-8", ...BASE_HEADERS },
+        });
     }
 
     /**
@@ -5769,14 +5786,11 @@ export function createApp(options: AppOptions): App {
                 const response = await handleServerStats(parseMemoryTotalParam(url.searchParams.get("mem")));
                 return method === "HEAD" ? withoutBody(response) : response;
             }
-            if (url.pathname === "/server")
-                return await renderServer(
-                    session.csrf,
-                    request,
-                    url.searchParams.get("maintenance") === "1"
-                        ? "Maintenance started. Reload this page to follow the outcome: it does not update by itself."
-                        : undefined,
-                );
+            if (url.pathname === "/server/maintenance/status") {
+                const response = maintenanceStatus();
+                return method === "HEAD" ? withoutBody(response) : response;
+            }
+            if (url.pathname === "/server") return await renderServer(session.csrf, request);
             if (url.pathname === "/audit") return await renderAudit(session.csrf, url.searchParams.get("period"));
             if (url.pathname === "/access") return await renderAccess(session.csrf, request);
             if (url.pathname === "/containers")

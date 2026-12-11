@@ -121,6 +121,21 @@ Dockge switch-over, [migrating-from-dockge.md](migrating-from-dockge.md).
 - **Fix:** run Compose commands from the host or from the panel. The panel ships
   its own Docker CLI and Compose plugin.
 
+## Show disk usage says Docker did not answer in time
+
+- **Cause:** `docker system df` measures every image, container, volume and
+  build cache record. On a host with a large build cache or many volumes it can
+  outlast `COMPOSE_PANEL_DISK_USAGE_TIMEOUT_MS`. The daemon still finishes the
+  work it started, so retrying at once repeats it.
+- **Diagnose:** on the host, `time docker system df`.
+- **Fix:** raise `COMPOSE_PANEL_DISK_USAGE_TIMEOUT_MS` above the measured time.
+  The page first runs project discovery and the container list, each bounded
+  by `COMPOSE_PANEL_DOCKER_TIMEOUT_MS`, then the diagnostics: keep
+  2 × `COMPOSE_PANEL_DOCKER_TIMEOUT_MS` + `COMPOSE_PANEL_INSIGHTS_TIMEOUT_MS` +
+  `COMPOSE_PANEL_DISK_USAGE_TIMEOUT_MS` below the 60-second HTTP idle timeout
+  and the proxy's own limit, with headroom. Pruning old build cache also makes
+  the read faster.
+
 ## Show disk usage returns a proxy 502
 
 - **Possible cause:** older panel builds use Bun's default 10-second socket
@@ -130,7 +145,7 @@ Dockge switch-over, [migrating-from-dockge.md](migrating-from-dockge.md).
   not prove this cause: an unavailable panel or a proxy error can also produce it.
 - **Fix:** update to a build with the explicit 60-second HTTP idle timeout.
   Docker command deadlines stay unchanged; a disk read that exceeds
-  `COMPOSE_PANEL_INSIGHTS_TIMEOUT_MS` returns an unavailable warning rather than
+  `COMPOSE_PANEL_DISK_USAGE_TIMEOUT_MS` returns an unavailable warning rather than
   keeping the page waiting indefinitely. If you raise the Docker read deadlines,
   keep their combined duration below the HTTP timeout and the proxy's own limits.
 - **Verification:** run `bun test tests/http-server.test.ts` on Linux. Its

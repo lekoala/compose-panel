@@ -185,6 +185,7 @@ async function harness(options: { audit?: boolean } = {}): Promise<Harness> {
         dockerTimeoutMs: 5000,
         dockerMaxBytes: 1024 * 1024,
         insightsTimeoutMs: 10_000,
+        diskUsageTimeoutMs: 30_000,
         diskUsageTtlMs: 300_000,
         operationTimeoutMs: 60_000,
         rolloutEnabled: false,

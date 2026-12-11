@@ -1,6 +1,6 @@
 import { CONTAINER_CATEGORY_LABELS, documentHtml, escapeHtml, infoTip, note, type NavigationOptions } from "../../html.ts";
 import type { ClassifiedContainer } from "../../container-state.ts";
-import type { MaintenanceView } from "../../host-maintenance.ts";
+import type { MaintenancePreviewView, MaintenanceView } from "../../host-maintenance.ts";
 import {
     statDisplayName,
     type AttentionItem,
@@ -12,8 +12,8 @@ import {
     type Insights,
     type StackUsage,
 } from "../../insights.ts";
-import { MAINTENANCE_SCOPES, type MaintenanceScope } from "../../maintenance.ts";
-import { formatBytes, formatPercent } from "../../web/format.ts";
+import { MAINTENANCE_SCOPES, type MaintenancePreview, type MaintenanceScope } from "../../maintenance.ts";
+import { formatByteBound, formatBytes, formatPercent } from "../../web/format.ts";
 
 const ATTENTION_LABELS: Record<AttentionReason, string> = {
     unhealthy: "Unhealthy",
@@ -200,6 +200,38 @@ const MAINTENANCE_CARDS: Record<MaintenanceScope, { title: string; button: strin
     },
 };
 
+function timeTag(ms: number): string {
+    const iso = new Date(ms).toISOString();
+    return `<time datetime="${escapeHtml(iso)}" data-local-time="full">${escapeHtml(iso.slice(0, 19).replace("T", " "))} UTC</time>`;
+}
+
+function estimateRows(preview: MaintenancePreview): string {
+    return MAINTENANCE_SCOPES.map((scope) => {
+        const estimate = preview[scope];
+        const space =
+            estimate.count === 0
+                ? "—"
+                : estimate.bytes === null
+                  ? "unknown"
+                  : estimate.bound === "at-least"
+                    ? `at least ${formatByteBound(estimate.bytes, "down")}`
+                    : `up to ${formatByteBound(estimate.bytes, "up")}`;
+        return `<tr><td>${escapeHtml(MAINTENANCE_CARDS[scope].title)}</td><td>${estimate.count}</td><td class="num">${escapeHtml(space)}</td></tr>`;
+    }).join("");
+}
+
+function estimateBlock(view: MaintenancePreviewView | null): string {
+    const href = "/server?estimate=1#maintenance";
+    if (view === null) return `<p><a class="btn" href="${href}">Estimate what each scope removes</a></p>`;
+    if (view.preview === null) {
+        return `${note("warn", view.note ?? "The estimate is unavailable.")}<p><a class="btn" href="${href}">Try again</a></p>`;
+    }
+    const readAt = view.readAt === null ? "" : ` ${timeTag(view.readAt)}`;
+    return `<div class="table-wrap"><table class="table"><thead><tr><th>Scope</th><th>Items</th><th class="num">Space freed</th></tr></thead>
+<tbody>${estimateRows(view.preview)}</tbody></table></div>
+<p class="muted">Estimated${readAt} from Docker's listing, with each scope's own rules. Unused images include the dangling ones. · <a href="${href}">Estimate again</a></p>`;
+}
+
 export interface ServerPageOptions {
     csrf: string;
     access?: string;
@@ -209,10 +241,11 @@ export interface ServerPageOptions {
     insights: Insights;
     /** Disk usage when requested with ?disk=1; null shows the on-demand link. */
     disk: DiskUsage | null;
-    /** Last maintenance run in this process, if any. The card is always shown. */
-    maintenance: { last: MaintenanceView | null };
-    /** Fixed server-side feedback after a redirect, already trusted copy. */
-    notice?: string;
+    /**
+     * Last maintenance run in this process, if any, and the estimate of what
+     * each scope would remove when requested with ?estimate=1 (else null).
+     */
+    maintenance: { last: MaintenanceView | null; preview: MaintenancePreviewView | null };
 }
 
 /**
@@ -224,10 +257,6 @@ export interface ServerPageOptions {
  */
 export function serverPage(options: ServerPageOptions): string {
     const { insights } = options;
-    const timeTag = (ms: number): string => {
-        const iso = new Date(ms).toISOString();
-        return `<time datetime="${escapeHtml(iso)}" data-local-time="full">${escapeHtml(iso.slice(0, 19).replace("T", " "))} UTC</time>`;
-    };
 
     const engineCard =
         `<section class="card"><h2>Docker engine${infoTip("As Docker sees it: this can be a virtual machine rather than the physical server.")}</h2>` +
@@ -288,10 +317,13 @@ export function serverPage(options: ServerPageOptions): string {
     if (last) {
         const card = MAINTENANCE_CARDS[last.scope];
         if (last.status === "running") {
-            status =
-                note("info", `${card.title}: pruning is running. This page does not update by itself.`) +
-                `<p class="muted">Started ${timeTag(last.startedAt)}.</p>` +
-                `<form method="get" action="/server"><button type="submit" class="btn btn-quiet">Refresh status</button></form>`;
+            // With JavaScript the card polls the status and reloads when the run
+            // ends; without it, the button below is the way to follow it.
+            status = `<div data-maintenance-wait="/server/maintenance/status" data-started-at="${last.startedAt}">
+${note("info", `${card.title}: pruning is running.`)}
+<p class="muted">Started ${timeTag(last.startedAt)}<span data-maintenance-elapsed></span>. <span data-maintenance-hint data-live-text="This page shows the outcome when it ends." data-signed-out-text="Your session ended: sign in again to see the outcome.">Reload to see the outcome.</span></p>
+<form method="get" action="/server#maintenance"><button type="submit" class="btn btn-quiet">Refresh status</button></form>
+</div>`;
         } else {
             const reclaimed =
                 last.reclaimedBytes === null ? "Docker did not report a reclaimed size." : `${formatBytes(last.reclaimedBytes)} reclaimed.`;
@@ -331,6 +363,7 @@ export function serverPage(options: ServerPageOptions): string {
     const maintenanceCard =
         `<section class="card" id="maintenance"><h2>Docker maintenance${infoTip("Fixed prune commands for this Docker engine. Volumes are never removed and nothing runs on a schedule.")}</h2>` +
         `<p class="muted">Prune old Docker data on the engine this panel is connected to. Running and stopped containers keep their images; volumes are never removed. Each scope only removes data older than 7 days, and a run keeps running if you close the page.</p>` +
+        estimateBlock(options.maintenance.preview) +
         status +
         `<div class="op-list">${forms}</div>` +
         `</section>`;
@@ -345,7 +378,6 @@ export function serverPage(options: ServerPageOptions): string {
         `<a class="btn btn-quiet" href="/server">Refresh</a>` +
         `</div>` +
         `<p class="lead">What runs on this Docker engine and what it uses.</p>` +
-        (options.notice ? note("info", options.notice) : "") +
         insights.notes.map((text) => note("warn", text)).join("") +
         engineCard +
         topCard +

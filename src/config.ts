@@ -124,6 +124,12 @@ export interface AppConfig {
      * general Docker timeout because `stats` can take longer on a busy host.
      */
     insightsTimeoutMs: number;
+    /**
+     * Timeout for the on-demand `docker system df` read. Longer than the other
+     * diagnostics: it walks every image, volume and cache record, and it only
+     * runs when the administrator asks for it (ADR 0015).
+     */
+    diskUsageTimeoutMs: number;
     /** Cache lifetime for `docker system df`, which is read on demand only. */
     diskUsageTtlMs: number;
     /** Maximum duration of a mutating Compose operation. */
@@ -451,6 +457,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
         dockerTimeoutMs: parsePositiveInt(env, "COMPOSE_PANEL_DOCKER_TIMEOUT_MS", 5000),
         dockerMaxBytes: parsePositiveInt(env, "COMPOSE_PANEL_DOCKER_MAX_BYTES", 1024 * 1024),
         insightsTimeoutMs: parsePositiveInt(env, "COMPOSE_PANEL_INSIGHTS_TIMEOUT_MS", 10_000),
+        diskUsageTimeoutMs: parsePositiveInt(env, "COMPOSE_PANEL_DISK_USAGE_TIMEOUT_MS", 30_000),
         diskUsageTtlMs: parsePositiveInt(env, "COMPOSE_PANEL_DISK_USAGE_TTL_MS", 300_000),
         operationTimeoutMs: parsePositiveInt(env, "COMPOSE_PANEL_OPERATION_TIMEOUT_MS", 5 * 60 * 1000),
         rolloutEnabled: parseBool(env, "COMPOSE_PANEL_ROLLOUT_ENABLED", false),
