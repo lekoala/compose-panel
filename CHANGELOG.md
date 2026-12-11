@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.7.2
+
+This patch refreshes the image's security pins and makes Docker maintenance
+easier to follow; the browser tab now names the panel instance.
 
 ### Security
 
@@ -22,6 +25,22 @@
 - Starting a Docker prune lands on the maintenance card, with a single running note instead of a second notice at the top of the page. The card shows how long the run has been going and reloads by itself when it ends, so the outcome appears without a manual refresh; without JavaScript, Refresh status still works.
 - Docker maintenance estimates the item count and reclaimed space for each scope from one on-demand `docker system df -v` read. Docker rounds the reported sizes, and the actual prune can produce different results.
 - The browser tab title shows the panel instance name, so several open panels can be told apart. It defaults to the machine host name (the Docker host's name with the supported host-network deployment); set `COMPOSE_PANEL_INSTANCE_NAME` to a shorter or friendlier name. The value is display-only and escaped before it reaches the title.
+
+### Toolchain
+
+- Test discovery prunes `private/**` (`bunfig.toml`), so a local checkout kept
+  there no longer fails `bun test` with imports that do not exist in the
+  project. Only `tests/` is discovered.
+
+### Validation scope
+
+- The project suite, typecheck and formatting checks pass. The installer and
+  managed-site code are unchanged in this patch, and the gated fresh-host rows
+  in the [installation guide](docs/installation.md#verification-before-release)
+  were recorded on 2026-11-27; they were not rerun for this release.
+- The [Kiri read-only trial](docs/validation/kiri-engine-2026-11-30.md) is kept
+  as an observation, not as support: Docker remains the target, and no harness,
+  script or product branch is added.
 
 ## 0.7.1
 
