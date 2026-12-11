@@ -30,6 +30,12 @@
       "digest": "sha256:c55d7d83fee9ccd078a273f8599bd66eaf9e99fad8497068e15fb68c522ceccb",
       "revision": "d00094798e6b02b4a783e2037d92ec98319405a1",
       "recordedAt": "2026-11-28T23:09:34.537Z"
+    },
+    {
+      "version": "0.7.2",
+      "digest": "sha256:0890a247a3cbda91e0f94ee768f546c3468dad0d57af4934ddde9fc467482805",
+      "revision": "94f7528d6dba7c5d303814fb14f6a043d625a50f",
+      "recordedAt": "2026-12-11T16:37:48.101Z"
     }
   ]
 }
