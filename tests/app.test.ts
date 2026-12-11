@@ -101,6 +101,7 @@ function makeApp(
         dockerTimeoutMs: 5000,
         dockerMaxBytes: 1024 * 1024,
         insightsTimeoutMs: 10_000,
+        diskUsageTimeoutMs: 30_000,
         diskUsageTtlMs: 300_000,
         operationTimeoutMs: 60_000,
         rolloutEnabled: false,
@@ -4280,6 +4281,32 @@ describe("server page", () => {
         // A second request within the TTL is served from the cache.
         await authed(app, "/server?disk=1", session);
         expect(calls).toBe(1);
+    });
+
+    test("reads disk usage with its own deadline, not the diagnostics one", async () => {
+        let diskTimeout: number | undefined;
+        let statsTimeout: number | undefined;
+        const inspector = serverInspector({ list: containerFixture() });
+        inspector.diskUsage = async (options) => {
+            diskTimeout = options?.timeoutMs;
+            return SERVER_DF;
+        };
+        inspector.stats = async (options) => {
+            statsTimeout = options?.timeoutMs;
+            return { code: 0, stdout: "", stderr: "", timedOut: false, truncated: false };
+        };
+        const app = makeApp(
+            { insightsTimeoutMs: 7_000, diskUsageTimeoutMs: 40_000 },
+            undefined,
+            serverProvider(),
+            undefined,
+            root,
+            inspector,
+        );
+        const session = await login(app);
+        await authed(app, "/server?disk=1", session);
+        expect(statsTimeout).toBe(7_000);
+        expect(diskTimeout).toBe(40_000);
     });
 
     test.each([

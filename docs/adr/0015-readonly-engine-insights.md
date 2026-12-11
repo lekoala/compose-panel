@@ -69,6 +69,10 @@ Two mistakes must be avoided:
   - `docker system df` is **never collected automatically**; it is read on
     demand, behind a short in-memory cache (about five minutes). A future live
     refresh must never trigger it.
+  - (Amended in Unreleased.) Because it is only read on request, it has its
+    own, longer deadline (`COMPOSE_PANEL_DISK_USAGE_TIMEOUT_MS`, 30 s): on a
+    host with a large build cache it can exceed the 10-second diagnostics
+    deadline, and every retry restarts the same daemon work.
 - **Unavailable is not zero.** Each collection is independent and its result is
   `null` when it could not be obtained, distinct from an empty result. If `stats`
   fails while `info` succeeds, the page keeps what it has. The loader swallows

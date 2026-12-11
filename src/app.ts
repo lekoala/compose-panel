@@ -964,7 +964,7 @@ export function createApp(options: AppOptions): App {
         const wantsDisk = new URL(request.url).searchParams.get("disk") === "1";
         const disk = wantsDisk
             ? await diskCache.read(inspector, Date.now(), config.diskUsageTtlMs, {
-                  timeoutMs: config.insightsTimeoutMs,
+                  timeoutMs: config.diskUsageTimeoutMs,
                   maxBytes: config.dockerMaxBytes,
               })
             : null;

@@ -82,6 +82,19 @@ describe("loadConfig timezone", () => {
     });
 });
 
+describe("loadConfig Docker read deadlines", () => {
+    const user = { ...base, COMPOSE_PANEL_ADMIN_USER: "lekoala" };
+
+    test("gives the on-demand disk read a longer deadline than the diagnostics", () => {
+        const config = loadConfig(user);
+        expect(config.diskUsageTimeoutMs).toBeGreaterThan(config.insightsTimeoutMs);
+    });
+
+    test("parses a disk read deadline override", () => {
+        expect(loadConfig({ ...user, COMPOSE_PANEL_DISK_USAGE_TIMEOUT_MS: "45000" }).diskUsageTimeoutMs).toBe(45_000);
+    });
+});
+
 describe("loadConfig proxy origins", () => {
     const user = { ...base, COMPOSE_PANEL_ADMIN_USER: "lekoala" };
 

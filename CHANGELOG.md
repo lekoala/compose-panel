@@ -12,6 +12,7 @@
 
 ### Interface
 
+- Show disk usage has its own deadline, `COMPOSE_PANEL_DISK_USAGE_TIMEOUT_MS` (30 s by default), instead of the 10-second diagnostics deadline it shared with `docker info` and `docker stats`. On a host with a large build cache the read no longer ends as "Docker did not answer in time".
 - The browser tab title shows the panel instance name, so several open panels can be told apart. It defaults to the machine host name (the Docker host's name with the supported host-network deployment); set `COMPOSE_PANEL_INSTANCE_NAME` to a shorter or friendlier name. The value is display-only and escaped before it reaches the title.
 
 ## 0.7.1
