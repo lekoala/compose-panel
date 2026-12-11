@@ -251,8 +251,6 @@ export interface ServerPageOptions {
      * each scope would remove when requested with ?estimate=1 (else null).
      */
     maintenance: { last: MaintenanceView | null; preview: MaintenancePreviewView | null };
-    /** Fixed server-side feedback after a redirect, already trusted copy. */
-    notice?: string;
 }
 
 /**
@@ -324,10 +322,15 @@ export function serverPage(options: ServerPageOptions): string {
     if (last) {
         const card = MAINTENANCE_CARDS[last.scope];
         if (last.status === "running") {
+            // With JavaScript the card polls the status and reloads when the run
+            // ends; without it, the button below is the way to follow it.
             status =
-                note("info", `${card.title}: pruning is running. This page does not update by itself.`) +
-                `<p class="muted">Started ${timeTag(last.startedAt)}.</p>` +
-                `<form method="get" action="/server"><button type="submit" class="btn btn-quiet">Refresh status</button></form>`;
+                `<div data-maintenance-wait="/server/maintenance/status" data-started-at="${last.startedAt}">` +
+                note("info", `${card.title}: pruning is running.`) +
+                `<p class="muted">Started ${timeTag(last.startedAt)}<span data-maintenance-elapsed></span>. ` +
+                `<span data-maintenance-hint data-live-text="This page shows the outcome when it ends.">Reload to see the outcome.</span></p>` +
+                `<form method="get" action="/server#maintenance"><button type="submit" class="btn btn-quiet">Refresh status</button></form>` +
+                `</div>`;
         } else {
             const reclaimed =
                 last.reclaimedBytes === null ? "Docker did not report a reclaimed size." : `${formatBytes(last.reclaimedBytes)} reclaimed.`;
@@ -382,7 +385,6 @@ export function serverPage(options: ServerPageOptions): string {
         `<a class="btn btn-quiet" href="/server">Refresh</a>` +
         `</div>` +
         `<p class="lead">What runs on this Docker engine and what it uses.</p>` +
-        (options.notice ? note("info", options.notice) : "") +
         insights.notes.map((text) => note("warn", text)).join("") +
         engineCard +
         topCard +

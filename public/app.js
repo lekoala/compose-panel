@@ -886,6 +886,56 @@
         setTimeout(tick, 2000);
     }
 
+    /* Docker maintenance (ADR 0040): while a prune runs, show how long it has
+     * been running and poll its status; reload on the card once it ends, so
+     * the outcome replaces the running note. Without JS, the Refresh status
+     * button does the same by hand. */
+    function wireMaintenanceWait(section) {
+        var statusUrl = section.getAttribute("data-maintenance-wait");
+        var startedAt = Number(section.getAttribute("data-started-at"));
+        var elapsed = section.querySelector("[data-maintenance-elapsed]");
+        var hint = section.querySelector("[data-maintenance-hint]");
+        var stopped = false;
+        var clock = null;
+        if (hint && hint.getAttribute("data-live-text")) hint.textContent = hint.getAttribute("data-live-text");
+        function showElapsed() {
+            if (!elapsed || !startedAt) return;
+            var seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+            var minutes = Math.floor(seconds / 60);
+            elapsed.textContent = " · running for " + (minutes > 0 ? minutes + " min " : "") + (seconds % 60) + " s";
+        }
+        function poll() {
+            if (stopped) return;
+            fetch(statusUrl, { cache: "no-store", headers: { Accept: "application/json" } })
+                .then(function (response) {
+                    if (!response.ok) throw new Error("status " + response.status);
+                    return response.json();
+                })
+                .then(function (payload) {
+                    if (stopped) return;
+                    if (payload.status !== "running") {
+                        stopped = true;
+                        // A hash-only change does not reload: reload in place
+                        // when already on the plain page, else load the card.
+                        if (window.location.pathname === "/server" && !window.location.search) window.location.reload();
+                        else window.location.replace("/server#maintenance");
+                        return;
+                    }
+                    setTimeout(poll, 3000);
+                })
+                .catch(function () {
+                    if (!stopped) setTimeout(poll, 5000);
+                });
+        }
+        showElapsed();
+        clock = setInterval(showElapsed, 1000);
+        setTimeout(poll, 3000);
+        window.addEventListener("pagehide", function () {
+            stopped = true;
+            if (clock) clearInterval(clock);
+        });
+    }
+
     document.addEventListener("DOMContentLoaded", function () {
         var op = document.querySelector("[data-op-stream]");
         var logs = document.querySelector("[data-logs-stream]");
@@ -903,5 +953,7 @@
         if (editor) wireEditor(editor);
         if (serverLive) wireServerLive(serverLive);
         if (document.querySelector("[data-self-update-wait]")) wireSelfUpdateWait();
+        var maintenanceWait = document.querySelector("[data-maintenance-wait]");
+        if (maintenanceWait) wireMaintenanceWait(maintenanceWait);
     });
 })();

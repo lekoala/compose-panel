@@ -58,6 +58,16 @@ read with one fixed command, `docker system df -v --format {{json .}}`, and
   unreadable size or date never adds a guess: the total becomes unknown, or the
   record is not counted.
 
+### Amendment (Unreleased): follow a run on the card
+
+Starting a run redirects to the maintenance card, which carries the only
+running note. While the run is going, the card polls `GET
+/server/maintenance/status` (session required; status and start time only)
+every few seconds, shows the elapsed time and reloads once the status is no
+longer `running`, so the outcome replaces the note. This is a read of the
+in-memory record, not a stream: no SSE channel and no output is sent. Without
+JavaScript, the Refresh status button does the same by hand.
+
 ## Consequences
 
 - The panel gains its first engine-wide mutation; it is fixed and bounded by a

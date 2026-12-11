@@ -4508,14 +4508,39 @@ describe("Docker maintenance (ADR 0040)", () => {
         const csrf = await csrfOf(app, session);
         const response = await postMaintenance(app, session, { csrf, scope: "unused-images", confirm: "1" });
         expect(response.status).toBe(303);
-        expect(response.headers.get("location")).toBe("/server?maintenance=1");
+        expect(response.headers.get("location")).toBe("/server#maintenance");
         await until(() => app.maintenance.last()?.status !== "running");
         expect(calls).toContainEqual(["image", "prune", "-a", "-f", "--filter", "until=168h"]);
         expect(app.maintenance.last()!.status).toBe("succeeded");
         expect(app.maintenance.last()!.reclaimedBytes).toBe(3_000_000_000);
-        const html = await (await authed(app, "/server?maintenance=1", session)).text();
+        const html = await (await authed(app, "/server", session)).text();
         expect(html).toContain('id="maintenance"');
         expect(html).toContain("3GB");
+    });
+
+    test("reports a running prune so the card can follow it, and only to a session", async () => {
+        let finish: (result: CommandResult) => void = () => {};
+        const app = appWith((args) =>
+            args[1] === "prune" ? new Promise<CommandResult>((resolve) => (finish = resolve)) : Promise.resolve(emptyOk),
+        );
+        const session = await login(app);
+        const status = async () => (await (await authed(app, "/server/maintenance/status", session)).json()) as { status: string };
+
+        expect((await status()).status).toBe("idle");
+        const csrf = await csrfOf(app, session);
+        await postMaintenance(app, session, { csrf, scope: "build-cache", confirm: "1" });
+        expect((await status()).status).toBe("running");
+        expect(await (await authed(app, "/server", session)).text()).toContain('data-maintenance-wait="/server/maintenance/status"');
+
+        finish({ ...emptyOk, stdout: "Total reclaimed space: 1MB\n" });
+        await until(() => app.maintenance.last()?.status !== "running");
+        expect((await status()).status).toBe("succeeded");
+        expect(await (await authed(app, "/server", session)).text()).not.toContain("data-maintenance-wait");
+
+        // Without a session a page request goes to sign-in, never to the status.
+        const anonymous = await app.fetch(new Request(`${ORIGIN}/server/maintenance/status`));
+        expect(anonymous.status).toBe(302);
+        expect(anonymous.headers.get("content-type") ?? "").not.toContain("application/json");
     });
 
     test("refuses without confirmation, with an unknown scope or a foreign origin, and runs nothing", async () => {

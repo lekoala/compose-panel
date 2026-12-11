@@ -82,8 +82,9 @@ fixed runner, keeps the outcome in memory and never persists or replays it.
 `POST /server/maintenance` requires the session, Origin, CSRF and the
 confirmation field, reserves the engine synchronously and redirects; the Server
 page then shows the running or finished result. The command keeps running when
-the browser disconnects, and the page is reloaded by the administrator: there
-is no dedicated SSE channel. A timeout or an unconfirmed exit is `unknown`, and
+the browser disconnects. The card polls `GET /server/maintenance/status` while
+a run is going and reloads when it ends; there is no dedicated SSE channel, and
+without JavaScript the administrator reloads by hand. A timeout or an unconfirmed exit is `unknown`, and
 only the unconfirmed case keeps the engine lock.
 
 `StackLocks` carries the engine lock next to the per-stack locks: maintenance
