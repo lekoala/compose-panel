@@ -13,7 +13,7 @@ import {
     type StackUsage,
 } from "../../insights.ts";
 import { MAINTENANCE_SCOPES, type MaintenancePreview, type MaintenanceScope } from "../../maintenance.ts";
-import { formatBytes, formatPercent } from "../../web/format.ts";
+import { formatByteBound, formatBytes, formatPercent } from "../../web/format.ts";
 
 const ATTENTION_LABELS: Record<AttentionReason, string> = {
     unhealthy: "Unhealthy",
@@ -213,28 +213,23 @@ function estimateRows(preview: MaintenancePreview): string {
                 ? "—"
                 : estimate.bytes === null
                   ? "unknown"
-                  : `${estimate.bound === "at-least" ? "at least" : "up to"} ${formatBytes(estimate.bytes)}`;
-        return (
-            `<tr><td>${escapeHtml(MAINTENANCE_CARDS[scope].title)}</td>` +
-            `<td>${estimate.count}</td>` +
-            `<td class="num">${escapeHtml(space)}</td></tr>`
-        );
+                  : estimate.bound === "at-least"
+                    ? `at least ${formatByteBound(estimate.bytes, "down")}`
+                    : `up to ${formatByteBound(estimate.bytes, "up")}`;
+        return `<tr><td>${escapeHtml(MAINTENANCE_CARDS[scope].title)}</td><td>${estimate.count}</td><td class="num">${escapeHtml(space)}</td></tr>`;
     }).join("");
 }
 
 function estimateBlock(view: MaintenancePreviewView | null): string {
-    const link = (label: string, quiet = false) =>
-        `<a class="btn${quiet ? " btn-quiet" : ""}" href="/server?estimate=1#maintenance">${escapeHtml(label)}</a>`;
-    if (view === null) return `<p>${link("Estimate what each scope removes")}</p>`;
-    if (view.preview === null) return note("warn", view.note ?? "The estimate is unavailable.") + `<p>${link("Try again")}</p>`;
-    return (
-        `<div class="table-wrap"><table class="table"><thead><tr><th>Scope</th><th>Items</th><th class="num">Space freed</th></tr></thead>` +
-        `<tbody>${estimateRows(view.preview)}</tbody></table></div>` +
-        `<p class="muted">Estimated` +
-        (view.readAt === null ? "" : ` ${timeTag(view.readAt)}`) +
-        ` from Docker's listing, with each scope's own rules. Unused images include the dangling ones. · ` +
-        `<a href="/server?estimate=1#maintenance">Estimate again</a></p>`
-    );
+    const href = "/server?estimate=1#maintenance";
+    if (view === null) return `<p><a class="btn" href="${href}">Estimate what each scope removes</a></p>`;
+    if (view.preview === null) {
+        return `${note("warn", view.note ?? "The estimate is unavailable.")}<p><a class="btn" href="${href}">Try again</a></p>`;
+    }
+    const readAt = view.readAt === null ? "" : ` ${timeTag(view.readAt)}`;
+    return `<div class="table-wrap"><table class="table"><thead><tr><th>Scope</th><th>Items</th><th class="num">Space freed</th></tr></thead>
+<tbody>${estimateRows(view.preview)}</tbody></table></div>
+<p class="muted">Estimated${readAt} from Docker's listing, with each scope's own rules. Unused images include the dangling ones. · <a href="${href}">Estimate again</a></p>`;
 }
 
 export interface ServerPageOptions {
@@ -324,13 +319,11 @@ export function serverPage(options: ServerPageOptions): string {
         if (last.status === "running") {
             // With JavaScript the card polls the status and reloads when the run
             // ends; without it, the button below is the way to follow it.
-            status =
-                `<div data-maintenance-wait="/server/maintenance/status" data-started-at="${last.startedAt}">` +
-                note("info", `${card.title}: pruning is running.`) +
-                `<p class="muted">Started ${timeTag(last.startedAt)}<span data-maintenance-elapsed></span>. ` +
-                `<span data-maintenance-hint data-live-text="This page shows the outcome when it ends.">Reload to see the outcome.</span></p>` +
-                `<form method="get" action="/server#maintenance"><button type="submit" class="btn btn-quiet">Refresh status</button></form>` +
-                `</div>`;
+            status = `<div data-maintenance-wait="/server/maintenance/status" data-started-at="${last.startedAt}">
+${note("info", `${card.title}: pruning is running.`)}
+<p class="muted">Started ${timeTag(last.startedAt)}<span data-maintenance-elapsed></span>. <span data-maintenance-hint data-live-text="This page shows the outcome when it ends." data-signed-out-text="Your session ended: sign in again to see the outcome.">Reload to see the outcome.</span></p>
+<form method="get" action="/server#maintenance"><button type="submit" class="btn btn-quiet">Refresh status</button></form>
+</div>`;
         } else {
             const reclaimed =
                 last.reclaimedBytes === null ? "Docker did not report a reclaimed size." : `${formatBytes(last.reclaimedBytes)} reclaimed.`;

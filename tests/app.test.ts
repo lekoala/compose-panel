@@ -4480,6 +4480,37 @@ describe("Docker maintenance (ADR 0040)", () => {
         expect(calls).toEqual([MAINTENANCE_PREVIEW_ARGV]);
     });
 
+    test("reads disk usage and the estimate together when both are asked", async () => {
+        const started: string[] = [];
+        let release: () => void = () => {};
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        const empty = JSON.stringify({ Images: [], Containers: [], Volumes: [], BuildCache: [] });
+        const inspector = serverInspector({ list: containerFixture() });
+        inspector.diskUsage = async () => {
+            started.push("disk");
+            await gate;
+            return SERVER_DF;
+        };
+        const app = appWith(
+            async (args) => {
+                if (args[0] === "system") {
+                    started.push("estimate");
+                    await gate;
+                    return { ...emptyOk, stdout: empty };
+                }
+                return emptyOk;
+            },
+            {},
+            inspector,
+        );
+        const session = await login(app);
+        const page = authed(app, "/server?disk=1&estimate=1", session);
+        await until(() => started.length === 2);
+        expect(started.sort()).toEqual(["disk", "estimate"]);
+        release();
+        expect((await page).status).toBe(200);
+    });
+
     test("is available by default and the route requires a session", async () => {
         const app = appWith(async () => emptyOk);
         const session = await login(app);

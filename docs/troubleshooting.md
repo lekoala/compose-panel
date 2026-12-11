@@ -128,10 +128,13 @@ Dockge switch-over, [migrating-from-dockge.md](migrating-from-dockge.md).
   outlast `COMPOSE_PANEL_DISK_USAGE_TIMEOUT_MS`. The daemon still finishes the
   work it started, so retrying at once repeats it.
 - **Diagnose:** on the host, `time docker system df`.
-- **Fix:** raise `COMPOSE_PANEL_DISK_USAGE_TIMEOUT_MS` above the measured time,
-  keeping it plus `COMPOSE_PANEL_DOCKER_TIMEOUT_MS` and
-  `COMPOSE_PANEL_INSIGHTS_TIMEOUT_MS` below the 60-second HTTP idle timeout and
-  the proxy's own limit. Pruning old build cache also makes the read faster.
+- **Fix:** raise `COMPOSE_PANEL_DISK_USAGE_TIMEOUT_MS` above the measured time.
+  The page first runs project discovery and the container list, each bounded
+  by `COMPOSE_PANEL_DOCKER_TIMEOUT_MS`, then the diagnostics: keep
+  2 × `COMPOSE_PANEL_DOCKER_TIMEOUT_MS` + `COMPOSE_PANEL_INSIGHTS_TIMEOUT_MS` +
+  `COMPOSE_PANEL_DISK_USAGE_TIMEOUT_MS` below the 60-second HTTP idle timeout
+  and the proxy's own limit, with headroom. Pruning old build cache also makes
+  the read faster.
 
 ## Show disk usage returns a proxy 502
 

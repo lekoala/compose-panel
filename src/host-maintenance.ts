@@ -38,6 +38,7 @@ export interface MaintenancePreviewView {
 
 export const PREVIEW_UNAVAILABLE = "Docker did not answer the estimate request, so the estimate is unavailable.";
 export const PREVIEW_SLOW = "Docker did not answer the estimate request in time, so the estimate is unavailable.";
+export const PREVIEW_STALE = "A prune ended while the estimate was being read. Estimate again to see what is left.";
 export const PREVIEW_INVALID = "Docker returned an unexpected listing, so the estimate is unavailable.";
 
 export class MaintenanceDisabledError extends Error {
@@ -73,6 +74,8 @@ export class HostMaintenance {
     private task: Promise<void> | null = null;
     private disabled = false;
     private estimate: { view: MaintenancePreviewView; at: number } | null = null;
+    /** Bumped when a run ends: a listing read across it describes the old state. */
+    private generation = 0;
 
     constructor(
         private readonly locks: StackLocks,
@@ -131,6 +134,7 @@ export class HostMaintenance {
      */
     async preview(now: number = Date.now()): Promise<MaintenancePreviewView> {
         if (this.estimate && now - this.estimate.at < this.options.previewTtlMs) return this.estimate.view;
+        const generation = this.generation;
         let result: CommandResult;
         try {
             result = await this.runner(MAINTENANCE_PREVIEW_ARGV, {
@@ -142,6 +146,8 @@ export class HostMaintenance {
         } catch {
             return { preview: null, readAt: null, note: PREVIEW_UNAVAILABLE };
         }
+        // A run ended while Docker was listing: the figures predate it.
+        if (this.generation !== generation) return { preview: null, readAt: null, note: PREVIEW_STALE };
         if (result.timedOut) return { preview: null, readAt: null, note: PREVIEW_SLOW };
         if (result.code !== 0 || result.truncated) return { preview: null, readAt: null, note: PREVIEW_UNAVAILABLE };
         try {
@@ -221,6 +227,7 @@ export class HostMaintenance {
 
     private report(view: MaintenanceView): void {
         this.estimate = null;
+        this.generation += 1;
         if (!this.options.onFinish) return;
         try {
             this.options.onFinish(view);

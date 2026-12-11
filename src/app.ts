@@ -965,15 +965,17 @@ export function createApp(options: AppOptions): App {
         // Disk usage is only read when explicitly requested, and served from the
         // cache within its TTL so a repeated click does not hit the daemon.
         const params = new URL(request.url).searchParams;
-        const wantsDisk = params.get("disk") === "1";
-        const disk = wantsDisk
-            ? await diskCache.read(inspector, Date.now(), config.diskUsageTtlMs, {
-                  timeoutMs: config.diskUsageTimeoutMs,
-                  maxBytes: config.dockerMaxBytes,
-              })
-            : null;
-        // The prune estimate follows the same rule: read only when asked.
-        const preview = params.get("estimate") === "1" ? await maintenance.preview() : null;
+        // The prune estimate follows the same rule: read only when asked. Both
+        // reads run together, so asking for both costs one deadline, not two.
+        const [disk, preview] = await Promise.all([
+            params.get("disk") === "1"
+                ? diskCache.read(inspector, Date.now(), config.diskUsageTtlMs, {
+                      timeoutMs: config.diskUsageTimeoutMs,
+                      maxBytes: config.dockerMaxBytes,
+                  })
+                : null,
+            params.get("estimate") === "1" ? maintenance.preview() : null,
+        ]);
         return htmlResponse(
             serverPage({
                 csrf,

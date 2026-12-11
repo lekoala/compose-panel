@@ -306,6 +306,30 @@ describe("host maintenance estimate", () => {
         expect(calls.filter((args) => args[0] === "system")).toHaveLength(2);
     });
 
+    test("discards a listing read across the end of a run", async () => {
+        let listed: (result: CommandResult) => void = () => {};
+        let listings = 0;
+        const { maintenance } = manager((args) => {
+            if (args[0] !== "system") return Promise.resolve(ok("Total reclaimed space: 100MB\n"));
+            listings += 1;
+            return listings === 1 ? new Promise<CommandResult>((resolve) => (listed = resolve)) : Promise.resolve(ok(listing([])));
+        });
+
+        // The estimate starts, a prune runs and ends, then the old listing arrives.
+        const pending = maintenance.preview(NOW);
+        maintenance.start("unused-images");
+        await waitFor(() => maintenance.last()?.status !== "running");
+        listed(ok(listing([image({})])));
+        const stale = await pending;
+        expect(stale.preview).toBeNull();
+        expect(stale.note).not.toBeNull();
+
+        // Nothing stale was cached: the next estimate reads Docker again.
+        const fresh = await maintenance.preview(NOW);
+        expect(listings).toBe(2);
+        expect(fresh.preview?.["unused-images"].count).toBe(0);
+    });
+
     test.each([{ ...ok(), timedOut: true }, { ...ok(), code: 1 }, { ...ok("{"), truncated: true }, ok("not-json")])(
         "a failed read is reported, not cached and never a zero (%#)",
         async (result) => {
