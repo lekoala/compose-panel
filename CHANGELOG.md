@@ -9,6 +9,12 @@
   in the 2026-12-07 Trivy report (CVE-2026-107494, CVE-2026-124709) without a
   blanket upgrade, following the targeted-pin policy in ADR 0038. No Trivy
   exception is added.
+- The image pins libc6 and libc-bin 2.41-12+deb13u6 (CVE-2026-136270) and
+  moves the Compose plugin to 5.8.1, which embeds github.com/klauspost/compress
+  v1.20.5 (CVE-2026-116591). Both were fixable HIGH findings in the 2026-12-11
+  Trivy report. Compose 5.8.1 still declares golang.org/x/net v0.60.0; the
+  symbol check was repeated on the 5.8.1 binary and the existing
+  CVE-2026-78661 exception stays as decided.
 
 ### Interface
 

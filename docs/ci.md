@@ -63,11 +63,12 @@ The 2026-11-09 image report requires apt/libapt-pkg7.0 3.0.4 and zlib1g
 1:1.3.dfsg+really1.3.1-1+deb13u1, the 2026-11-25 report requires libzstd1
 1.5.7+dfsg-1+deb13u1 (CVE-2026-124851), and the 2026-12-07 report requires
 openssl, libssl3t64 and openssl-provider-legacy 3.5.10-1~deb13u1
-(CVE-2026-107494, CVE-2026-124709); the Dockerfile installs these exact
+(CVE-2026-107494, CVE-2026-124709), and the 2026-12-11 report requires libc6
+and libc-bin 2.41-12+deb13u6 (CVE-2026-136270); the Dockerfile installs these exact
 fixes. A base digest refresh that already carries them should replace the
 matching pins.
 
-Compose 5.8.0 still declares `golang.org/x/net` v0.60.0, so the module-level
+Compose 5.8.1 still declares `golang.org/x/net` v0.60.0, so the module-level
 CVE-2026-78661 finding (advisory package fixed in v0.62.0) keeps appearing.
 The advisory package `golang.org/x/net/html` is not linked into the binary:
 a symbol-table search finds other x/net packages but not that one, so Trivy is

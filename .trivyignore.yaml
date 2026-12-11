@@ -4,7 +4,7 @@
 # path it applies to, and an expiry date. Past `expired_at` the entry stops
 # applying and the scan fails again, so every exception is re-decided.
 #
-# Compose v5.8.0 still declares golang.org/x/net v0.60.0, so the module-level
+# Compose v5.8.1 still declares golang.org/x/net v0.60.0, so the module-level
 # finding for CVE-2026-78661 remains; the vulnerable package
 # golang.org/x/net/html is not linked into the binary. See ADR 0039.
 # Buildx 0.39.1 still declares github.com/moby/go-archive v0.2.0, so the
@@ -32,7 +32,8 @@ vulnerabilities:
     expired_at: 2027-02-19
     statement: >-
       Trivy reports the Go module version, not the linked packages. In Compose
-      5.8.0 (Debian 5.8.0-1~debian.13~trixie) the advisory package
+      5.8.1 (Debian 5.8.1-1~debian.13~trixie; re-checked 2026-12-11, as for
+      5.8.0 before it) the advisory package
       golang.org/x/net/html has no symbol-table matches while
       golang.org/x/net/http2 and /idna do, so the vulnerable HTML parser is not
       compiled in. This is not a VEX claim of non-exploitability: the module
