@@ -532,6 +532,9 @@ export function createApp(options: AppOptions): App {
     const maintenance = new HostMaintenance(locks, options.runner ?? unavailableRunner, {
         timeoutMs: config.maintenanceTimeoutMs,
         maxBytes: config.dockerMaxBytes,
+        // The estimate is the same on-demand listing as disk usage, in detail.
+        previewTimeoutMs: config.diskUsageTimeoutMs,
+        previewTtlMs: config.diskUsageTtlMs,
         onFinish: (view) => {
             diskCache.clear();
             void recordAudit({
@@ -961,13 +964,16 @@ export function createApp(options: AppOptions): App {
         if (containerNote) insights.notes.unshift(containerNote);
         // Disk usage is only read when explicitly requested, and served from the
         // cache within its TTL so a repeated click does not hit the daemon.
-        const wantsDisk = new URL(request.url).searchParams.get("disk") === "1";
+        const params = new URL(request.url).searchParams;
+        const wantsDisk = params.get("disk") === "1";
         const disk = wantsDisk
             ? await diskCache.read(inspector, Date.now(), config.diskUsageTtlMs, {
                   timeoutMs: config.diskUsageTimeoutMs,
                   maxBytes: config.dockerMaxBytes,
               })
             : null;
+        // The prune estimate follows the same rule: read only when asked.
+        const preview = params.get("estimate") === "1" ? await maintenance.preview() : null;
         return htmlResponse(
             serverPage({
                 csrf,
@@ -977,7 +983,7 @@ export function createApp(options: AppOptions): App {
                 insights,
                 disk,
                 notice,
-                maintenance: { last: maintenance.last() },
+                maintenance: { last: maintenance.last(), preview },
                 nav: await sidebarNav("server"),
             }),
         );

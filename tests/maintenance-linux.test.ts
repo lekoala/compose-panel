@@ -110,6 +110,8 @@ async function prune(scope: "build-cache" | "dangling-images" | "unused-images")
     const maintenance = new HostMaintenance(new StackLocks(), createDockerRunner({ timeoutMs: 120_000 }), {
         timeoutMs: 300_000,
         maxBytes: 1024 * 1024,
+        previewTimeoutMs: 60_000,
+        previewTtlMs: 60_000,
     });
     maintenance.start(scope);
     const deadline = Date.now() + 240_000;

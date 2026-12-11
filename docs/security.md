@@ -674,6 +674,9 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
   feature flag. The card and the route are always present, but nothing runs
   without a confirmed POST. No Docker call is made on page load beyond what the
   Server page already reads.
+- The estimate is a GET with a fixed read-only argument array
+  (`docker system df -v`); the request only says whether to read it. Its output
+  is parsed in memory, bounded by the output cap and never logged.
 - The browser only names one of three fixed scopes. The argument array is built
   on the server, with a hard-coded one-week age floor, the fixed `docker`
   executable and no shell. No filter, amount, label or image reference from a

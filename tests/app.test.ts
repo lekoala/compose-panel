@@ -26,6 +26,7 @@ import {
     writeManagedSiteBackupTriggerState,
     type ManagedSiteBackupTriggerState,
 } from "../src/managed-site-backup-trigger.ts";
+import { MAINTENANCE_PREVIEW_ARGV } from "../src/maintenance.ts";
 import { MANAGED_SITE_GATEWAY_CONFIG, MANAGED_SITE_OPCACHE_CONFIG, renderManagedSiteArtifacts } from "../src/managed-site-generate.ts";
 import type { SelfUpdater } from "../src/self-update.ts";
 import {
@@ -4462,6 +4463,22 @@ describe("Docker maintenance (ADR 0040)", () => {
             await Bun.sleep(5);
         }
     }
+
+    test("estimates what each scope removes only when asked", async () => {
+        const calls: string[][] = [];
+        const app = appWith(async (args) => {
+            calls.push(args);
+            return { ...emptyOk, stdout: JSON.stringify({ Images: [], Containers: [], Volumes: [], BuildCache: [] }) };
+        });
+        const session = await login(app);
+        const plain = await (await authed(app, "/server", session)).text();
+        expect(calls).toEqual([]);
+        expect(plain).toContain('href="/server?estimate=1#maintenance"');
+
+        const response = await authed(app, "/server?estimate=1", session);
+        expect(response.status).toBe(200);
+        expect(calls).toEqual([MAINTENANCE_PREVIEW_ARGV]);
+    });
 
     test("is available by default and the route requires a session", async () => {
         const app = appWith(async () => emptyOk);

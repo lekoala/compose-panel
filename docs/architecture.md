@@ -94,6 +94,11 @@ is refused during a prune. Volumes, containers and networks are never touched;
 socket, not a separate runner or Docker-in-Docker daemon. See
 [ADR 0040](adr/0040-docker-storage-maintenance.md).
 
+`GET /server?estimate=1` reads `docker system df -v` once, on request, and
+`estimatePrune` (pure, in `src/maintenance.ts`) applies each scope's rules to
+the listing. `HostMaintenance.preview()` reuses the result for the disk-usage
+window and drops it when a run ends.
+
 ## Self-update
 `src/self-update.ts` finds the panel's own container (`/proc/self/mountinfo`,
 then `container inspect`) and validates its Compose labels, image reference and

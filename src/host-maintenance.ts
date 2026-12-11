@@ -1,7 +1,15 @@
 import { composeEnvironment, type CommandResult, type DockerRunner } from "./docker.ts";
 import type { StackLocks } from "./locks.ts";
 import { MaintenanceBusyError } from "./locks.ts";
-import { maintenanceArgv, parseReclaimedBytes, type MaintenanceScope } from "./maintenance.ts";
+import {
+    estimatePrune,
+    MAINTENANCE_PREVIEW_ARGV,
+    maintenanceArgv,
+    MaintenancePreviewParseError,
+    parseReclaimedBytes,
+    type MaintenancePreview,
+    type MaintenanceScope,
+} from "./maintenance.ts";
 
 export type MaintenanceStatus = "running" | "succeeded" | "failed" | "unknown";
 
@@ -20,6 +28,18 @@ export interface MaintenanceView {
     output: string;
 }
 
+/** What each prune would remove, read on demand (ADR 0040). */
+export interface MaintenancePreviewView {
+    /** null = not obtained; `note` says why. */
+    preview: MaintenancePreview | null;
+    readAt: number | null;
+    note: string | null;
+}
+
+export const PREVIEW_UNAVAILABLE = "Docker did not answer the estimate request, so the estimate is unavailable.";
+export const PREVIEW_SLOW = "Docker did not answer the estimate request in time, so the estimate is unavailable.";
+export const PREVIEW_INVALID = "Docker returned an unexpected listing, so the estimate is unavailable.";
+
 export class MaintenanceDisabledError extends Error {
     constructor(message = "The panel is shutting down and no longer accepts maintenance actions.") {
         super(message);
@@ -30,6 +50,10 @@ export class MaintenanceDisabledError extends Error {
 export interface HostMaintenanceOptions {
     timeoutMs: number;
     maxBytes: number;
+    /** Deadline of the on-demand estimate read (`docker system df -v`). */
+    previewTimeoutMs: number;
+    /** How long an estimate is reused before Docker is read again. */
+    previewTtlMs: number;
     /** Called once when the run reaches a final status (e.g. for the audit log). */
     onFinish?: (view: MaintenanceView) => void;
 }
@@ -48,6 +72,7 @@ export class HostMaintenance {
     private current: MaintenanceView | null = null;
     private task: Promise<void> | null = null;
     private disabled = false;
+    private estimate: { view: MaintenancePreviewView; at: number } | null = null;
 
     constructor(
         private readonly locks: StackLocks,
@@ -96,6 +121,37 @@ export class HostMaintenance {
             if (this.task === task) this.task = null;
         });
         return view;
+    }
+
+    /**
+     * Estimate what each scope would remove. Read only when asked, reused for
+     * `previewTtlMs`, and dropped when a run finishes so the next estimate
+     * shows what is left. A failure is not cached, so a later attempt retries.
+     * `now` is the caller's clock for the reuse window and the age floor.
+     */
+    async preview(now: number = Date.now()): Promise<MaintenancePreviewView> {
+        if (this.estimate && now - this.estimate.at < this.options.previewTtlMs) return this.estimate.view;
+        let result: CommandResult;
+        try {
+            result = await this.runner(MAINTENANCE_PREVIEW_ARGV, {
+                timeoutMs: this.options.previewTimeoutMs,
+                maxBytes: this.options.maxBytes,
+                // The same builder the build-cache prune acts on.
+                env: { ...composeEnvironment(), BUILDX_BUILDER: "default" },
+            });
+        } catch {
+            return { preview: null, readAt: null, note: PREVIEW_UNAVAILABLE };
+        }
+        if (result.timedOut) return { preview: null, readAt: null, note: PREVIEW_SLOW };
+        if (result.code !== 0 || result.truncated) return { preview: null, readAt: null, note: PREVIEW_UNAVAILABLE };
+        try {
+            const view = { preview: estimatePrune(result.stdout, now), readAt: Date.now(), note: null };
+            this.estimate = { view, at: now };
+            return view;
+        } catch (error) {
+            if (error instanceof MaintenancePreviewParseError) return { preview: null, readAt: null, note: PREVIEW_INVALID };
+            throw error;
+        }
     }
 
     /** Refuse new maintenance synchronously. A running one keeps going. */
@@ -164,6 +220,7 @@ export class HostMaintenance {
     }
 
     private report(view: MaintenanceView): void {
+        this.estimate = null;
         if (!this.options.onFinish) return;
         try {
             this.options.onFinish(view);
