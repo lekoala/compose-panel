@@ -5,7 +5,7 @@
 ARG DOCKER_CLI_VERSION=5:29.9.2-1~debian.13~trixie
 # Keep COMPOSE_VERSION in .github/workflows/ci.yml on the same release, and
 # drop the matching .trivyignore.yaml entries once a fixed release is pinned.
-ARG DOCKER_COMPOSE_VERSION=5.8.0-1~debian.13~trixie
+ARG DOCKER_COMPOSE_VERSION=5.8.1-1~debian.13~trixie
 # `docker buildx imagetools inspect` reads a registry without a builder; it is
 # the remote image check's only tool (ADR 0041). 0.39.1 is the newest package
 # on 2026-11-25 and still declares github.com/moby/go-archive v0.2.0, so the
@@ -52,10 +52,11 @@ ARG REVISION=unknown
 # libzstd1 1.5.7+dfsg-1+deb13u1 fixes CVE-2026-124851 in the 2026-11-25 report.
 # openssl/libssl3t64/openssl-provider-legacy 3.5.10-1~deb13u1 fix
 # CVE-2026-107494 and CVE-2026-124709 in the 2026-12-07 report; trixie-security
-# carries that version. Install before curl or Docker repository access so
+# carries that version. libc6/libc-bin 2.41-12+deb13u6 fix CVE-2026-136270 in
+# the 2026-12-11 report. Install before curl or Docker repository access so
 # downloads use fixed apt and TLS libraries.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends apt=3.0.4 libapt-pkg7.0=3.0.4 zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 libzstd1=1.5.7+dfsg-1+deb13u1 libssl3t64=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 openssl-provider-legacy=3.5.10-1~deb13u1 \
+    && apt-get install -y --no-install-recommends apt=3.0.4 libapt-pkg7.0=3.0.4 zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 libzstd1=1.5.7+dfsg-1+deb13u1 libssl3t64=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 openssl-provider-legacy=3.5.10-1~deb13u1 libc6=2.41-12+deb13u6 libc-bin=2.41-12+deb13u6 \
     && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client \
     && install -m 0755 -d /etc/apt/keyrings \
     && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
