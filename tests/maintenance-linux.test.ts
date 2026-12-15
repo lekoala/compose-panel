@@ -188,10 +188,11 @@ const suite = enabled ? describe : describe.skip;
 
 suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064)", () => {
     /**
-     * Docker 29 removed the classic image store; its containerd store keeps its
-     * own image timestamp, so an image whose config date is backdated but whose
-     * import is recent is kept by the age floor. Both outcomes are asserted
-     * instead of skipping: the point is that the floor never overreaches.
+     * Docker 29 uses the containerd image store by default. Its Driver is
+     * `overlayfs` and it keeps no untagged parent-image record after a tag is
+     * removed, unlike the classic `overlay2` image store. The parent/child
+     * fixture therefore only exists on the classic store; every other scenario
+     * runs on both, and the unit suite asserts `--no-prune` on every command.
      */
     let containerdStore = false;
     /** Set only once the daemon is proven to be the disposable lab one. */
@@ -219,21 +220,26 @@ suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064)", 
         images.push(`${PREFIX}-old:1`);
 
         // Untagged parent with one child image: removing the child must not
-        // prune the parent as an extra implicit deletion (--no-prune).
-        await buildBackdatedImage(parentTag, "alpine:3.20", join(work, "parent"), "fixture=parent");
-        const rawParentId = (await dockerOk(["image", "inspect", "-f", "{{.Id}}", parentTag])).trim();
-        await buildBackdatedImage(childTag, parentTag, join(work, "child"), "fixture=child");
-        await docker(["rmi", parentTag]);
-        if (!/^sha256:[0-9a-f]{64}$/.test(rawParentId) || (await docker(["image", "inspect", rawParentId])).code !== 0) {
-            throw new Error(`The parent/child fixture did not keep a distinct parent image (engine store overlayfs=${containerdStore}).`);
+        // prune the parent as an extra implicit deletion (--no-prune). The
+        // containerd image store keeps no equivalent parent-image record once
+        // its tag is removed, so this fixture only exists on the classic store;
+        // the unit suite asserts that every removal command carries --no-prune.
+        if (!containerdStore) {
+            await buildBackdatedImage(parentTag, "alpine:3.20", join(work, "parent"), "fixture=parent");
+            const rawParentId = (await dockerOk(["image", "inspect", "-f", "{{.Id}}", parentTag])).trim();
+            await buildBackdatedImage(childTag, parentTag, join(work, "child"), "fixture=child");
+            await docker(["rmi", parentTag]);
+            if (!/^sha256:[0-9a-f]{64}$/.test(rawParentId) || (await docker(["image", "inspect", rawParentId])).code !== 0) {
+                throw new Error("The parent/child fixture did not keep a distinct parent image on the classic image store.");
+            }
+            const parentTags = (await dockerOk(["image", "inspect", "-f", "{{json .RepoTags}}", rawParentId])).trim();
+            if (parentTags !== "null" && parentTags !== "[]" && parentTags !== "") {
+                throw new Error(`The parent/child fixture parent still has tags: ${parentTags}`);
+            }
+            parentId = rawParentId;
+            extraImageIds.push(parentId);
+            images.push(childTag);
         }
-        const parentTags = (await dockerOk(["image", "inspect", "-f", "{{json .RepoTags}}", rawParentId])).trim();
-        if (parentTags !== "null" && parentTags !== "[]" && parentTags !== "") {
-            throw new Error(`The parent/child fixture parent still has tags: ${parentTags}`);
-        }
-        parentId = rawParentId;
-        extraImageIds.push(parentId);
-        images.push(childTag);
 
         // Digests declared by a stopped stack and a rollback-tagged image with
         // another reference: both must be protected through the real provider.
@@ -319,9 +325,9 @@ suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064)", 
         expect(view.note).toBeNull();
         const images = view.preview!.images;
         const old = images.images.find((entry) => entry.references.includes(`${PREFIX}-old:1`));
-        // Classic store: the backdated image is eligible. Containerd store:
-        // its import is recent, so the same image is kept by the age floor.
-        expect(old?.state).toBe(containerdStore ? "recent" : "reclaimable");
+        // The image config date is backdated, so Docker's listing reports it as
+        // old and the classifier makes it Reclaimable on either image store.
+        expect(old?.state).toBe("reclaimable");
         const used = images.images.find((entry) => entry.references.includes(`${PREFIX}-ref:1`));
         expect(used?.state).toBe("used");
         expect((await dockerOk(args)).trim().split("\n").sort()).toEqual(before);
@@ -340,13 +346,8 @@ suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064)", 
         const id = (await dockerOk(["image", "inspect", "-f", "{{.Id}}", `${PREFIX}-old:1`])).trim();
         const maintenance = await removeImages([id]);
         const item = maintenance.lastImageRemoval()!.items[0]!;
-        if (containerdStore) {
-            expect(item.outcome).toBe("skipped");
-            expect(await imageExists(`${PREFIX}-old:1`)).toBe(true);
-        } else {
-            expect(item.outcome).toBe("removed");
-            expect(await imageExists(`${PREFIX}-old:1`)).toBe(false);
-        }
+        expect(item.outcome).toBe("removed");
+        expect(await imageExists(`${PREFIX}-old:1`)).toBe(false);
         // The tagged image rebuilt above and the fresh image are never selected.
         expect(await imageExists(`${PREFIX}-dangl:1`)).toBe(true);
         expect(await imageExists(`${PREFIX}-new:1`)).toBe(true);
@@ -378,7 +379,10 @@ suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064)", 
         expect((await docker(["image", "inspect", protectedId])).code).toBe(0);
     });
 
-    test("removing a child leaves its untagged parent image in place", async () => {
+    test("removing a child leaves its untagged parent image in place (classic image store)", async () => {
+        // The containerd store has no untagged parent-image record to preserve;
+        // the unit suite asserts that every removal passes --no-prune.
+        if (containerdStore) return;
         expect(parentId).toMatch(/^sha256:[0-9a-f]{64}$/);
         const childId = (await dockerOk(["image", "inspect", "-f", "{{.Id}}", childTag])).trim();
         const tags = JSON.parse((await dockerOk(["image", "inspect", "-f", "{{json .RepoTags}}", parentId])).trim()) as string[] | null;

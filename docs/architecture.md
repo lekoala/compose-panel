@@ -75,30 +75,40 @@ bars because the refresh never calls `docker info`. See
 [ADR 0044](adr/0044-one-renderer-per-live-region.md).
 
 ## Docker storage maintenance
-`src/maintenance.ts` holds the three fixed scopes and their exact Docker
-argument arrays, plus best-effort parsing of Docker's `Total reclaimed space`
-line. `src/host-maintenance.ts` runs one command at a time through the same
-fixed runner, keeps the outcome in memory and never persists or replays it.
+`src/maintenance.ts` holds the fixed build-cache scope, its exact Docker
+argument array, the shared read-only container-storage listing argument and
+best-effort helpers for Docker's reclaimed space and timestamps.
+`src/image-storage.ts` owns the single image classifier (Used, Desired,
+Protected, Reclaimable, Recent, Unknown), resolves declared and rollback-protected
+image sets through the `ComposeProvider` and a bounded Docker runner, and
+applies the canonical `sha256:<64 hex>` identity. `src/host-maintenance.ts` runs
+one build-cache prune or one selected image-removal run at a time through the
+same fixed runner, keeps outcomes in memory and never persists or replays them.
+The image-removal run propagates one global deadline, revalidates each selected
+ID before its `docker image rm --no-prune` call and records a result per ID.
+
 `POST /server/maintenance` requires the session, Origin, CSRF and the
-confirmation field, reserves the engine synchronously and redirects; the Server
-page then shows the running or finished result. The command keeps running when
-the browser disconnects. The card polls `GET /server/maintenance/status` while
-a run is going and reloads when it ends; there is no dedicated SSE channel, and
-without JavaScript the administrator reloads by hand. A timeout or an unconfirmed exit is `unknown`, and
-only the unconfirmed case keeps the engine lock.
+confirmation field; selected image removal requires the session, Origin, CSRF
+and reviewed canonical IDs. Both reserve the engine synchronously and redirect;
+the Server page then shows the running or finished result. A run keeps going
+when the browser disconnects. The card polls `GET /server/maintenance/status`
+while a run is going and reloads when it ends; there is no dedicated SSE
+channel, and without JavaScript the administrator reloads by hand. A timeout or
+an unconfirmed exit is `unknown`, and only the unconfirmed case keeps the
+engine lock.
 
 `StackLocks` carries the engine lock next to the per-stack locks: maintenance
 is refused while any stack is locked, and every stack mutation is refused while
 maintenance runs. `hasActive()` includes maintenance, so the panel self-update
-is refused during a prune. Volumes, containers and networks are never touched;
+is refused during a run. Volumes, containers and networks are never touched;
 `docker system prune` is not offered. The panel only sees the daemon behind its
 socket, not a separate runner or Docker-in-Docker daemon. See
-[ADR 0040](adr/0040-docker-storage-maintenance.md).
+[ADR 0040](adr/0040-docker-storage-maintenance.md) and
+[ADR 0064](adr/0064-explicit-image-reclamation.md).
 
-`GET /server?estimate=1` reads `docker system df -v` once, on request, and
-`estimatePrune` (pure, in `src/maintenance.ts`) applies each scope's rules to
-the listing. `HostMaintenance.preview()` reuses the result for the disk-usage
-window and drops it when a run ends.
+`GET /server?estimate=1` reads `docker system df -v --format '{{json .}}'` once,
+on request. `HostMaintenance.preview()` classifies the listing and reuses the
+result for the disk-usage window, dropping it when a run ends.
 
 ## Self-update
 `src/self-update.ts` finds the panel's own container (`/proc/self/mountinfo`,

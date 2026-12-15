@@ -670,44 +670,68 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
 - The optional Live refresh polls `GET /server/stats` (authenticated, `no-store`, JSON) which reads only the container list and `docker stats` — never `docker info` and never `docker system df`. Polling is client-side, sequential, paused while the tab is hidden and stopped on `401`; the server starts no background collection.
 - Stack aggregation reuses the strict ADR 0014 classification: external and standalone containers are visible but never added to a managed stack on a name resemblance. A stack's CPU is a cumulative figure that may exceed 100 %, network/block I/O are cumulative counters (not rates), and disk usage is Docker-managed storage only — not total host disk usage.
 
-## Docker storage maintenance (ADR 0040)
+## Docker storage maintenance (ADR 0040, amended by ADR 0064)
 - Available to the authenticated administrator like any other mutation; no
-  feature flag. The card and the route are always present, but nothing runs
-  without a confirmed POST. No Docker call is made on page load beyond what the
-  Server page already reads.
+  feature flag. The card and the routes are always present, but nothing runs
+  without an explicit authorized POST. No Docker call is made on page load
+  beyond what the Server page already reads.
 - `GET /server/maintenance/status` needs a session like every page and returns
-  only the run's status and start time from memory: no command output, no
+  only the runs' status and start times from memory: no command output, no
   Docker call.
-- The estimate is a GET with a fixed read-only argument array
-  (`docker system df -v`); the request only says whether to read it. Its output
-  is parsed in memory, bounded by the output cap and never logged.
-- The browser only names one of three fixed scopes. The argument array is built
-  on the server, with a hard-coded one-week age floor, the fixed `docker`
-  executable and no shell. No filter, amount, label or image reference from a
-  request reaches the command line.
+- The on-demand listing is one fixed read-only argument array
+  (`docker system df -v --format '{{json .}}'`), cached for the disk-usage TTL
+  and dropped when a storage operation finishes. It is parsed in memory, bounded
+  by the output cap and never logged. Raw Docker output is not rendered.
+- `src/image-storage.ts` owns the single image classifier used by the preview,
+  the review, the per-image revalidation and the removal: **Used** (referenced
+  by a container, running or stopped), **Desired** (declared by a stack's
+  effective Compose configuration), **Protected** (`compose-panel:rollback`
+  today), **Reclaimable** (none of those, with a readable creation date at least
+  one week old), plus **Recent** and **Unknown**. Declared images are resolved
+  through each stack's effective configuration and `docker image inspect`;
+  unreadable configuration, incomplete stack discovery, an unresolved declared
+  reference or an unresolved rollback tag makes the relevant set incomplete and
+  all otherwise-eligible images Unknown. A short ID is display-only. Every
+  decision and Docker command uses one canonical `sha256:<64 hex>` identity.
+- The browser only names the fixed `build-cache` scope or canonical image IDs
+  selected from the reviewed listing. The server rebuilds every argument array,
+  with a hard-coded one-week age floor for the build cache, the fixed `docker`
+  executable and no shell. No filter, amount, label or arbitrary image reference
+  from a request reaches the command line.
 - The build-cache scope runs with `BUILDX_BUILDER=default`, so a host that has
   Buildx installed cannot be redirected to a remote BuildKit builder through
   the inherited environment or the current builder selection. The default
   builder is the local docker driver; the legacy CLI ignores the variable.
+- Image removal posts selected IDs to a confirmation step that reclassifies
+  them and shows each exact reference before removal. Immediately before each
+  `docker image rm --no-prune <id>`, the panel reads and classifies again; the
+  ID passed to Docker comes from the fresh listing, never from the request. A
+  requested ID that is no longer Reclaimable, missing or from an incomplete
+  classification is skipped without a Docker call. `--no-prune` is mandatory so
+  untagged parent images are not removed implicitly, and `--force` is never
+  passed. A Docker refusal is a per-image **Refused** result.
 - Volumes, containers and networks are never removed, and `docker system prune`
   is not offered. The panel acts only on the daemon its socket is connected to.
-- The POST requires an active session, an allowed Origin, a matching CSRF
-  token, the confirmation field, no pending self-update and no active stack
-  mutation. The engine is reserved synchronously before the redirect, so a
-  double submit cannot start two runs.
+- The image-removal POST requires an active session, an allowed Origin, a
+  matching CSRF token, no pending self-update and no active stack mutation. The
+  engine is reserved synchronously before the redirect, so a double submit
+  cannot start two runs. The build-cache POST additionally requires its
+  confirmation field.
 - `StackLocks` makes maintenance mutually exclusive with every stack mutation
-  (operations, saves, app actions, rollouts, backup purge) and `hasActive()`
-  includes it, so a panel self-update is refused while a prune runs.
-- The run is server-side and bounded (timeout, output cap). A timeout or an
-  unconfirmed exit is `unknown`; only the unconfirmed case keeps the engine
-  lock. The command is irreversible and is never replayed after a crash.
-- The audit line records the scope, status, exit code, flags and best-effort
-  parsed bytes, never the command output. Reclaimed size stays best effort: an
-  unparsed or truncated summary is unknown, never zero.
-- The interface states that `unused-images` removes tagged images no container
-  references, so future deployments, recreations and rollbacks — including the
-  panel's own rollback image, whose age is its creation time — may need a
-  download or a rebuild. A stopped container keeps its image.
+  (operations, saves, app actions, rollouts, backup purge), makes image removal
+  single-flight, and `hasActive()` includes maintenance, so a panel self-update
+  is refused while a run is active.
+- One run is server-side and bounded by `COMPOSE_PANEL_MAINTENANCE_TIMEOUT_MS`.
+  For image removal that is one global budget propagated to the listing and
+  every declared/protected resolution; each Docker command gets the remaining
+  time capped by its own timeout and none starts once the deadline passes.
+  Reaching it marks remaining selected images **Skipped** and the run
+  **Unknown**. Unprocessed, skipped, refused, removed and unknown outcomes are
+  reported per selected image; the engine lock is kept only on an unconfirmed
+  exit. Nothing is replayed after a crash.
+- The audit line records counts, action, status and exit code, never command
+  output. Reclaimed size stays best effort: an unparsed or truncated summary is
+  unknown, never zero.
 - Nothing is scheduled. Recurring cleanup remains a host timer, outside the
   panel and outside its guarantees.
 

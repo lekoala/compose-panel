@@ -88,6 +88,13 @@ Caddy answers before the panel sees the request. A route exception is a
 security decision and was not added. This is the known limitation documented in
 [deployment.md](../deployment.md#trigger-a-deploy-from-ci).
 
+Follow-up: [ADR 0061](../adr/0061-machine-credentials-behind-basic-auth.md)
+adds the dedicated `X-Compose-Panel-Token` header and a proxy log filter for new
+installer HTTPS configurations; the Linux TLS fixture covers both credentials
+and redaction. This 2026-11-27 record stays historical: the real-host line 8 in
+[deployment.md](../deployment.md#remaining-real-host-validation) still needs
+to be rerun with an installed proxy carrying the log filter.
+
 ### Published-image follow-up (0.7.0)
 
 `docker pull ghcr.io/lekoala/compose-panel@sha256:cc15ece02b1e0b105ee2276009f62a8940392d4ce53072702816932e00ca48dd`

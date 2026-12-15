@@ -1,5 +1,96 @@
 # Changelog
 
+## 0.8.0
+
+This minor release declares managed websites stable, replaces opaque image
+pruning with explicit image reclamation, adds the declaration and `.env`
+promotion foundation for digest-pinned deployment, and records the rollout
+proxy exploration. It adds no runtime dependency.
+
+### Upgrade notes
+
+- `COMPOSE_PANEL_MANAGED_SITES_ENABLED` is no longer read. A valid per-stack
+  `compose-panel-site.json` manifest is the only managed-site opt-in; ordinary
+  stacks ignore `site/` internals even when such a folder exists. Remove the
+  obsolete variable and review manifests and machine verifier files under
+  `site/private/` on a host where managed sites had been explicitly disabled
+  ([ADR 0063](docs/adr/0063-managed-sites-stable.md),
+  [upgrade note](docs/deployment.md#upgrade-and-rollback)).
+- `scripts/host-ops.sh managed-sites on|off` is removed with the flag.
+- The Server page no longer offers dangling or unused image prune buttons.
+  Images are classified and removed only by explicit selection of canonical
+  immutable IDs after review; the fixed build-cache prune remains
+  ([ADR 0064](docs/adr/0064-explicit-image-reclamation.md)).
+- `COMPOSE_PANEL_MAINTENANCE_TIMEOUT_MS` bounds either one build-cache prune or
+  the global budget of one selected-image removal run.
+
+### Managed websites
+
+- Managed sites are stable. **New site** and the per-stack site card are always
+  available, while a stack remains ordinary until a valid manifest exists; an
+  invalid manifest is refused instead of being treated as absent. Ordinary
+  stacks keep their generic admission rules even if they contain a
+  `site/private` folder, and no managed-site card or acknowledgement route is
+  derived from those files.
+- Removed the global enable flag, its configuration entry, its startup
+  warning path and the host-ops toggle command. Documentation now defines the
+  manifest as the sole per-site opt-in.
+
+### Explicit image reclamation
+
+- One shared classifier in `src/image-storage.ts` categorizes local images as
+  Used, Desired, Protected or Reclaimable, while keeping Recent and Unknown
+  honest. Declared images are resolved from each stack's effective Compose
+  configuration; `compose-panel:rollback` is resolved through Docker image
+  inspection and protected alongside declared and used images. An incomplete
+  classification blocks removal instead of risking an image a stopped stack
+  still needs.
+- The Server page lists images with state, size and short ID, pre-selects
+  Reclaimable entries for review and shows each exact reference before removal.
+  The confirmation submits canonical `sha256:<64 hex>` IDs; each ID is
+  revalidated immediately before `docker image rm --no-prune <id>`, with no
+  `--force`. `--no-prune` prevents implicit removal of untagged parent images.
+- One removal run shares a global deadline across listing and revalidation,
+  reports Removed, Skipped, Refused or Unknown per selected image, and keeps the
+  engine lock only for an unconfirmed exit. Nothing is replayed after a crash.
+- Added unit coverage for classification, protections, canonical identities,
+  incomplete sets and per-image outcomes, plus opt-in disposable Linux lab
+  scenarios for real Docker protections and parent preservation.
+
+### Digest deployment foundation
+
+- Implemented the first slice of [ADR 0065](docs/adr/0065-digest-deploy.md):
+  strict service declaration validation (`panel.deploy.enabled`,
+  `panel.deploy.repository`, `panel.deploy.digest-env`), exact `.env` value
+  promotion that preserves every other byte, and the provider projection for
+  effective image and hash facts. No route, UI, pull, container change or
+  rollback point is advertised yet; the manual deployment operation, protected
+  recovery point and stack-scoped CI trigger remain the next vertical changes.
+- Added an opt-in differential test against the real `docker compose config`
+  parser for the `.env` scanner and promoted output.
+
+### Documentation and validation
+
+- Updated product limits and roadmap: removed resolved Basic Auth/Bearer and
+  image-prune limitations, reconciled mono-admin and host-visibility wording,
+  and reduced the roadmap to remaining work only so it no longer duplicates the
+  changelog, ADR and product contracts.
+- Documented the rollout proxy exploration and its missing lab checks: both
+  Caddy dynamic upstreams and Traefik require a Docker API socket consumer, and
+  failed-candidate-behind-proxy and panel-process-kill scenarios remain to be
+  tested ([exploration](docs/validation/rollout-proxy-exploration-2026-12-15.md)).
+- Updated architecture and security documentation to describe the explicit
+  image classifier, canonical IDs, revalidation, global budget and per-image
+  outcomes.
+- The project test suite, typecheck, formatting and documentation build pass.
+  On 2026-12-15 the opt-in maintenance lab passed on a disposable Docker 29.9.0
+  daemon (containerd image store), and the Compose `.env` differential test
+  passed on Linux with the installed Compose plugin. These suites remain
+  opt-in and are not run in unattended CI. The classic image-store untagged
+  parent preservation scenario needs a classic-store daemon; on containerd no
+  parent image record exists, and unit tests assert `--no-prune` on every
+  removal command.
+
 ## 0.7.2
 
 This patch refreshes the image's security pins and makes Docker maintenance

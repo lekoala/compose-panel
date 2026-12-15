@@ -130,8 +130,8 @@ Reopening one needs a concrete need and its own ADR
 - Podman provider, per-stack network options, full volume/network/image or
   registry management UI, CVE scanning, automatic update policies, and
   panel-managed scheduling.
-- Multi-user, roles, public API, a notification engine, alerts, and monitoring
-  with retained history.
+- Public API, a notification engine, alerts, and monitoring with retained
+  history.
 - A host agent or host toolbox, and operating-system administration: package
   transactions, reboot orchestration, firewall, users, package repositories,
   distribution upgrades.
@@ -159,20 +159,30 @@ override files, and a machine trigger for the rollout of an ordinary stack.
 
 These are current gaps in implemented features, not product refusals.
 
-- CI deploy through the installer's Basic Auth proxy is partial: Basic Auth and
-  the Bearer token share the `Authorization` header. A private path or a
-  dedicated machine route is the intended fix.
+- The managed-site CI trigger through a real installed TLS proxy remains to be
+  rerun on a disposable host after [ADR 0061](adr/0061-machine-credentials-behind-basic-auth.md)
+  added the dedicated `X-Compose-Panel-Token` header and proxy log filter. The
+  Linux TLS fixture covers both credentials and log redaction; the 2026-11-27
+  pilot record stays the historical partial result.
 - Service rollout refuses published ports; the Caddy loopback-port integration is
   therefore incompatible. There is no official discovery-proxy recipe yet.
-- Docker storage prune uses Docker's own age filter (image creation age) and does
-  not yet exclude images protected for rollback. It is not a post-deploy
-  retention guarantee.
+- Ordinary Compose stacks have no digest deployment operation yet: [ADR 0065](adr/0065-digest-deploy.md)'s
+  declaration parsing, `.env` promotion and scope primitive exist without a
+  route, UI or rollback point. The previous image is not yet recorded as a
+  protected rollback point for ordinary stacks.
+- Docker image reclamation protects `compose-panel:rollback` and declared images
+  and removes only explicitly selected Reclaimable IDs. The build-cache prune
+  keeps Docker's one-week age floor, and there is no automatic retention or
+  cleanup schedule.
 - Managed-site SQL backup covers MariaDB only, and ordinary Compose stacks have
   no declared backup/restore contract.
-- Host health (load, memory, filesystem, reboot required) is not shown yet;
-  `/server` reads Docker facts only.
+- Host health (load, memory, swap, filesystem, reboot required) and volume sizes
+  are admitted as read-only visibility but are not shown yet; `/server` reads
+  Docker facts only.
 
 ## Assumed non-goals
+- Multi-user access, roles or delegated per-stack permissions: one trusted
+  administrator is an invariant.
 - No orchestrator: container restart policies belong to Docker. A bounded,
   opt-in rollout of one declared service is the explicit exception
   ([ADR 0035](adr/0035-optional-service-rollout.md)); it is not a general

@@ -1547,10 +1547,12 @@ its socket, public DNS/TLS, the actual proxy header chain, a host reboot, two
 sites on one host, or the Debian/Ubuntu mount and permission behaviour. The
 checklist below was run and recorded on a disposable Ubuntu 26.04 VPS on
 2026-11-27 ([record](validation/managed-site-pilot-2026-11-27.md)): eleven of the
-twelve lines pass, and CI through the installed 0.7.0 TLS proxy was partial for the
-Basic Auth/Bearer conflict ([known limitation](product.md#known-technical-limitations)).
-The published image path is covered by the 0.7.0 follow-up above; the
-disposable suites are never run against a production daemon.
+twelve lines pass, and CI through the installed 0.7.0 TLS proxy was partial
+because Basic Auth and Bearer shared `Authorization`. ADR 0061 added the
+dedicated `X-Compose-Panel-Token` header and proxy log filter; line 8 below
+must be rerun against a real installed proxy before that path is called
+validated. The published image path is covered by the 0.7.0 follow-up above;
+the disposable suites are never run against a production daemon.
 
 1. Run the installer on a disposable VM with `--version` set to the release to
    verify. Check that the running image reference matches the recorded digest,
