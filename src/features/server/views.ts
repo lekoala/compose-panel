@@ -1,6 +1,7 @@
 import { CONTAINER_CATEGORY_LABELS, documentHtml, escapeHtml, infoTip, note, type NavigationOptions } from "../../html.ts";
 import type { ClassifiedContainer } from "../../container-state.ts";
-import type { MaintenancePreviewView, MaintenanceView } from "../../host-maintenance.ts";
+import type { ImageRemovalView, MaintenancePreviewView, MaintenanceView } from "../../host-maintenance.ts";
+import type { ImageStorageReport, ImageStorageState } from "../../image-storage.ts";
 import {
     statDisplayName,
     type AttentionItem,
@@ -12,7 +13,7 @@ import {
     type Insights,
     type StackUsage,
 } from "../../insights.ts";
-import { MAINTENANCE_SCOPES, type MaintenancePreview, type MaintenanceScope } from "../../maintenance.ts";
+import { MAINTENANCE_SCOPES, type MaintenanceScope } from "../../maintenance.ts";
 import { formatBytes, formatPercent } from "../../web/format.ts";
 
 const ATTENTION_LABELS: Record<AttentionReason, string> = {
@@ -184,20 +185,22 @@ const MAINTENANCE_CARDS: Record<MaintenanceScope, { title: string; button: strin
         warning:
             "Build cache entries older than 7 days are removed. The next builds are slower until the cache is rebuilt. Cache kept by a separate Buildx builder or collected by BuildKit garbage collection is not covered.",
     },
-    "dangling-images": {
-        title: "Dangling images",
-        button: "Prune dangling images…",
-        confirm: "Yes, prune dangling images",
-        warning:
-            "Untagged images older than 7 days that no container references are removed. They must be rebuilt or downloaded if they are needed again.",
-    },
-    "unused-images": {
-        title: "Unused images",
-        button: "Prune unused images…",
-        confirm: "Yes, prune unused images",
-        warning:
-            "Every image older than 7 days that no container references is removed, including tagged images. Future deployments, service recreations and rollbacks may need to download or rebuild them, including the panel's own rollback image. A stopped container keeps its image.",
-    },
+};
+
+const IMAGE_STATE_LABELS: Record<ImageStorageState, string> = {
+    used: "Used",
+    desired: "Desired",
+    protected: "Protected",
+    reclaimable: "Reclaimable",
+    recent: "Recent",
+    unknown: "Unknown",
+};
+
+const IMAGE_REMOVAL_OUTCOMES: Record<string, string> = {
+    removed: "Removed",
+    skipped: "Skipped",
+    refused: "Refused",
+    unknown: "Unknown",
 };
 
 function timeTag(ms: number): string {
@@ -205,24 +208,145 @@ function timeTag(ms: number): string {
     return `<time datetime="${escapeHtml(iso)}" data-local-time="full">${escapeHtml(iso.slice(0, 19).replace("T", " "))} UTC</time>`;
 }
 
-function estimateRows(preview: MaintenancePreview): string {
-    return MAINTENANCE_SCOPES.map((scope) => {
-        const estimate = preview[scope];
-        const space = estimate.count === 0 ? "—" : estimate.bytes === null ? "unknown" : formatBytes(estimate.bytes);
-        return `<tr><td>${escapeHtml(MAINTENANCE_CARDS[scope].title)}</td><td>${estimate.count}</td><td class="num">${escapeHtml(space)}</td></tr>`;
-    }).join("");
+function bytesText(bytes: number | null): string {
+    return bytes === null ? "unknown" : formatBytes(bytes);
 }
 
-function estimateBlock(view: MaintenancePreviewView | null): string {
+function imageRows(images: ImageStorageReport): string {
+    if (images.images.length === 0) return emptyRow(4, "No local images.");
+    return images.images
+        .map((entry) => {
+            const refs = entry.references.join(", ") || "<none>";
+            const selectable = entry.state === "reclaimable" && entry.id !== null;
+            const box = selectable
+                ? `<input type="checkbox" name="image" value="${escapeHtml(entry.id!)}" checked aria-label="Select ${escapeHtml(refs)}">`
+                : "";
+            return (
+                `<tr><td>${box}</td>` +
+                `<td><code>${escapeHtml(refs)}</code></td>` +
+                `<td class="num">${escapeHtml(bytesText(entry.uniqueBytes))}</td>` +
+                `<td>${escapeHtml(IMAGE_STATE_LABELS[entry.state])}</td></tr>`
+            );
+        })
+        .join("");
+}
+
+function imageStorageSummary(report: ImageStorageReport): string {
+    const states: ImageStorageState[] = ["used", "desired", "protected", "reclaimable"];
+    return (
+        `<div class="stats" aria-label="Local image storage">` +
+        states
+            .map((state) => {
+                const count = report.summary[state];
+                return `<div class="stat"><span class="stat-value">${escapeHtml(bytesText(count.bytes))}</span><span class="stat-label">${escapeHtml(IMAGE_STATE_LABELS[state])} (${count.count})</span></div>`;
+            })
+            .join("") +
+        `</div>`
+    );
+}
+
+function imageTableHead(): string {
+    return `<thead><tr><th></th><th>Image</th><th class="num">Size</th><th>Status</th></tr></thead>`;
+}
+
+function estimateBlock(view: MaintenancePreviewView | null, csrf: string, running: boolean): string {
     const href = "/server?estimate=1#maintenance";
-    if (view === null) return `<p><a class="btn" href="${href}">Estimate what each scope removes</a></p>`;
+    if (view === null) return `<p><a class="btn" href="${href}">Inspect Docker storage</a></p>`;
     if (view.preview === null) {
         return `${note("warn", view.note ?? "The estimate is unavailable.")}<p><a class="btn" href="${href}">Try again</a></p>`;
     }
     const readAt = view.readAt === null ? "" : ` ${timeTag(view.readAt)}`;
-    return `<div class="table-wrap"><table class="table"><thead><tr><th>Scope</th><th>Estimated items</th><th class="num">Estimated space</th></tr></thead>
-<tbody>${estimateRows(view.preview)}</tbody></table></div>
-<p class="muted">Estimated${readAt} from Docker's rounded disk usage figures. Actual prune results can differ. Unused images include the dangling ones. · <a href="${href}">Estimate again</a></p>`;
+    const build = view.preview.buildCache;
+    const buildSpace = build.count === 0 ? "—" : build.bytes === null ? "unknown" : formatBytes(build.bytes);
+    const images = view.preview.images;
+    const reclaimable = images.summary.reclaimable;
+    const warning = images.desiredComplete
+        ? ""
+        : note("warn", "The images declared by every stack could not be fully resolved, so no image is marked Reclaimable.");
+    const table = `<div class="table-wrap"><table class="table">${imageTableHead()}<tbody>${imageRows(images)}</tbody></table></div>`;
+    const imageSection =
+        reclaimable.count > 0
+            ? `<form method="post" action="/server/images/review" class="form">` +
+              `<input type="hidden" name="csrf" value="${escapeHtml(csrf)}">` +
+              table +
+              `<p class="muted">Reclaimable images are preselected. The review step shows the exact list and cumulative image size before anything is removed.</p>` +
+              `<button type="submit" class="btn" data-busy-label="Checking…"${running ? " disabled" : ""}>Review removal</button>` +
+              `</form>`
+            : table;
+    return (
+        `<div class="table-wrap"><table class="table"><thead><tr><th>Scope</th><th>Estimated items</th><th class="num">Estimated space</th></tr></thead>` +
+        `<tbody><tr><td>${escapeHtml(MAINTENANCE_CARDS["build-cache"].title)}</td><td>${build.count}</td><td class="num">${escapeHtml(buildSpace)}</td></tr></tbody></table></div>` +
+        `<p class="muted">Estimated${readAt} from Docker's rounded disk usage figures. Actual results can differ. · <a href="${href}">Inspect again</a></p>` +
+        `<h3>Local images</h3>` +
+        imageStorageSummary(images) +
+        warning +
+        imageSection
+    );
+}
+
+export interface ServerImageReview {
+    ids: string[];
+    references: string[];
+    bytes: number | null;
+}
+
+function imageReviewBlock(review: ServerImageReview, csrf: string): string {
+    const count = review.ids.length;
+    const size = review.bytes === null ? "cumulative size unknown" : `${formatBytes(review.bytes)} cumulative image size`;
+    const refs = [...new Set(review.references)].map((ref) => `<li><code>${escapeHtml(ref)}</code></li>`).join("");
+    const plural = count === 1 ? "image" : "images";
+    return (
+        `<section class="card" id="image-review"><h2>Confirm image removal</h2>` +
+        note(
+            "warn",
+            "Docker removes these images by immutable ID. A tag, stopped container or build reference can make Docker refuse one; nothing is forced. A removed image must be pulled or rebuilt to be used again.",
+        ) +
+        `<p><strong>${count}</strong> ${plural} selected · ${escapeHtml(size)}</p>` +
+        `<ul>${refs}</ul>` +
+        `<form method="post" action="/server/images/remove" class="form inline-form">` +
+        `<input type="hidden" name="csrf" value="${escapeHtml(csrf)}">` +
+        review.ids.map((id) => `<input type="hidden" name="image" value="${escapeHtml(id)}">`).join("") +
+        `<input type="hidden" name="confirm" value="1">` +
+        `<button type="submit" class="btn btn-danger" data-busy-label="Starting…">Remove ${count} ${plural}</button>` +
+        `</form>` +
+        `<p class="muted"><a href="/server?estimate=1#maintenance">Cancel and inspect again</a></p></section>`
+    );
+}
+
+function imageRemovalStatus(view: ImageRemovalView): string {
+    const plural = view.selectedCount === 1 ? "image" : "images";
+    if (view.status === "running") {
+        return `<div data-maintenance-wait="/server/maintenance/status" data-started-at="${view.startedAt}">
+${note("info", `Image removal: removing ${view.selectedCount} selected ${plural}.`)}
+<p class="muted">Started ${timeTag(view.startedAt)}<span data-maintenance-elapsed></span>. <span data-maintenance-hint data-live-text="This page shows the outcome when it ends." data-signed-out-text="Your session ended: sign in again to see the outcome.">Reload to see the outcome.</span></p>
+<form method="get" action="/server#maintenance"><button type="submit" class="btn btn-quiet">Refresh status</button></form>
+</div>`;
+    }
+    const kind = view.status === "succeeded" ? "success" : view.status === "failed" ? "error" : "warn";
+    const text =
+        view.status === "succeeded"
+            ? `Image removal finished for ${view.selectedCount} selected ${plural}.`
+            : view.status === "failed"
+              ? "Image removal failed before a definite result."
+              : "The image removal outcome is unknown because Docker did not confirm every command. Check Docker disk usage before retrying.";
+    const rows = view.items
+        .map((item) => {
+            const refs = item.references.join(", ") || item.id || "unknown";
+            return `<tr><td><code>${escapeHtml(refs)}</code></td><td>${escapeHtml(IMAGE_REMOVAL_OUTCOMES[item.outcome] ?? item.outcome)}</td><td>${escapeHtml(item.detail ?? "")}</td></tr>`;
+        })
+        .join("");
+    const table =
+        rows.length === 0
+            ? ""
+            : `<div class="table-wrap"><table class="table"><thead><tr><th>Image</th><th>Result</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    return (
+        note(kind, text) +
+        `<p class="muted">Started ${timeTag(view.startedAt)}` +
+        (view.endedAt === null ? "" : ` · ended ${timeTag(view.endedAt)}`) +
+        `</p>` +
+        `<form method="get" action="/server"><button type="submit" class="btn btn-quiet">Refresh status</button></form>` +
+        table
+    );
 }
 
 export interface ServerPageOptions {
@@ -235,10 +359,16 @@ export interface ServerPageOptions {
     /** Disk usage when requested with ?disk=1; null shows the on-demand link. */
     disk: DiskUsage | null;
     /**
-     * Last maintenance run in this process, if any, and the estimate of what
-     * each scope would remove when requested with ?estimate=1 (else null).
+     * Last build-cache prune and image removal views in this process, if any,
+     * and the on-demand storage inspection when requested with ?estimate=1.
      */
-    maintenance: { last: MaintenanceView | null; preview: MaintenancePreviewView | null };
+    maintenance: {
+        last: MaintenanceView | null;
+        imagesLast: ImageRemovalView | null;
+        preview: MaintenancePreviewView | null;
+    };
+    /** Confirmation step before an explicit image removal (ADR 0064). */
+    imageReview?: ServerImageReview | null;
 }
 
 /**
@@ -305,7 +435,8 @@ export function serverPage(options: ServerPageOptions): string {
     const diskSection = `<section class="card"><h2>Docker disk usage${infoTip("Images, containers, volumes and build cache only, not the whole disk.")}</h2>${diskCard}</section>`;
 
     const last = options.maintenance.last;
-    const running = last?.status === "running";
+    const imagesLast = options.maintenance.imagesLast;
+    const running = last?.status === "running" || imagesLast?.status === "running";
     let status = `<p class="muted">No maintenance has run since the panel started.</p>`;
     if (last) {
         const card = MAINTENANCE_CARDS[last.scope];
@@ -353,13 +484,16 @@ ${note("info", `${card.title}: pruning is running.`)}
             `</form></div></details>`
         );
     }).join("");
+    const imageStatus = imagesLast ? imageRemovalStatus(imagesLast) : "";
     const maintenanceCard =
-        `<section class="card" id="maintenance"><h2>Docker maintenance${infoTip("Fixed prune commands for this Docker engine. Volumes are never removed and nothing runs on a schedule.")}</h2>` +
-        `<p class="muted">Prune old Docker data on the engine this panel is connected to. Running and stopped containers keep their images; volumes are never removed. Each scope only removes data older than 7 days, and a run keeps running if you close the page.</p>` +
-        estimateBlock(options.maintenance.preview) +
+        `<section class="card" id="maintenance"><h2>Docker maintenance${infoTip("The build-cache prune is fixed; images are removed only after you select and review exact Docker IDs. Volumes are never removed and nothing runs on a schedule.")}</h2>` +
+        `<p class="muted">Prune the build cache or remove selected local images on the engine this panel is connected to. Running and stopped containers keep their images; volumes are never removed. The build cache is limited to data older than 7 days, and a run keeps running if you close the page.</p>` +
+        estimateBlock(options.maintenance.preview, options.csrf, running) +
         status +
+        imageStatus +
         `<div class="op-list">${forms}</div>` +
         `</section>`;
+    const reviewCard = options.imageReview ? imageReviewBlock(options.imageReview, options.csrf) : "";
 
     const body =
         `<p class="crumbs"><a href="/">← All stacks</a></p>` +
@@ -377,6 +511,7 @@ ${note("info", `${card.title}: pruning is running.`)}
         stacksCard +
         attentionCard +
         diskSection +
+        reviewCard +
         maintenanceCard;
     return documentHtml("Server", body, {
         logoutCsrf: options.csrf,

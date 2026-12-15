@@ -3,8 +3,10 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDockerRunner } from "../src/docker.ts";
+import type { ComposeProvider } from "../src/compose-provider.ts";
+import { createDockerRunner, type CommandResult } from "../src/docker.ts";
 import { HostMaintenance } from "../src/host-maintenance.ts";
+import { loadImageStorage } from "../src/image-storage.ts";
 import { StackLocks } from "../src/locks.ts";
 
 // Opt-in check of the real prune semantics (ADR 0040) on a DISPOSABLE Docker
@@ -106,34 +108,55 @@ async function imageExists(tag: string): Promise<boolean> {
     return (await docker(["image", "inspect", tag])).code === 0;
 }
 
+let work = "";
+
+const emptyCommand: CommandResult = { code: 0, stdout: "[]", stderr: "", timedOut: false, truncated: false };
+const emptyFactsProvider = {
+    serviceImageFacts: async () => new Map(),
+    inspectImages: async () => emptyCommand,
+} as unknown as ComposeProvider;
+
 function createMaintenance(): HostMaintenance {
-    return new HostMaintenance(new StackLocks(), createDockerRunner({ timeoutMs: 120_000 }), {
+    const runner = createDockerRunner({ timeoutMs: 120_000 });
+    return new HostMaintenance(new StackLocks(), runner, {
         timeoutMs: 300_000,
         maxBytes: 1024 * 1024,
         previewTimeoutMs: 60_000,
         previewTtlMs: 60_000,
+        loadImageStorage: (r, now) =>
+            loadImageStorage({ runner: r, provider: emptyFactsProvider, stacksRoot: work, timeoutMs: 60_000, maxBytes: 1024 * 1024 }, now),
     });
 }
 
-async function prune(scope: "build-cache" | "dangling-images" | "unused-images"): Promise<string> {
+async function prune(): Promise<string> {
     const maintenance = createMaintenance();
-    maintenance.start(scope);
+    maintenance.start("build-cache");
     const deadline = Date.now() + 240_000;
     while (maintenance.last()?.status === "running") {
-        if (Date.now() > deadline) throw new Error(`prune ${scope} did not finish`);
+        if (Date.now() > deadline) throw new Error("build-cache prune did not finish");
         await Bun.sleep(100);
     }
     const view = maintenance.last()!;
-    if (view.status !== "succeeded") throw new Error(`prune ${scope} ended ${view.status}: ${view.output}`);
+    if (view.status !== "succeeded") throw new Error(`build-cache prune ended ${view.status}: ${view.output}`);
     // Reclaimed bytes are best effort: Docker may omit the summary line, and an
     // unparsed value must not fail a removal that already succeeded.
     return view.output;
 }
 
+async function removeImages(ids: string[]): Promise<HostMaintenance> {
+    const maintenance = createMaintenance();
+    maintenance.startImageRemoval(ids);
+    const deadline = Date.now() + 240_000;
+    while (maintenance.lastImageRemoval()?.status === "running") {
+        if (Date.now() > deadline) throw new Error("image removal did not finish");
+        await Bun.sleep(100);
+    }
+    return maintenance;
+}
+
 const suite = enabled ? describe : describe.skip;
 
-suite("Docker storage maintenance on a disposable daemon (ADR 0040)", () => {
-    let work = "";
+suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064)", () => {
     /**
      * Docker 29 removed the classic image store; its containerd store keeps its
      * own image timestamp, so an image whose config date is backdated but whose
@@ -220,17 +243,23 @@ suite("Docker storage maintenance on a disposable daemon (ADR 0040)", () => {
         if (work) await rm(work, { recursive: true, force: true });
     }, 120_000);
 
-    test("preview reads the daemon listing without changing the image inventory", async () => {
+    test("preview classifies local images without changing the inventory", async () => {
         const args = ["image", "ls", "--all", "--quiet", "--no-trunc"];
         const before = (await dockerOk(args)).trim().split("\n").sort();
         const view = await createMaintenance().preview();
         expect(view.note).toBeNull();
-        expect(view.preview?.["unused-images"].count).toBeGreaterThan(0);
+        const images = view.preview!.images;
+        const old = images.images.find((entry) => entry.references.includes(`${PREFIX}-old:1`));
+        // Classic store: the backdated image is eligible. Containerd store:
+        // its import is recent, so the same image is kept by the age floor.
+        expect(old?.state).toBe(containerdStore ? "recent" : "reclaimable");
+        const used = images.images.find((entry) => entry.references.includes(`${PREFIX}-ref:1`));
+        expect(used?.state).toBe("used");
         expect((await dockerOk(args)).trim().split("\n").sort()).toEqual(before);
     });
 
     test("build cache pruning leaves images and containers alone", async () => {
-        await prune("build-cache");
+        await prune();
         expect(await imageExists(`${PREFIX}-old:1`)).toBe(true);
         expect(await imageExists(`${PREFIX}-ref:1`)).toBe(true);
         expect((await docker(["ps", "-a", "--filter", `name=${PREFIX}-stopped`, "--format", "{{.Names}}"])).stdout).toContain(
@@ -238,40 +267,27 @@ suite("Docker storage maintenance on a disposable daemon (ADR 0040)", () => {
         );
     });
 
-    test("dangling pruning removes only the untagged old image", async () => {
-        const dangling = async (): Promise<string[]> => {
-            const out = await dockerOk(["image", "ls", "-q", "--filter", "dangling=true", "--filter", "label=fixture=dangling-1"]);
-            return out
-                .split("\n")
-                .map((line) => line.trim())
-                .filter(Boolean);
-        };
-        const before = await dangling();
-        await prune("dangling-images");
+    test("explicit removal removes only the selected old unreferenced image", async () => {
+        const id = (await dockerOk(["image", "inspect", "-f", "{{.Id}}", `${PREFIX}-old:1`])).trim();
+        const maintenance = await removeImages([id]);
+        const item = maintenance.lastImageRemoval()!.items[0]!;
         if (containerdStore) {
-            // The daemon's own import timestamp is recent here, so the age floor
-            // keeps an image whose config date was backdated: nothing overreaches.
-            expect(await dangling()).toEqual(before);
+            expect(item.outcome).toBe("skipped");
+            expect(await imageExists(`${PREFIX}-old:1`)).toBe(true);
         } else {
-            expect(before.length).toBeGreaterThan(0);
-            expect(await dangling()).toEqual([]);
+            expect(item.outcome).toBe("removed");
+            expect(await imageExists(`${PREFIX}-old:1`)).toBe(false);
         }
-        // A tagged image is never a dangling image, whatever the store.
-        expect(await imageExists(`${PREFIX}-old:1`)).toBe(true);
+        // The tagged image rebuilt above and the fresh image are never selected.
         expect(await imageExists(`${PREFIX}-dangl:1`)).toBe(true);
+        expect(await imageExists(`${PREFIX}-new:1`)).toBe(true);
     });
 
-    test("unused pruning removes old unreferenced images, keeps referenced, fresh and volumes", async () => {
-        await prune("unused-images");
-        // Classic store: the backdated image is eligible. Containerd store: its
-        // import is recent, so the same image is kept by the age floor.
-        expect(await imageExists(`${PREFIX}-old:1`)).toBe(containerdStore);
-        // A stopped container keeps its image: `-a` never removes referenced ones.
+    test("a referenced image is skipped, and containers, volumes and remaining images stay intact", async () => {
+        const refId = (await dockerOk(["image", "inspect", "-f", "{{.Id}}", `${PREFIX}-ref:1`])).trim();
+        const maintenance = await removeImages([refId]);
+        expect(maintenance.lastImageRemoval()!.items[0]!.outcome).toBe("skipped");
         expect(await imageExists(`${PREFIX}-ref:1`)).toBe(true);
-        // The age filter protects recent images.
-        expect(await imageExists(`${PREFIX}-new:1`)).toBe(true);
-        // Rebuilt above, so recent: the age floor keeps it too.
-        expect(await imageExists(`${PREFIX}-dangl:1`)).toBe(true);
 
         const stopped = (await dockerOk(["inspect", "-f", "{{.State.Status}}", `${PREFIX}-stopped`])).trim();
         expect(stopped).toBe("exited");

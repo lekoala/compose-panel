@@ -1,11 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import type { CommandResult, DockerRunner } from "../src/docker.ts";
-import { HostMaintenance, MaintenanceDisabledError } from "../src/host-maintenance.ts";
+import {
+    HostMaintenance,
+    IMAGE_REMOVAL_MAX,
+    ImageRemovalSelectionError,
+    MaintenanceDisabledError,
+    PREVIEW_INVALID,
+    PREVIEW_SLOW,
+    PREVIEW_STALE,
+    PREVIEW_UNAVAILABLE,
+    type ImageRemovalView,
+} from "../src/host-maintenance.ts";
+import { classifyImages, type ImageListingRow, type ImageStorageResult } from "../src/image-storage.ts";
 import { MaintenanceBusyError, StackLocks } from "../src/locks.ts";
 import {
     MAINTENANCE_MIN_AGE_FILTER,
     MAINTENANCE_PREVIEW_ARGV,
-    estimatePrune,
     isMaintenanceScope,
     maintenanceArgv,
     parseDockerTime,
@@ -22,35 +32,60 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void
     }
 }
 
-function manager(runner: DockerRunner, locks = new StackLocks(), maxBytes = 1024) {
+function emptyResult(): ImageStorageResult {
     return {
-        maintenance: new HostMaintenance(locks, runner, { timeoutMs: 1000, maxBytes, previewTimeoutMs: 1000, previewTtlMs: 60_000 }),
+        buildCache: { count: 0, bytes: 0 },
+        images: {
+            images: [],
+            summary: {
+                used: { count: 0, bytes: 0 },
+                desired: { count: 0, bytes: 0 },
+                protected: { count: 0, bytes: 0 },
+                reclaimable: { count: 0, bytes: 0 },
+                recent: { count: 0, bytes: 0 },
+                unknown: { count: 0, bytes: 0 },
+            },
+            reclaimableIds: [],
+            desiredComplete: true,
+        },
+        failure: null,
+    };
+}
+
+function manager(
+    runner: DockerRunner,
+    locks = new StackLocks(),
+    maxBytes = 1024,
+    loadImageStorage: (runner: DockerRunner, now: number) => Promise<ImageStorageResult> = async () => emptyResult(),
+    onImageRemovalFinish?: (view: ImageRemovalView) => void,
+) {
+    return {
+        maintenance: new HostMaintenance(locks, runner, {
+            timeoutMs: 1000,
+            maxBytes,
+            previewTimeoutMs: 1000,
+            previewTtlMs: 60_000,
+            loadImageStorage,
+            onImageRemovalFinish,
+        }),
         locks,
     };
 }
 
 describe("maintenance argument arrays", () => {
-    test("every scope is a fixed Docker argument array with a one-week floor", () => {
+    test("only the build cache keeps a fixed prune command with a one-week floor", () => {
         expect(maintenanceArgv("build-cache")).toEqual(["builder", "prune", "-f", "--filter", MAINTENANCE_MIN_AGE_FILTER]);
-        expect(maintenanceArgv("dangling-images")).toEqual(["image", "prune", "-f", "--filter", MAINTENANCE_MIN_AGE_FILTER]);
-        expect(maintenanceArgv("unused-images")).toEqual(["image", "prune", "-a", "-f", "--filter", MAINTENANCE_MIN_AGE_FILTER]);
-    });
-
-    test("no scope can remove volumes, containers or networks", () => {
-        for (const scope of ["build-cache", "dangling-images", "unused-images"] as const) {
-            const argv = maintenanceArgv(scope).join(" ");
-            expect(argv).not.toContain("system");
-            expect(argv).not.toContain("volume");
-            expect(argv).not.toContain("container");
-            expect(argv).not.toContain("network");
+        for (const scope of ["dangling-images", "unused-images", "images", "all", ""]) {
+            expect(isMaintenanceScope(scope)).toBe(false);
         }
     });
 
-    test("unknown scopes are refused by name", () => {
-        expect(isMaintenanceScope("unused-images")).toBe(true);
-        expect(isMaintenanceScope("all")).toBe(false);
-        expect(isMaintenanceScope("images --volumes")).toBe(false);
-        expect(isMaintenanceScope("")).toBe(false);
+    test("no maintenance scope can remove volumes, containers or networks", () => {
+        const argv = maintenanceArgv("build-cache").join(" ");
+        expect(argv).not.toContain("system");
+        expect(argv).not.toContain("volume");
+        expect(argv).not.toContain("container");
+        expect(argv).not.toContain("network");
     });
 });
 
@@ -70,7 +105,7 @@ describe("reclaimed size parsing", () => {
     });
 });
 
-describe("host maintenance", () => {
+describe("host maintenance build-cache", () => {
     test("runs the fixed command and reports the outcome", async () => {
         const calls: string[][] = [];
         const finished: string[] = [];
@@ -86,6 +121,7 @@ describe("host maintenance", () => {
                 maxBytes: 1024,
                 previewTimeoutMs: 1000,
                 previewTtlMs: 60_000,
+                loadImageStorage: async () => emptyResult(),
                 onFinish: (view) => finished.push(view.status),
             },
         );
@@ -101,7 +137,6 @@ describe("host maintenance", () => {
         expect(view.reclaimedBytes).toBe(2_500_000);
         expect(view.output).toContain("Total reclaimed space");
         expect(finished).toEqual(["succeeded"]);
-        // The engine lock is released after a confirmed exit.
         expect(locks.hasActive()).toBe(false);
     });
 
@@ -113,8 +148,6 @@ describe("host maintenance", () => {
         });
         maintenance.start("build-cache");
         await waitFor(() => maintenance.last()?.status !== "running");
-        // A remote Buildx builder must never be selected by the inherited
-        // environment; the default builder is the local docker driver.
         expect(env?.BUILDX_BUILDER).toBe("default");
     });
 
@@ -126,7 +159,7 @@ describe("host maintenance", () => {
             timedOut: false,
             truncated: false,
         }));
-        maintenance.start("dangling-images");
+        maintenance.start("build-cache");
         await waitFor(() => maintenance.last()?.status !== "running");
         expect(maintenance.last()!.status).toBe("failed");
         expect(maintenance.last()!.exitCode).toBe(1);
@@ -142,7 +175,7 @@ describe("host maintenance", () => {
             timedOut: true,
             truncated: false,
         }));
-        maintenance.start("unused-images");
+        maintenance.start("build-cache");
         await waitFor(() => maintenance.last()?.status !== "running");
         expect(maintenance.last()!.status).toBe("unknown");
         expect(locks.hasActive()).toBe(false);
@@ -157,7 +190,7 @@ describe("host maintenance", () => {
             truncated: false,
             terminationUnconfirmed: true,
         }));
-        maintenance.start("unused-images");
+        maintenance.start("build-cache");
         await waitFor(() => maintenance.last()?.status !== "running");
         expect(maintenance.last()!.status).toBe("unknown");
         expect(locks.maintenanceActive()).toBe(true);
@@ -174,7 +207,7 @@ describe("host maintenance", () => {
             return ok();
         });
         maintenance.start("build-cache");
-        expect(() => maintenance.start("dangling-images")).toThrow(MaintenanceBusyError);
+        expect(() => maintenance.start("build-cache")).toThrow(MaintenanceBusyError);
         release!();
         await waitFor(() => maintenance.last()?.status !== "running");
     });
@@ -220,129 +253,306 @@ describe("host maintenance", () => {
 });
 
 const NOW = Date.parse("2026-12-11T12:00:00Z");
-const OLD = "2026-11-01 10:00:00 +0100 CET";
-const RECENT = "2026-12-10 10:00:00 +0100 CET";
+const OLD = Date.parse("2026-11-01T10:00:00Z");
+const RECENT = Date.parse("2026-12-10T10:00:00Z");
 
-function image(fields: Record<string, string>): Record<string, string> {
-    return { Containers: "0", CreatedAt: OLD, Repository: "app", Tag: "v1", UniqueSize: "100MB", ...fields };
-}
-
-function cache(fields: Record<string, string>): Record<string, string> {
+function row(fields: Partial<ImageListingRow> = {}): ImageListingRow {
     return {
-        InUse: "false",
-        Shared: "false",
-        CreatedAt: "2026-10-20 15:35:39.198698253 +0000 UTC",
-        LastUsedAt: "2026-10-20 15:35:39.217210378 +0000 UTC",
-        Size: "10MB",
+        id: `sha256:${"a".repeat(64)}`,
+        repository: "app",
+        tag: "v1",
+        containers: 0,
+        createdAt: OLD,
+        uniqueBytes: 100_000_000,
         ...fields,
     };
 }
 
-function listing(images: Record<string, string>[], buildCache: Record<string, string>[] = []): string {
-    return JSON.stringify({ Images: images, Containers: [], Volumes: [], BuildCache: buildCache });
+function storage(rows: ImageListingRow[], desiredIds: Set<string> | null = new Set()): ImageStorageResult {
+    return {
+        buildCache: { count: 0, bytes: 0 },
+        images: classifyImages(rows, { now: NOW, desiredIds }),
+        failure: null,
+    };
 }
 
-describe("prune estimate", () => {
+describe("host maintenance storage preview", () => {
+    test("reads the listing once, reuses it, and drops it after a run", async () => {
+        let loads = 0;
+        let storageResult = storage([row()]);
+        const { maintenance } = manager(
+            async (args) => (args[0] === "system" ? ok("listing") : ok("Total reclaimed space: 100MB\n")),
+            new StackLocks(),
+            1024,
+            async () => {
+                loads += 1;
+                return storageResult;
+            },
+        );
+
+        const first = await maintenance.preview(NOW);
+        expect(first.preview?.images.reclaimableIds).toHaveLength(1);
+        await maintenance.preview(NOW + 1000);
+        expect(loads).toBe(1);
+
+        maintenance.start("build-cache");
+        await waitFor(() => maintenance.last()?.status !== "running");
+        storageResult = storage([]);
+        await maintenance.preview(NOW + 2000);
+        expect(loads).toBe(2);
+    });
+
+    test("discards a listing read across the end of a run", async () => {
+        let resolveLoad: (result: ImageStorageResult) => void = () => {};
+        let loads = 0;
+        const { maintenance } = manager(
+            async (args) => (args[0] === "system" ? ok("listing") : ok("Total reclaimed space: 100MB\n")),
+            new StackLocks(),
+            1024,
+            () => {
+                loads += 1;
+                if (loads === 1) return new Promise<ImageStorageResult>((resolve) => (resolveLoad = resolve));
+                return Promise.resolve(storage([]));
+            },
+        );
+
+        const pending = maintenance.preview(NOW);
+        maintenance.start("build-cache");
+        await waitFor(() => maintenance.last()?.status !== "running");
+        resolveLoad(storage([row()]));
+        const stale = await pending;
+        expect(stale.preview).toBeNull();
+        expect(stale.note).toBe(PREVIEW_STALE);
+
+        const fresh = await maintenance.preview(NOW);
+        expect(loads).toBe(2);
+        expect(fresh.preview?.images.reclaimableIds).toHaveLength(0);
+    });
+
+    test("a failed read is reported, not cached and never an empty inventory", async () => {
+        for (const [failure, note] of [
+            ["slow", PREVIEW_SLOW],
+            ["invalid", PREVIEW_INVALID],
+            ["unavailable", PREVIEW_UNAVAILABLE],
+        ] as const) {
+            let calls = 0;
+            const { maintenance } = manager(
+                async () => ok(),
+                new StackLocks(),
+                1024,
+                async () => {
+                    calls += 1;
+                    return { ...emptyResult(), failure };
+                },
+            );
+            const view = await maintenance.preview(NOW);
+            expect(view.preview).toBeNull();
+            expect(view.note).toBe(note);
+            await maintenance.preview(NOW);
+            expect(calls).toBe(2);
+        }
+    });
+
+    test("freshStorage refuses an incomplete declared-image set", async () => {
+        const { maintenance } = manager(
+            async () => ok(),
+            new StackLocks(),
+            1024,
+            async () => storage([row()], null),
+        );
+        expect(await maintenance.freshStorage(NOW)).toBeNull();
+    });
+});
+
+describe("explicit image removal", () => {
+    const ID_A = `sha256:${"1".repeat(64)}`;
+    const ID_B = `sha256:${"2".repeat(64)}`;
+
+    test("removes each selected ID after fresh revalidation, without --force", async () => {
+        const calls: string[][] = [];
+        let current = storage([row({ id: ID_A }), row({ id: ID_B, repository: "other" })]);
+        const finished: ImageRemovalView[] = [];
+        const { maintenance, locks } = manager(
+            async (args) => {
+                calls.push(args);
+                return ok("Deleted: sha256:1");
+            },
+            new StackLocks(),
+            1024,
+            async () => current,
+            (view) => finished.push(view),
+        );
+        const view = maintenance.startImageRemoval([ID_A, ID_B]);
+        expect(view.selectedCount).toBe(2);
+        await waitFor(() => maintenance.lastImageRemoval()?.status !== "running");
+        expect(calls).toEqual([
+            ["image", "rm", ID_A],
+            ["image", "rm", ID_B],
+        ]);
+        expect(finished).toHaveLength(1);
+        expect(finished[0]!.status).toBe("succeeded");
+        expect(finished[0]!.items.map((item) => item.outcome)).toEqual(["removed", "removed"]);
+        expect(locks.hasActive()).toBe(false);
+    });
+
+    test("skips any image that is no longer reclaimable and never calls Docker for it", async () => {
+        const calls: string[][] = [];
+        const { maintenance } = manager(
+            async (args) => {
+                calls.push(args);
+                return ok();
+            },
+            new StackLocks(),
+            1024,
+            async () => storage([row({ id: ID_A, containers: 1 }), row({ id: ID_B, createdAt: RECENT })]),
+        );
+        maintenance.startImageRemoval([ID_A, ID_B]);
+        await waitFor(() => maintenance.lastImageRemoval()?.status !== "running");
+        expect(calls).toEqual([]);
+        const view = maintenance.lastImageRemoval()!;
+        expect(view.status).toBe("succeeded");
+        expect(view.items.map((item) => item.outcome)).toEqual(["skipped", "skipped"]);
+        expect(view.items[0]!.detail).toContain("container still references");
+    });
+
+    test("revalidates before each image and skips one that became recent", async () => {
+        const calls: string[][] = [];
+        let loads = 0;
+        const { maintenance } = manager(
+            async (args) => {
+                calls.push(args);
+                return ok();
+            },
+            new StackLocks(),
+            1024,
+            async () => {
+                loads += 1;
+                return loads === 1 ? storage([row({ id: ID_A }), row({ id: ID_B })]) : storage([row({ id: ID_B, createdAt: RECENT })]);
+            },
+        );
+        maintenance.startImageRemoval([ID_A, ID_B]);
+        await waitFor(() => maintenance.lastImageRemoval()?.status !== "running");
+        const view = maintenance.lastImageRemoval()!;
+        expect(calls.map((args) => args[2])).toEqual([ID_A]);
+        expect(view.items[0]!.outcome).toBe("removed");
+        // Second image is recent on the fresh read: skipped rather than rm'd,
+        // which proves the revalidation is per image.
+        expect(view.items[1]!.outcome).toBe("skipped");
+    });
+
+    test("a Docker refusal is reported per image and does not stop the others", async () => {
+        const calls: string[][] = [];
+        const { maintenance } = manager(
+            async (args) => {
+                calls.push(args);
+                return args[2] === ID_A ? { ...ok(), code: 1 } : ok();
+            },
+            new StackLocks(),
+            1024,
+            async () => storage([row({ id: ID_A }), row({ id: ID_B })]),
+        );
+        maintenance.startImageRemoval([ID_A, ID_B]);
+        await waitFor(() => maintenance.lastImageRemoval()?.status !== "running");
+        const view = maintenance.lastImageRemoval()!;
+        expect(view.status).toBe("succeeded");
+        expect(view.items.map((item) => item.outcome)).toEqual(["refused", "removed"]);
+        expect(calls).toHaveLength(2);
+    });
+
+    test("a timeout is unknown and stops the loop", async () => {
+        const calls: string[][] = [];
+        const { maintenance, locks } = manager(
+            async (args) => {
+                calls.push(args);
+                return { ...ok(), timedOut: true };
+            },
+            new StackLocks(),
+            1024,
+            async () => storage([row({ id: ID_A }), row({ id: ID_B })]),
+        );
+        maintenance.startImageRemoval([ID_A, ID_B]);
+        await waitFor(() => maintenance.lastImageRemoval()?.status !== "running");
+        expect(calls).toHaveLength(1);
+        expect(maintenance.lastImageRemoval()!.status).toBe("unknown");
+        expect(locks.hasActive()).toBe(false);
+    });
+
+    test("an unconfirmed exit keeps the lock and stops the loop", async () => {
+        const calls: string[][] = [];
+        const { maintenance, locks } = manager(
+            async (args) => {
+                calls.push(args);
+                return { ...ok(), terminationUnconfirmed: true };
+            },
+            new StackLocks(),
+            1024,
+            async () => storage([row({ id: ID_A }), row({ id: ID_B })]),
+        );
+        maintenance.startImageRemoval([ID_A, ID_B]);
+        await waitFor(() => maintenance.lastImageRemoval()?.status !== "running");
+        expect(calls).toHaveLength(1);
+        expect(maintenance.lastImageRemoval()!.status).toBe("unknown");
+        expect(locks.maintenanceActive()).toBe(true);
+        expect(() => maintenance.start("build-cache")).toThrow(MaintenanceBusyError);
+    });
+
+    test("an incomplete declared-image set removes nothing", async () => {
+        const calls: string[][] = [];
+        const { maintenance } = manager(
+            async (args) => {
+                calls.push(args);
+                return ok();
+            },
+            new StackLocks(),
+            1024,
+            async () => storage([row({ id: ID_A })], null),
+        );
+        maintenance.startImageRemoval([ID_A]);
+        await waitFor(() => maintenance.lastImageRemoval()?.status !== "running");
+        expect(calls).toEqual([]);
+        expect(maintenance.lastImageRemoval()!.items[0]!.outcome).toBe("skipped");
+    });
+
+    test("refuses an empty, oversized or malformed selection synchronously", () => {
+        const { maintenance } = manager(async () => ok());
+        expect(() => maintenance.startImageRemoval([])).toThrow(ImageRemovalSelectionError);
+        expect(() => maintenance.startImageRemoval(["latest"])).toThrow(ImageRemovalSelectionError);
+        const tooMany = Array.from({ length: IMAGE_REMOVAL_MAX + 1 }, (_, index) => `sha256:${index.toString(16).padStart(64, "0")}`);
+        expect(() => maintenance.startImageRemoval(tooMany)).toThrow(ImageRemovalSelectionError);
+    });
+
+    test("one storage operation at a time and shutdown waits for an image removal", async () => {
+        let release: (() => void) | null = null;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        const { maintenance } = manager(
+            async () => {
+                await gate;
+                return ok();
+            },
+            new StackLocks(),
+            1024,
+            async () => storage([row({ id: ID_A })]),
+        );
+        maintenance.startImageRemoval([ID_A]);
+        expect(() => maintenance.start("build-cache")).toThrow(MaintenanceBusyError);
+        expect(() => maintenance.startImageRemoval([ID_A])).toThrow(MaintenanceBusyError);
+        release!();
+        await maintenance.shutdown(1000);
+        expect(maintenance.lastImageRemoval()!.status).toBe("succeeded");
+        expect(() => maintenance.startImageRemoval([ID_A])).toThrow(MaintenanceDisabledError);
+    });
+});
+
+describe("Docker time parsing", () => {
     test("reads both time formats Docker prints", () => {
         expect(parseDockerTime("2026-12-08 23:05:19 +0100 CET")).toBe(Date.parse("2026-12-08T22:05:19Z"));
         expect(parseDockerTime("2026-10-20 15:35:39.198698253 +0000 UTC")).toBe(Date.parse("2026-10-20T15:35:39.198Z"));
         expect(parseDockerTime("2 days ago")).toBeNull();
     });
-
-    test("counts images no container references that are older than a week", () => {
-        const preview = estimatePrune(
-            listing([
-                image({}),
-                image({ Repository: "<none>", Tag: "<none>", UniqueSize: "5MB" }),
-                image({ Containers: "1" }),
-                image({ CreatedAt: RECENT }),
-                image({ CreatedAt: "unreadable" }),
-            ]),
-            NOW,
-        );
-        expect(preview["unused-images"]).toEqual({ count: 2, bytes: 105_000_000 });
-        expect(preview["dangling-images"]).toEqual({ count: 1, bytes: 5_000_000 });
-    });
-
-    test("counts build cache neither in use nor shared, last used more than a week ago", () => {
-        const preview = estimatePrune(
-            listing(
-                [],
-                [cache({}), cache({ InUse: "true" }), cache({ Shared: "true" }), cache({ LastUsedAt: "2026-12-10 09:00:00.1 +0000 UTC" })],
-            ),
-            NOW,
-        );
-        expect(preview["build-cache"]).toEqual({ count: 1, bytes: 10_000_000 });
-    });
-
-    test("an unreadable size keeps the count but drops the total", () => {
-        const preview = estimatePrune(listing([image({ UniqueSize: "a lot" }), image({})]), NOW);
-        expect(preview["unused-images"].count).toBe(2);
-        expect(preview["unused-images"].bytes).toBeNull();
-    });
-
-    test("refuses a listing that is not Docker's", () => {
-        expect(() => estimatePrune("not-json", NOW)).toThrow();
-        expect(() => estimatePrune(JSON.stringify({ Images: "x" }), NOW)).toThrow();
-    });
 });
 
-describe("host maintenance estimate", () => {
-    test("reads the fixed listing once, reuses it, and drops it after a run", async () => {
-        const calls: string[][] = [];
-        const { maintenance } = manager(async (args) => {
-            calls.push(args);
-            return ok(args[0] === "system" ? listing([image({})]) : "Total reclaimed space: 100MB\n");
-        });
-
-        const first = await maintenance.preview(NOW);
-        expect(first.preview?.["unused-images"].count).toBe(1);
-        await maintenance.preview(NOW + 1000);
-        expect(calls).toEqual([MAINTENANCE_PREVIEW_ARGV]);
-
-        maintenance.start("unused-images");
-        await waitFor(() => maintenance.last()?.status !== "running");
-        await maintenance.preview(NOW + 2000);
-        expect(calls.filter((args) => args[0] === "system")).toHaveLength(2);
+describe("image listing parse", () => {
+    test("the preview argv is the fixed detailed listing", () => {
+        expect(MAINTENANCE_PREVIEW_ARGV).toEqual(["system", "df", "-v", "--format", "{{json .}}"]);
     });
-
-    test("discards a listing read across the end of a run", async () => {
-        let listed: (result: CommandResult) => void = () => {};
-        let listings = 0;
-        const { maintenance } = manager((args) => {
-            if (args[0] !== "system") return Promise.resolve(ok("Total reclaimed space: 100MB\n"));
-            listings += 1;
-            return listings === 1 ? new Promise<CommandResult>((resolve) => (listed = resolve)) : Promise.resolve(ok(listing([])));
-        });
-
-        // The estimate starts, a prune runs and ends, then the old listing arrives.
-        const pending = maintenance.preview(NOW);
-        maintenance.start("unused-images");
-        await waitFor(() => maintenance.last()?.status !== "running");
-        listed(ok(listing([image({})])));
-        const stale = await pending;
-        expect(stale.preview).toBeNull();
-        expect(stale.note).not.toBeNull();
-
-        // Nothing stale was cached: the next estimate reads Docker again.
-        const fresh = await maintenance.preview(NOW);
-        expect(listings).toBe(2);
-        expect(fresh.preview?.["unused-images"].count).toBe(0);
-    });
-
-    test.each([{ ...ok(), timedOut: true }, { ...ok(), code: 1 }, { ...ok("{"), truncated: true }, ok("not-json")])(
-        "a failed read is reported, not cached and never a zero (%#)",
-        async (result) => {
-            let calls = 0;
-            const { maintenance } = manager(async () => {
-                calls += 1;
-                return result;
-            });
-            const view = await maintenance.preview(NOW);
-            expect(view.preview).toBeNull();
-            expect(view.note).not.toBeNull();
-            await maintenance.preview(NOW);
-            expect(calls).toBe(2);
-        },
-    );
 });

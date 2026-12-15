@@ -73,12 +73,15 @@ Nothing below is scheduled or promised. Each item changes a documented guarantee
   form or a per-flag host script.
 
 ## Docker storage
-- **Docker storage maintenance.** Done ([ADR 0040](adr/0040-docker-storage-maintenance.md)):
-  the Server page prunes build cache and images older than a week, in three
-  fixed scopes, one run at a time and never volumes or containers. Manual only:
-  recurring cleanup stays a host timer and the panel never schedules it.
-  Host-level visibility and maintenance are not planned; see *Explicitly not
-  planned*.
+- **Docker storage maintenance.** Done ([ADR 0040](adr/0040-docker-storage-maintenance.md),
+  amended by [ADR 0064](adr/0064-explicit-image-reclamation.md)): the Server
+  page prunes the build cache with a one-week floor, and classifies local images
+  as Used, Desired, Protected or Reclaimable — removal only of explicitly
+  selected immutable IDs after review, revalidated per image with a per-image
+  result and no `--force`. One run at a time and never volumes or containers.
+  Manual only: recurring cleanup stays a host timer and the panel never
+  schedules it. Host-level visibility and maintenance are not planned; see
+  *Explicitly not planned*.
 
 ## Self-update
 - **Update Compose Panel from the browser.** Done in 0.3.0 ([ADR 0018](adr/0018-self-update.md)): About pulls the panel's own tag, then a one-shot updater container recreates only the panel service and waits for it to be healthy; the outcome is read back from Docker. Remaining: choosing a specific version (it would mean rewriting the image reference in the Compose file). A newer image is noticed without pulling it by *Check* on a deployed stack (ADR 0041).

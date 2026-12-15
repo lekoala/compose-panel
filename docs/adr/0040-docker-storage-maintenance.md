@@ -1,6 +1,9 @@
 # ADR 0040 — Targeted Docker storage maintenance
 
-Status: accepted (2026-11-20).
+Status: accepted. Image scopes are amended by
+[ADR 0064](0064-explicit-image-reclamation.md): images are selected and removed
+by immutable ID after classification and review; the build-cache prune is
+unchanged. (2026-11-20).
 
 ## Context
 

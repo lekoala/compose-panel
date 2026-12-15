@@ -1,0 +1,346 @@
+import { dirname, join } from "node:path";
+import type { ComposeProvider } from "./compose-provider.ts";
+import { composeEnvironment, type DockerRunner } from "./docker.ts";
+import { readFileSafe } from "./fs-safe.ts";
+import { parseHumanBytes } from "./insights.ts";
+import { MAINTENANCE_MIN_AGE_HOURS, MAINTENANCE_PREVIEW_ARGV, parseDockerTime, type ScopeEstimate } from "./maintenance.ts";
+import { ENV_FILENAME, listStacks, locateComposeFile } from "./stacks.ts";
+
+/**
+ * Local image classification and safe reclamation (ADR 0064).
+ *
+ * One pure classifier is shared by the read-only preview and the removal
+ * revalidation. Docker knows which images a container references; the panel
+ * adds the declared images (Desired) and the images kept for an identified
+ * rollback (Protected). An image is Reclaimable only when it is none of those
+ * and old enough by Docker's creation date. Anything the panel cannot prove
+ * is Unknown and never eligible.
+ */
+export type ImageStorageState = "used" | "desired" | "protected" | "reclaimable" | "recent" | "unknown";
+
+export const IMAGE_STORAGE_STATES: ImageStorageState[] = ["used", "desired", "protected", "reclaimable", "recent", "unknown"];
+
+const MIN_AGE_MS = MAINTENANCE_MIN_AGE_HOURS * 3600 * 1000;
+/** Named tags kept for an identified rollback. The panel tags its own image (ADR 0018). */
+const PROTECTED_TAGS: { repository: string; tag: string }[] = [{ repository: "compose-panel", tag: "rollback" }];
+/** Bound on declared references resolved with one `image inspect` each. */
+const MAX_DESIRED_REFS = 128;
+const MAX_ENV_BYTES = 1024 * 1024;
+
+export class StorageListingParseError extends Error {
+    constructor() {
+        super("Docker returned an unexpected disk usage listing.");
+        this.name = "StorageListingParseError";
+    }
+}
+
+export interface ImageListingRow {
+    /** Immutable Docker image ID, or null when Docker did not print a usable one. */
+    id: string | null;
+    repository: string;
+    tag: string;
+    /** Number of containers referencing this image; unreadable is treated as referenced. */
+    containers: number;
+    createdAt: number | null;
+    uniqueBytes: number | null;
+}
+
+export interface ImageStorageEntry {
+    /** Immutable Docker image ID, or null when the listing did not provide one. */
+    id: string | null;
+    references: string[];
+    uniqueBytes: number | null;
+    createdAt: number | null;
+    state: ImageStorageState;
+}
+
+export interface ImageStorageCount {
+    count: number;
+    /** Sum of Docker's rounded unique sizes; null when any size is unavailable. */
+    bytes: number | null;
+}
+
+export interface ImageStorageReport {
+    images: ImageStorageEntry[];
+    summary: Record<ImageStorageState, ImageStorageCount>;
+    /** Docker IDs that passed every rule; safe to submit for revalidated removal. */
+    reclaimableIds: string[];
+    /** False when the declared images of every stack could not be fully read. */
+    desiredComplete: boolean;
+}
+
+export interface ImageStorageResult {
+    buildCache: ScopeEstimate;
+    images: ImageStorageReport;
+    failure: "unavailable" | "slow" | "invalid" | null;
+}
+
+function record(value: unknown): Record<string, unknown> {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) throw new StorageListingParseError();
+    return value as Record<string, unknown>;
+}
+
+function list(value: unknown): Record<string, unknown>[] {
+    if (value === undefined || value === null) return [];
+    if (!Array.isArray(value)) throw new StorageListingParseError();
+    return value.map(record);
+}
+
+function text(value: unknown): string {
+    return typeof value === "string" ? value : "";
+}
+
+/** Accept the ID forms Docker prints; never a flag-like or path-like value. */
+function imageId(value: unknown): string | null {
+    const raw = text(value).trim();
+    if (!/^(sha256:)?[0-9a-f]{12,64}$/.test(raw)) return null;
+    return raw;
+}
+
+function containersReferenced(value: unknown): number {
+    const raw = text(value).trim();
+    if (!/^\d+$/.test(raw)) return 1; // unreadable: assume referenced, never reclaimable
+    return Number(raw);
+}
+
+function displayReference(repository: string, tag: string): string {
+    if (repository === "" && tag === "") return "<none>:<none>";
+    const repo = repository === "" ? "<none>" : repository;
+    if (tag === "" || tag === "<none>") return repo === "<none>" ? "<none>:<none>" : `${repo}@<none>`;
+    return `${repo}:${tag}`;
+}
+
+function old(createdAt: number | null, now: number): boolean {
+    return createdAt !== null && now - createdAt >= MIN_AGE_MS;
+}
+
+function emptyCount(): ImageStorageCount {
+    return { count: 0, bytes: 0 };
+}
+
+function addCount(count: ImageStorageCount, bytes: number | null): void {
+    count.count += 1;
+    count.bytes = count.bytes === null || bytes === null ? null : count.bytes + bytes;
+}
+
+function isProtected(repository: string, tag: string): boolean {
+    return PROTECTED_TAGS.some((entry) => entry.repository === repository && entry.tag === tag);
+}
+
+export interface StorageListing {
+    rows: ImageListingRow[];
+    buildCache: ScopeEstimate;
+}
+
+/** Parse `docker system df -v --format '{{json .}}'` into image rows and a build-cache estimate. */
+export function parseStorageListing(stdout: string, now: number): StorageListing {
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(stdout.trim());
+    } catch {
+        throw new StorageListingParseError();
+    }
+    const listing = record(parsed);
+    const rows: ImageListingRow[] = [];
+    for (const image of list(listing.Images)) {
+        rows.push({
+            id: imageId(image.ID),
+            repository: text(image.Repository),
+            tag: text(image.Tag),
+            containers: containersReferenced(image.Containers),
+            createdAt: parseDockerTime(text(image.CreatedAt)),
+            uniqueBytes: parseHumanBytes(text(image.UniqueSize)),
+        });
+    }
+    const buildCache: ScopeEstimate = emptyCount();
+    for (const entry of list(listing.BuildCache)) {
+        if (text(entry.InUse) === "true" || text(entry.Shared) === "true") continue;
+        const time = parseDockerTime(text(entry.LastUsedAt) || text(entry.CreatedAt));
+        if (time === null || now - time < MIN_AGE_MS) continue;
+        addCount(buildCache, parseHumanBytes(text(entry.Size)));
+    }
+    return { rows, buildCache };
+}
+
+/**
+ * Classify the local images. Precedence is Used, Desired, Protected, then
+ * Reclaimable or Recent; an unreadable ID, creation date or declared-image set
+ * makes the image Unknown and never reclaimable.
+ */
+export function classifyImages(
+    rows: ImageListingRow[],
+    options: { now: number; desiredIds: ReadonlySet<string> | null },
+): ImageStorageReport {
+    const summary: Record<ImageStorageState, ImageStorageCount> = {
+        used: emptyCount(),
+        desired: emptyCount(),
+        protected: emptyCount(),
+        reclaimable: emptyCount(),
+        recent: emptyCount(),
+        unknown: emptyCount(),
+    };
+    const groups = new Map<string, ImageListingRow[]>();
+    for (const [index, row] of rows.entries()) {
+        // Rows without an ID cannot be removed; keep each one separate.
+        const key = row.id ?? `unknown-${index}`;
+        const group = groups.get(key);
+        if (group) group.push(row);
+        else groups.set(key, [row]);
+    }
+    const images: ImageStorageEntry[] = [];
+    const reclaimableIds: string[] = [];
+    const desiredComplete = options.desiredIds !== null;
+    for (const group of groups.values()) {
+        const id = group[0]!.id;
+        const references = [...new Set(group.map((row) => displayReference(row.repository, row.tag)))];
+        const used = group.some((row) => row.containers > 0);
+        const desired = id !== null && options.desiredIds !== null && options.desiredIds.has(id);
+        const protectedImage = group.some((row) => isProtected(row.repository, row.tag));
+        const createdAt = group.find((row) => row.createdAt !== null)?.createdAt ?? null;
+        const uniqueBytes = group.find((row) => row.uniqueBytes !== null)?.uniqueBytes ?? null;
+        let state: ImageStorageState;
+        if (used) state = "used";
+        else if (desired) state = "desired";
+        else if (protectedImage) state = "protected";
+        else if (!old(createdAt, options.now)) state = createdAt === null ? "unknown" : "recent";
+        else if (id === null || !desiredComplete) state = "unknown";
+        else state = "reclaimable";
+        addCount(summary[state], uniqueBytes);
+        if (state === "reclaimable" && id !== null) reclaimableIds.push(id);
+        images.push({ id, references, uniqueBytes, createdAt, state });
+    }
+    const order: Record<ImageStorageState, number> = {
+        used: 0,
+        desired: 1,
+        protected: 2,
+        reclaimable: 3,
+        recent: 4,
+        unknown: 5,
+    };
+    images.sort((a, b) => order[a.state] - order[b.state] || (a.references[0] ?? "").localeCompare(b.references[0] ?? ""));
+    return { images, summary, reclaimableIds, desiredComplete };
+}
+
+export interface DesiredImageRead {
+    ids: Set<string>;
+    complete: boolean;
+}
+
+/**
+ * Resolve the images declared by every stack to local image IDs. Any stack
+ * whose effective configuration cannot be read makes the set incomplete: the
+ * caller then classifies nothing as reclaimable rather than guessing.
+ */
+export async function readDesiredImageIds(root: string, provider: ComposeProvider): Promise<DesiredImageRead> {
+    const ids = new Set<string>();
+    let complete = true;
+    let stacks;
+    try {
+        stacks = await listStacks(root);
+    } catch {
+        return { ids, complete: false };
+    }
+    const refs = new Set<string>();
+    for (const stack of stacks) {
+        try {
+            const located = await locateComposeFile(root, stack.name);
+            const cwd = dirname(located.path);
+            const env = await readFileSafe(join(cwd, ENV_FILENAME), MAX_ENV_BYTES);
+            const facts = await provider.serviceImageFacts({
+                composeFile: located.path,
+                cwd,
+                envFile: env?.path,
+            });
+            if (!facts) {
+                complete = false;
+                continue;
+            }
+            for (const fact of facts.values()) {
+                if (fact.image) refs.add(fact.image);
+            }
+        } catch {
+            complete = false;
+        }
+    }
+    if (refs.size > MAX_DESIRED_REFS) return { ids, complete: false };
+    for (const ref of refs) {
+        try {
+            const result = await provider.inspectImages([ref]);
+            if (result.timedOut || result.truncated) {
+                complete = false;
+                continue;
+            }
+            if (result.code !== 0) {
+                // A declared image that is simply not pulled locally protects nothing.
+                if (/no such image/i.test(result.stderr)) continue;
+                complete = false;
+                continue;
+            }
+            let parsed: unknown;
+            try {
+                parsed = JSON.parse(result.stdout);
+            } catch {
+                complete = false;
+                continue;
+            }
+            if (!Array.isArray(parsed)) {
+                complete = false;
+                continue;
+            }
+            for (const entry of parsed) {
+                if (typeof entry !== "object" || entry === null) {
+                    complete = false;
+                    continue;
+                }
+                const value = (entry as Record<string, unknown>).Id;
+                if (typeof value === "string" && /^sha256:[0-9a-f]{12,64}$/.test(value)) ids.add(value);
+                else complete = false;
+            }
+        } catch {
+            complete = false;
+        }
+    }
+    return { ids, complete };
+}
+
+export interface ImageStorageDependencies {
+    runner: DockerRunner;
+    provider: ComposeProvider;
+    stacksRoot: string;
+    timeoutMs: number;
+    maxBytes: number;
+}
+
+/**
+ * Read Docker's listing once and classify images against the declared set.
+ * A failed read is reported as a failure code, never as an empty inventory.
+ */
+export async function loadImageStorage(deps: ImageStorageDependencies, now: number = Date.now()): Promise<ImageStorageResult> {
+    const empty = classifyImages([], { now, desiredIds: new Set() });
+    let result;
+    try {
+        result = await deps.runner(MAINTENANCE_PREVIEW_ARGV, {
+            timeoutMs: deps.timeoutMs,
+            maxBytes: deps.maxBytes,
+            env: { ...composeEnvironment(), BUILDX_BUILDER: "default" },
+        });
+    } catch {
+        return { buildCache: { count: 0, bytes: 0 }, images: empty, failure: "unavailable" };
+    }
+    if (result.timedOut) return { buildCache: { count: 0, bytes: 0 }, images: empty, failure: "slow" };
+    if (result.code !== 0 || result.truncated) return { buildCache: { count: 0, bytes: 0 }, images: empty, failure: "unavailable" };
+    let listing: StorageListing;
+    try {
+        listing = parseStorageListing(result.stdout, now);
+    } catch {
+        return { buildCache: { count: 0, bytes: 0 }, images: empty, failure: "invalid" };
+    }
+    let desiredIds: Set<string> | null = null;
+    try {
+        const desired = await readDesiredImageIds(deps.stacksRoot, deps.provider);
+        if (desired.complete) desiredIds = desired.ids;
+    } catch {
+        desiredIds = null;
+    }
+    return { buildCache: listing.buildCache, images: classifyImages(listing.rows, { now, desiredIds }), failure: null };
+}
