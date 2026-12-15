@@ -95,6 +95,13 @@ Nothing below is scheduled or promised. Each item changes a documented guarantee
   downloaded and applied with **Pull** then **Up** on that service alone, without
   touching the others or rebuilding the application image.
 - **Opt-in service rollout.** Done ([ADR 0035](adr/0035-optional-service-rollout.md)): a service that declares `panel.rollout.enabled` gets a Rollout action. The panel starts a second instance, waits for it to become healthy, optionally drains the old one through a fixed marker and a real proxy, then stops and removes only the old container. Cleanup of the candidate is conditional before drainage; after the first drain attempt the panel reports an intervention instead of rolling back. One service, one stack lock, no persistence and no automatic crash recovery.
+- **Rollout-compatible proxy recipe (exploring).** The loopback-port Caddy
+  integration is incompatible with rollout, which refuses published ports. An
+  official single-proxy recipe that discovers both instances, honours the drain
+  marker and uses no published host port is being explored; the alternatives
+  and the lab checks still to run are recorded in
+  [validation/rollout-proxy-exploration-2026-12-15.md](validation/rollout-proxy-exploration-2026-12-15.md).
+  No product code changes before that result.
 - **Compose override files.** Stacks with `compose.override.yaml`, or several primary files, are refused today. Supporting them means editing and validating several files as one project (see ADR 0004).
 - **Trigger rollout from CI (later, not accepted).** A narrowly scoped machine
   trigger could reuse the existing rollout implementation, stack lock and audit
