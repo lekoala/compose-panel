@@ -86,7 +86,7 @@ export interface HostMaintenanceOptions {
     /** How long a listing is reused before Docker is read again. */
     previewTtlMs: number;
     /** Classifier/listing source shared by preview, review and removal (ADR 0064). */
-    loadImageStorage: (runner: DockerRunner, now: number) => Promise<ImageStorageResult>;
+    loadImageStorage: (runner: DockerRunner, now: number, deadline?: number) => Promise<ImageStorageResult>;
     /** Called once when a build-cache run reaches a final status (e.g. for the audit log). */
     onFinish?: (view: MaintenanceView) => void;
     /** Called once when an image removal run reaches a final status. */
@@ -217,7 +217,7 @@ export class HostMaintenance {
         const generation = this.generation;
         let result: ImageStorageResult;
         try {
-            result = await this.options.loadImageStorage(this.runner, now);
+            result = await this.options.loadImageStorage(this.runner, now, Date.now() + this.options.previewTimeoutMs);
         } catch {
             return { preview: null, readAt: null, note: PREVIEW_UNAVAILABLE };
         }
@@ -242,7 +242,7 @@ export class HostMaintenance {
      */
     async freshStorage(now: number = Date.now()): Promise<ImageStorageResult | null> {
         try {
-            const result = await this.options.loadImageStorage(this.runner, now);
+            const result = await this.options.loadImageStorage(this.runner, now, Date.now() + this.options.previewTimeoutMs);
             return result.failure === null && result.images.desiredComplete ? result : null;
         } catch {
             return null;
@@ -302,15 +302,13 @@ export class HostMaintenance {
     private async executeImageRemoval(view: ImageRemovalView, ids: string[], release: () => void): Promise<void> {
         let keepLock = false;
         const deadline = view.startedAt + this.options.timeoutMs;
-        const markBudgetExhausted = (fromIndex: number) => {
+        const markUnprocessed = (fromIndex: number, detail: string) => {
             for (const remainingId of ids.slice(fromIndex)) {
-                view.items.push({
-                    id: remainingId,
-                    references: [],
-                    outcome: "unknown",
-                    detail: "The time budget for this image removal run was reached before this image was processed.",
-                });
+                view.items.push({ id: remainingId, references: [], outcome: "skipped", detail });
             }
+        };
+        const markBudgetExhausted = (fromIndex: number) => {
+            markUnprocessed(fromIndex, "Not processed because the time budget for this image removal run was reached.");
             view.status = "unknown";
         };
         try {
@@ -321,7 +319,7 @@ export class HostMaintenance {
                 }
                 let fresh: ImageStorageResult | null;
                 try {
-                    fresh = await this.options.loadImageStorage(this.runner, Date.now());
+                    fresh = await this.options.loadImageStorage(this.runner, Date.now(), deadline);
                 } catch {
                     fresh = null;
                 }
@@ -358,10 +356,23 @@ export class HostMaintenance {
                     });
                     continue;
                 }
-                const result = await this.runner(["image", "rm", "--no-prune", entry.id], {
-                    timeoutMs: Math.max(1, Math.min(this.options.timeoutMs, deadline - Date.now())),
-                    maxBytes: this.options.maxBytes,
-                });
+                let result: CommandResult;
+                try {
+                    result = await this.runner(["image", "rm", "--no-prune", entry.id], {
+                        timeoutMs: Math.max(1, Math.min(this.options.timeoutMs, deadline - Date.now())),
+                        maxBytes: this.options.maxBytes,
+                    });
+                } catch (error) {
+                    view.items.push({
+                        id: requestedId,
+                        references: entry.references,
+                        outcome: "unknown",
+                        detail: "Docker did not confirm the end of the command. Check Docker disk usage before retrying.",
+                    });
+                    markUnprocessed(index + 1, "Not processed because the run stopped after an unconfirmed command.");
+                    view.status = "unknown";
+                    break;
+                }
                 if (result.terminationUnconfirmed) {
                     keepLock = true;
                     view.items.push({
@@ -370,6 +381,7 @@ export class HostMaintenance {
                         outcome: "unknown",
                         detail: "Docker did not confirm the end of the command. Check Docker disk usage before retrying.",
                     });
+                    markUnprocessed(index + 1, "Not processed because the run stopped after an unconfirmed command.");
                     view.status = "unknown";
                     break;
                 }
@@ -380,6 +392,7 @@ export class HostMaintenance {
                         outcome: "unknown",
                         detail: "Docker did not answer in time. Check Docker disk usage before retrying.",
                     });
+                    markUnprocessed(index + 1, "Not processed because the run stopped after a timed-out command.");
                     view.status = "unknown";
                     break;
                 }

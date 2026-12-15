@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { ComposeProvider } from "../src/compose-provider.ts";
 import { createDockerRunner, type CommandResult } from "../src/docker.ts";
 import { HostMaintenance } from "../src/host-maintenance.ts";
-import { loadImageStorage } from "../src/image-storage.ts";
+import { classifyImages, loadImageStorage } from "../src/image-storage.ts";
 import { StackLocks } from "../src/locks.ts";
 
 // Opt-in check of the real prune semantics (ADR 0040) on a DISPOSABLE Docker
@@ -159,6 +159,31 @@ async function removeImages(ids: string[]): Promise<HostMaintenance> {
     return maintenance;
 }
 
+/** Force one image through a reclaimable classification; the Docker rm stays real. */
+function createStubRemovalMaintenance(imageId: string): HostMaintenance {
+    const runner = createDockerRunner({ timeoutMs: 120_000 });
+    const report = classifyImages(
+        [
+            {
+                id: imageId,
+                repository: "cp-child",
+                tag: "1",
+                containers: 0,
+                createdAt: Date.parse("2020-01-01T00:00:00Z"),
+                uniqueBytes: 1,
+            },
+        ],
+        { now: Date.now(), desiredIds: new Set() },
+    );
+    return new HostMaintenance(new StackLocks(), runner, {
+        timeoutMs: 300_000,
+        maxBytes: 1024 * 1024,
+        previewTimeoutMs: 60_000,
+        previewTtlMs: 60_000,
+        loadImageStorage: async () => ({ buildCache: { count: 0, bytes: 0 }, images: report, failure: null }),
+    });
+}
+
 const suite = enabled ? describe : describe.skip;
 
 suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064)", () => {
@@ -196,10 +221,15 @@ suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064)", 
         const rawParentId = (await dockerOk(["image", "inspect", "-f", "{{.Id}}", parentTag])).trim();
         await buildBackdatedImage(childTag, parentTag, join(work, "child"), "fixture=child");
         await docker(["rmi", parentTag]);
-        if (/^sha256:[0-9a-f]{64}$/.test(rawParentId) && (await docker(["image", "inspect", rawParentId])).code === 0) {
-            parentId = rawParentId;
-            extraImageIds.push(parentId);
+        if (!/^sha256:[0-9a-f]{64}$/.test(rawParentId) || (await docker(["image", "inspect", rawParentId])).code !== 0) {
+            throw new Error(`The parent/child fixture did not keep a distinct parent image (engine store overlayfs=${containerdStore}).`);
         }
+        const parentTags = (await dockerOk(["image", "inspect", "-f", "{{json .RepoTags}}", rawParentId])).trim();
+        if (parentTags !== "null" && parentTags !== "[]" && parentTags !== "") {
+            throw new Error(`The parent/child fixture parent still has tags: ${parentTags}`);
+        }
+        parentId = rawParentId;
+        extraImageIds.push(parentId);
         images.push(childTag);
 
         // Recent unreferenced image: never eligible, whatever the scope.
@@ -308,17 +338,22 @@ suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064)", 
     });
 
     test("removing a child leaves its untagged parent image in place", async () => {
-        // Some image stores do not keep a distinct parent image; nothing to
-        // assert there. When they do, --no-prune is what keeps it alive.
-        if (!parentId) return;
+        expect(parentId).toMatch(/^sha256:[0-9a-f]{64}$/);
         const childId = (await dockerOk(["image", "inspect", "-f", "{{.Id}}", childTag])).trim();
-        const maintenance = await removeImages([childId]);
-        const item = maintenance.lastImageRemoval()!.items[0]!;
-        if (containerdStore) {
-            expect(item.outcome).toBe("skipped");
-        } else {
-            expect(item.outcome).toBe("removed");
+        const tags = JSON.parse((await dockerOk(["image", "inspect", "-f", "{{json .RepoTags}}", parentId])).trim()) as string[] | null;
+        expect(tags === null || tags.length === 0).toBe(true);
+
+        const maintenance = createStubRemovalMaintenance(childId);
+        maintenance.startImageRemoval([childId]);
+        const deadline = Date.now() + 240_000;
+        while (maintenance.lastImageRemoval()?.status === "running") {
+            if (Date.now() > deadline) throw new Error("image removal did not finish");
+            await Bun.sleep(100);
         }
+        const view = maintenance.lastImageRemoval()!;
+        expect(view.status).toBe("succeeded");
+        expect(view.items[0]!.outcome).toBe("removed");
+        expect((await docker(["image", "inspect", childId])).code).not.toBe(0);
         expect((await docker(["image", "inspect", parentId])).code).toBe(0);
     });
 

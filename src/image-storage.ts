@@ -230,6 +230,30 @@ export function classifyImages(
     return { images, summary, reclaimableIds, desiredComplete };
 }
 
+export interface ResolutionBudget {
+    /** Absolute epoch-ms deadline shared by every command of one inspection. */
+    deadline?: number;
+    /** Cap for one command; the caller supplies a shared deadline for the whole run. */
+    timeoutMs?: number;
+}
+
+function remainingMs(budget: ResolutionBudget): number | null {
+    let remaining = Number.POSITIVE_INFINITY;
+    if (budget.deadline !== undefined) remaining = budget.deadline - Date.now();
+    if (budget.timeoutMs !== undefined) remaining = Math.min(remaining, budget.timeoutMs);
+    return Number.isFinite(remaining) ? Math.max(0, remaining) : null;
+}
+
+function expired(budget: ResolutionBudget): boolean {
+    const remaining = remainingMs(budget);
+    return remaining !== null && remaining <= 0;
+}
+
+function callTimeout(budget: ResolutionBudget): number | undefined {
+    const remaining = remainingMs(budget);
+    return remaining === null ? undefined : Math.max(1, remaining);
+}
+
 export interface DesiredImageRead {
     ids: Set<string>;
     complete: boolean;
@@ -238,9 +262,15 @@ export interface DesiredImageRead {
 /**
  * Resolve the images declared by every stack to local image IDs. Any stack
  * whose effective configuration cannot be read makes the set incomplete: the
- * caller then classifies nothing as reclaimable rather than guessing.
+ * caller then classifies nothing as reclaimable rather than guessing. Every
+ * Docker-backed step receives the remaining shared budget, so a slow stack
+ * cannot hold the engine lock far past the caller's deadline.
  */
-export async function readDesiredImageIds(root: string, provider: ComposeProvider): Promise<DesiredImageRead> {
+export async function readDesiredImageIds(
+    root: string,
+    provider: ComposeProvider,
+    budget: ResolutionBudget = {},
+): Promise<DesiredImageRead> {
     const ids = new Set<string>();
     let complete = true;
     let entries;
@@ -251,6 +281,7 @@ export async function readDesiredImageIds(root: string, provider: ComposeProvide
     }
     const refs = new Set<string>();
     for (const entry of entries) {
+        if (expired(budget)) return { ids, complete: false };
         if (!isStackName(entry.name)) continue;
         // A symlinked folder with a stack-like name cannot be inspected safely:
         // mark the whole declared set incomplete instead of ignoring it.
@@ -275,10 +306,12 @@ export async function readDesiredImageIds(root: string, provider: ComposeProvide
             const located = await locateComposeFile(root, entry.name);
             const cwd = dirname(located.path);
             const env = await readFileSafe(join(cwd, ENV_FILENAME), MAX_ENV_BYTES);
+            if (expired(budget)) return { ids, complete: false };
             const facts = await provider.serviceImageFacts({
                 composeFile: located.path,
                 cwd,
                 envFile: env?.path,
+                timeoutMs: callTimeout(budget),
             });
             if (!facts) {
                 complete = false;
@@ -293,8 +326,9 @@ export async function readDesiredImageIds(root: string, provider: ComposeProvide
     }
     if (refs.size > MAX_DESIRED_REFS) return { ids, complete: false };
     for (const ref of refs) {
+        if (expired(budget)) return { ids, complete: false };
         try {
-            const result = await provider.inspectImages([ref]);
+            const result = await provider.inspectImages([ref], { timeoutMs: callTimeout(budget) });
             if (result.timedOut || result.truncated) {
                 complete = false;
                 continue;
@@ -333,10 +367,14 @@ export async function readDesiredImageIds(root: string, provider: ComposeProvide
     return { ids, complete };
 }
 
-async function readProtectedImageIds(provider: ComposeProvider): Promise<{ ids: Set<string>; complete: boolean }> {
+async function readProtectedImageIds(
+    provider: ComposeProvider,
+    budget: ResolutionBudget,
+): Promise<{ ids: Set<string>; complete: boolean }> {
     const ids = new Set<string>();
+    if (expired(budget)) return { ids, complete: false };
     try {
-        const result = await provider.inspectImages([ROLLBACK_TAG]);
+        const result = await provider.inspectImages([ROLLBACK_TAG], { timeoutMs: callTimeout(budget) });
         if (result.timedOut || result.truncated) return { ids, complete: false };
         if (result.code !== 0) {
             if (/no such image/i.test(result.stderr)) return { ids, complete: true };
@@ -368,6 +406,8 @@ export interface ImageStorageDependencies {
     stacksRoot: string;
     timeoutMs: number;
     maxBytes: number;
+    /** Shared deadline for the listing and every declared/protected resolution. */
+    deadline?: number;
 }
 
 /**
@@ -376,35 +416,44 @@ export interface ImageStorageDependencies {
  */
 export async function loadImageStorage(deps: ImageStorageDependencies, now: number = Date.now()): Promise<ImageStorageResult> {
     const empty = classifyImages([], { now, desiredIds: new Set() });
+    const failure = (code: "unavailable" | "slow" | "invalid"): ImageStorageResult => ({
+        buildCache: { count: 0, bytes: 0 },
+        images: empty,
+        failure: code,
+    });
+    const budget: ResolutionBudget = { deadline: deps.deadline, timeoutMs: deps.timeoutMs };
+    if (expired(budget)) return failure("slow");
     let result;
     try {
         result = await deps.runner(MAINTENANCE_PREVIEW_ARGV, {
-            timeoutMs: deps.timeoutMs,
+            timeoutMs: callTimeout(budget) ?? deps.timeoutMs,
             maxBytes: deps.maxBytes,
             env: { ...composeEnvironment(), BUILDX_BUILDER: "default" },
         });
     } catch {
-        return { buildCache: { count: 0, bytes: 0 }, images: empty, failure: "unavailable" };
+        return failure("unavailable");
     }
-    if (result.timedOut) return { buildCache: { count: 0, bytes: 0 }, images: empty, failure: "slow" };
-    if (result.code !== 0 || result.truncated) return { buildCache: { count: 0, bytes: 0 }, images: empty, failure: "unavailable" };
+    if (result.timedOut) return failure("slow");
+    if (result.code !== 0 || result.truncated) return failure("unavailable");
     let listing: StorageListing;
     try {
         listing = parseStorageListing(result.stdout, now);
     } catch {
-        return { buildCache: { count: 0, bytes: 0 }, images: empty, failure: "invalid" };
+        return failure("invalid");
     }
+    if (expired(budget)) return failure("slow");
     let desiredIds: Set<string> | null = null;
     try {
-        const desired = await readDesiredImageIds(deps.stacksRoot, deps.provider);
+        const desired = await readDesiredImageIds(deps.stacksRoot, deps.provider, budget);
         if (desired.complete) desiredIds = desired.ids;
     } catch {
         desiredIds = null;
     }
+    if (expired(budget)) return failure("slow");
     let protectedIds = new Set<string>();
     let protectedComplete = true;
     try {
-        const protectedRead = await readProtectedImageIds(deps.provider);
+        const protectedRead = await readProtectedImageIds(deps.provider, budget);
         protectedIds = protectedRead.ids;
         protectedComplete = protectedRead.complete;
     } catch {

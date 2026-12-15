@@ -298,4 +298,85 @@ describe("declared image resolution", () => {
             await rm(root, { recursive: true, force: true });
         }
     });
+
+    test("an expired shared deadline stops before any Docker-backed command", async () => {
+        let runnerCalled = 0;
+        let factsCalled = 0;
+        const runner = async (): Promise<CommandResult> => {
+            runnerCalled += 1;
+            return ok(listing([]));
+        };
+        const provider = fakeProvider({
+            serviceImageFacts: async () => {
+                factsCalled += 1;
+                return new Map();
+            },
+            inspectImages: async () => {
+                factsCalled += 1;
+                return ok("[]");
+            },
+        });
+        await withStack(async (root) => {
+            const result = await loadImageStorage(
+                {
+                    runner,
+                    provider,
+                    stacksRoot: root,
+                    timeoutMs: 1000,
+                    maxBytes: 1024,
+                    deadline: Date.now() - 1,
+                },
+                NOW,
+            );
+            expect(result.failure).toBe("slow");
+            expect(runnerCalled).toBe(0);
+            expect(factsCalled).toBe(0);
+            expect((await readDesiredImageIds(root, provider, { deadline: Date.now() - 1 })).complete).toBe(false);
+            expect(factsCalled).toBe(0);
+        });
+    });
+
+    test("forwards the remaining shared budget to the listing and declared-image commands", async () => {
+        const root = await mkdtemp(join(tmpdir(), "compose-panel-deadline-"));
+        await mkdir(join(root, "app"));
+        await writeFile(join(root, "app", "compose.yaml"), "services:\n  web:\n    image: app:latest\n");
+        const seen: { runner?: number; facts?: number; inspect?: number } = {};
+        const runner = async (_args: string[], options?: { timeoutMs?: number }): Promise<CommandResult> => {
+            seen.runner = options?.timeoutMs;
+            return ok(listing([image({ ID: ID("1"), Repository: "app", Tag: "v1" })]));
+        };
+        const provider = fakeProvider({
+            serviceImageFacts: async (input) => {
+                seen.facts = input.timeoutMs;
+                return new Map([["web", { image: "app:latest", build: false }]]);
+            },
+            inspectImages: async (refs, options) => {
+                seen.inspect = options?.timeoutMs;
+                if (refs[0] === ROLLBACK_TAG) {
+                    return { ...ok(), code: 1, stderr: "Error response from daemon: No such image: compose-panel:rollback" };
+                }
+                return ok(JSON.stringify([{ Id: ID("1") }]));
+            },
+        });
+        try {
+            const result = await loadImageStorage(
+                {
+                    runner,
+                    provider,
+                    stacksRoot: root,
+                    timeoutMs: 5000,
+                    maxBytes: 1024,
+                    deadline: Date.now() + 60_000,
+                },
+                NOW,
+            );
+            expect(result.failure).toBeNull();
+            for (const value of [seen.runner, seen.facts, seen.inspect]) {
+                expect(value).toBeGreaterThan(0);
+                expect(value).toBeLessThanOrEqual(5000);
+            }
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
 });

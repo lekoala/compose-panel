@@ -536,7 +536,7 @@ export function createApp(options: AppOptions): App {
         // The estimate is the same on-demand listing as disk usage, in detail.
         previewTimeoutMs: config.diskUsageTimeoutMs,
         previewTtlMs: config.diskUsageTtlMs,
-        loadImageStorage: (runner, now) =>
+        loadImageStorage: (runner, now, deadline) =>
             loadImageStorage(
                 {
                     runner,
@@ -544,6 +544,7 @@ export function createApp(options: AppOptions): App {
                     stacksRoot,
                     timeoutMs: config.diskUsageTimeoutMs,
                     maxBytes: config.dockerMaxBytes,
+                    deadline,
                 },
                 now,
             ),

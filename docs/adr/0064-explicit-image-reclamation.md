@@ -72,8 +72,12 @@ disk-usage TTL and dropped when a storage operation finishes.
   short ID and the cumulative size. Nothing is removed by the preview or the
   review.
 - The confirmation posts the selected IDs to a removal run under the existing
-  engine lock. One run has a single global time budget (`maintenanceTimeoutMs`);
-  reaching it stops the loop and marks the remaining selected images Unknown.
+  engine lock. One run has a single global time budget (`maintenanceTimeoutMs`).
+  That deadline is passed to the listing and to every declared/protected
+  resolution; each Docker command receives the remaining time capped by its
+  own timeout, and no further command starts once the deadline is reached.
+  Reaching it stops the loop, marks the remaining selected images **Skipped**
+  (not processed) and the overall run **Unknown**.
   Immediately before each `docker image rm --no-prune <id>`, the panel reads and
   classifies again; a requested ID that is no longer Reclaimable, missing or
   from an incomplete classification is skipped without a Docker call. The ID
@@ -82,8 +86,10 @@ disk-usage TTL and dropped when a storage operation finishes.
   images that were neither selected nor classified.
 - No `--force`, no shell, no arbitrary image reference. A Docker refusal (for
   example an image carrying multiple tags) is a per-image **Refused** result and
-  the run continues. A timeout or unconfirmed exit is **Unknown**, stops the
-  loop, and keeps the engine lock only on an unconfirmed exit as before.
+  the run continues. A timeout or unconfirmed exit is **Unknown** for that
+  image and stops the loop; the remaining selected images are recorded as
+  **Skipped** (not processed) so every selected ID always has a result. The
+  engine lock is kept only on an unconfirmed exit as before.
 - Results are in memory per image (Removed, Skipped, Refused, Unknown) and
   recorded in the audit log as counts. Nothing is replayed after a crash.
 

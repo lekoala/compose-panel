@@ -473,7 +473,10 @@ describe("explicit image removal", () => {
         maintenance.startImageRemoval([ID_A, ID_B]);
         await waitFor(() => maintenance.lastImageRemoval()?.status !== "running");
         expect(calls).toHaveLength(1);
-        expect(maintenance.lastImageRemoval()!.status).toBe("unknown");
+        const view = maintenance.lastImageRemoval()!;
+        expect(view.status).toBe("unknown");
+        expect(view.items.map((item) => item.outcome)).toEqual(["unknown", "skipped"]);
+        expect(view.items[1]!.detail).toContain("Not processed");
         expect(locks.hasActive()).toBe(false);
     });
 
@@ -491,7 +494,9 @@ describe("explicit image removal", () => {
         maintenance.startImageRemoval([ID_A, ID_B]);
         await waitFor(() => maintenance.lastImageRemoval()?.status !== "running");
         expect(calls).toHaveLength(1);
-        expect(maintenance.lastImageRemoval()!.status).toBe("unknown");
+        const view = maintenance.lastImageRemoval()!;
+        expect(view.status).toBe("unknown");
+        expect(view.items.map((item) => item.outcome)).toEqual(["unknown", "skipped"]);
         expect(locks.maintenanceActive()).toBe(true);
         expect(() => maintenance.start("build-cache")).toThrow(MaintenanceBusyError);
     });
@@ -513,8 +518,9 @@ describe("explicit image removal", () => {
         expect(maintenance.lastImageRemoval()!.items[0]!.outcome).toBe("skipped");
     });
 
-    test("enforces one global time budget across the selected images", async () => {
+    test("enforces one global time budget across the selected images and passes its deadline", async () => {
         const calls: string[][] = [];
+        let seenDeadline: number | undefined;
         const maintenance = new HostMaintenance(
             new StackLocks(),
             async (args) => {
@@ -526,7 +532,8 @@ describe("explicit image removal", () => {
                 maxBytes: 1024,
                 previewTimeoutMs: 1000,
                 previewTtlMs: 60_000,
-                loadImageStorage: async () => {
+                loadImageStorage: async (_runner, _now, deadline) => {
+                    seenDeadline = deadline;
                     await Bun.sleep(60);
                     return storage([row({ id: ID_A }), row({ id: ID_B })]);
                 },
@@ -535,9 +542,11 @@ describe("explicit image removal", () => {
         maintenance.startImageRemoval([ID_A, ID_B]);
         await waitFor(() => maintenance.lastImageRemoval()?.status !== "running");
         const view = maintenance.lastImageRemoval()!;
+        expect(seenDeadline).toBeGreaterThan(view.startedAt);
         expect(calls).toEqual([]);
         expect(view.status).toBe("unknown");
-        expect(view.items.map((item) => item.outcome)).toEqual(["unknown", "unknown"]);
+        expect(view.items.map((item) => item.outcome)).toEqual(["skipped", "skipped"]);
+        expect(view.items[0]!.detail).toContain("time budget");
     });
 
     test("refuses an empty, oversized or malformed selection synchronously", () => {
