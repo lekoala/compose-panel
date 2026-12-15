@@ -1,0 +1,228 @@
+import { describe, expect, test } from "bun:test";
+import { parseServiceDeployFacts } from "../src/compose-provider.ts";
+import {
+    isDigestEnvKey,
+    isImageDigest,
+    isImageRepository,
+    projectDigestDeployLabels,
+    promoteEnvDigest,
+    readEnvValue,
+    resolveDigestDeployTarget,
+    verifyResolvedDigestImage,
+    type ServiceDeployFact,
+} from "../src/digest-deploy.ts";
+
+const DIGEST_A = `sha256:${"a".repeat(64)}`;
+const DIGEST_B = `sha256:${"b".repeat(64)}`;
+
+function fact(overrides: Partial<ServiceDeployFact> = {}): ServiceDeployFact {
+    return {
+        image: `ghcr.io/acme/app@${DIGEST_A}`,
+        build: false,
+        labels: { enabled: "true", repository: "ghcr.io/acme/app", digestEnv: "APP_DIGEST" },
+        ...overrides,
+    };
+}
+
+describe("digest deployment declaration", () => {
+    test("projects only the three panel.deploy labels", () => {
+        expect(
+            projectDigestDeployLabels({
+                "panel.deploy.enabled": "true",
+                "panel.deploy.repository": "ghcr.io/acme/app",
+                "panel.deploy.digest-env": "APP_DIGEST",
+                "panel.rollout.enabled": "true",
+                other: "ignored",
+            }),
+        ).toEqual({ enabled: "true", repository: "ghcr.io/acme/app", digestEnv: "APP_DIGEST" });
+        expect(projectDigestDeployLabels({ "panel.deploy.enabled": 1 })).toEqual({});
+        expect(projectDigestDeployLabels(null)).toEqual({});
+    });
+
+    test("validates repositories without tag or digest and strict digests", () => {
+        for (const repository of [
+            "nginx",
+            "acme/app",
+            "ghcr.io/acme/app",
+            "localhost:5000/acme/app",
+            "registry.example.com:8443/team/app",
+        ]) {
+            expect(isImageRepository(repository)).toBe(true);
+        }
+        for (const repository of [
+            "",
+            "ghcr.io/acme/app:latest",
+            "ghcr.io/acme/app@sha256:" + "a".repeat(64),
+            "Ghcr.io/acme/app",
+            "ghcr.io/acme//app",
+            "ghcr.io/acme/app/",
+            "/acme/app",
+            "ghcr.io:99999/acme/app",
+            "ghcr.io:0/acme/app",
+            "acme/app:tag",
+            "with space",
+        ]) {
+            expect(isImageRepository(repository)).toBe(false);
+        }
+        expect(isImageDigest(DIGEST_A)).toBe(true);
+        expect(isImageDigest("sha256:" + "A".repeat(64))).toBe(false);
+        expect(isImageDigest("sha256:" + "a".repeat(63))).toBe(false);
+        expect(isImageDigest("latest")).toBe(false);
+        expect(isImageDigest("ghcr.io/acme/app@" + DIGEST_A)).toBe(false);
+        expect(isDigestEnvKey("APP_DIGEST")).toBe(true);
+        expect(isDigestEnvKey("app_digest")).toBe(false);
+        expect(isDigestEnvKey("1APP")).toBe(false);
+        expect(isDigestEnvKey("APP-DIGEST")).toBe(false);
+    });
+
+    test("absent enabled means disabled; a typo is invalid rather than silently off", () => {
+        expect(resolveDigestDeployTarget("app", fact({ labels: {} }))).toEqual({ kind: "disabled" });
+        for (const enabled of ["false", "yes", "TRUE", ""]) {
+            const result = resolveDigestDeployTarget("app", fact({ labels: { ...fact().labels, enabled } }));
+            expect(result.kind).toBe("invalid");
+        }
+    });
+
+    test("resolves a complete declaration and its current digest", () => {
+        const result = resolveDigestDeployTarget("app", fact());
+        expect(result).toEqual({
+            kind: "ok",
+            declaration: {
+                service: "app",
+                repository: "ghcr.io/acme/app",
+                digestEnv: "APP_DIGEST",
+                currentDigest: DIGEST_A,
+            },
+        });
+    });
+
+    test("refuses build services, missing labels, wrong repository and tagged or malformed images", () => {
+        const invalid = [
+            fact({ build: true }),
+            fact({ labels: { enabled: "true", repository: "ghcr.io/acme/app" } }),
+            fact({ labels: { enabled: "true", digestEnv: "APP_DIGEST" } }),
+            fact({ labels: { enabled: "true", repository: "ghcr.io/acme/app:tag", digestEnv: "APP_DIGEST" } }),
+            fact({ labels: { enabled: "true", repository: "ghcr.io/acme/app", digestEnv: "app_digest" } }),
+            fact({ image: null }),
+            fact({ image: `ghcr.io/other/app@${DIGEST_A}` }),
+            fact({ image: "ghcr.io/acme/app:latest" }),
+            fact({ image: `ghcr.io/acme/app@sha256:${"a".repeat(63)}` }),
+        ];
+        for (const entry of invalid) {
+            expect(resolveDigestDeployTarget("app", entry).kind).toBe("invalid");
+        }
+    });
+
+    test("verifies the effective image is exactly repository@digest", () => {
+        expect(verifyResolvedDigestImage(`ghcr.io/acme/app@${DIGEST_B}`, "ghcr.io/acme/app", DIGEST_B)).toBe(true);
+        expect(verifyResolvedDigestImage(`ghcr.io/acme/app@${DIGEST_A}`, "ghcr.io/acme/app", DIGEST_B)).toBe(false);
+        expect(verifyResolvedDigestImage("ghcr.io/acme/app:latest", "ghcr.io/acme/app", DIGEST_B)).toBe(false);
+        expect(verifyResolvedDigestImage(null, "ghcr.io/acme/app", DIGEST_B)).toBe(false);
+    });
+});
+
+describe("digest promotion in .env", () => {
+    test("reads unquoted, quoted, exported and commented values", () => {
+        expect(readEnvValue("", "APP_DIGEST")).toEqual({ ok: true, value: null });
+        expect(readEnvValue(`APP_DIGEST=${DIGEST_A}\n`, "APP_DIGEST")).toEqual({ ok: true, value: DIGEST_A });
+        expect(readEnvValue(`APP_DIGEST="${DIGEST_A}"\n`, "APP_DIGEST")).toEqual({ ok: true, value: DIGEST_A });
+        expect(readEnvValue(`APP_DIGEST='${DIGEST_A}'\n`, "APP_DIGEST")).toEqual({ ok: true, value: DIGEST_A });
+        expect(readEnvValue(`export APP_DIGEST = ${DIGEST_A} # deployed\n`, "APP_DIGEST")).toEqual({ ok: true, value: DIGEST_A });
+        expect(readEnvValue(`# APP_DIGEST=${DIGEST_A}\nOTHER=1\n`, "APP_DIGEST")).toEqual({ ok: true, value: null });
+    });
+
+    test("refuses a duplicate definition instead of guessing which one Compose uses", () => {
+        const source = `APP_DIGEST=${DIGEST_A}\nAPP_DIGEST=${DIGEST_B}\n`;
+        expect(readEnvValue(source, "APP_DIGEST").ok).toBe(false);
+        expect(promoteEnvDigest(source, "APP_DIGEST", DIGEST_B).ok).toBe(false);
+    });
+
+    test("replaces a value while keeping comments, export, quotes and line endings", () => {
+        const source = `# app settings\r\nOTHER=keep\r\nexport APP_DIGEST="${DIGEST_A}" # pinned\r\nLAST=yes\r\n`;
+        const promoted = promoteEnvDigest(source, "APP_DIGEST", DIGEST_B);
+        expect(promoted).toEqual({
+            ok: true,
+            source: `# app settings\r\nOTHER=keep\r\nexport APP_DIGEST="${DIGEST_B}" # pinned\r\nLAST=yes\r\n`,
+            previous: DIGEST_A,
+            changed: true,
+        });
+        const unquoted = promoteEnvDigest(`APP_DIGEST=${DIGEST_A} # note\n`, "APP_DIGEST", DIGEST_B);
+        expect(unquoted.ok && unquoted.source).toBe(`APP_DIGEST=${DIGEST_B} # note\n`);
+        const single = promoteEnvDigest(`APP_DIGEST='${DIGEST_A}'\n`, "APP_DIGEST", DIGEST_B);
+        expect(single.ok && single.source).toBe(`APP_DIGEST='${DIGEST_B}'\n`);
+    });
+
+    test("an unchanged digest is a no-op and a missing variable is appended", () => {
+        const same = promoteEnvDigest(`APP_DIGEST=${DIGEST_A}\n`, "APP_DIGEST", DIGEST_A);
+        expect(same).toEqual({ ok: true, source: `APP_DIGEST=${DIGEST_A}\n`, previous: DIGEST_A, changed: false });
+        expect(promoteEnvDigest("OTHER=1\n", "APP_DIGEST", DIGEST_B)).toEqual({
+            ok: true,
+            source: `OTHER=1\nAPP_DIGEST=${DIGEST_B}\n`,
+            previous: null,
+            changed: true,
+        });
+        expect(promoteEnvDigest("OTHER=1", "APP_DIGEST", DIGEST_B)).toEqual({
+            ok: true,
+            source: `OTHER=1\nAPP_DIGEST=${DIGEST_B}\n`,
+            previous: null,
+            changed: true,
+        });
+        expect(promoteEnvDigest("", "APP_DIGEST", DIGEST_B)).toEqual({
+            ok: true,
+            source: `APP_DIGEST=${DIGEST_B}\n`,
+            previous: null,
+            changed: true,
+        });
+    });
+
+    test("refuses a malformed digest, key or unterminated existing quote", () => {
+        expect(promoteEnvDigest("", "APP_DIGEST", "latest").ok).toBe(false);
+        expect(promoteEnvDigest("", "app_digest", DIGEST_B).ok).toBe(false);
+        expect(promoteEnvDigest(`APP_DIGEST="${DIGEST_A}\n`, "APP_DIGEST", DIGEST_B).ok).toBe(false);
+    });
+});
+
+describe("provider deploy facts projection", () => {
+    test("keeps image, build and panel.deploy labels only", () => {
+        const stdout = JSON.stringify({
+            services: {
+                app: {
+                    image: `ghcr.io/acme/app@${DIGEST_A}`,
+                    build: { context: "." },
+                    labels: {
+                        "panel.deploy.enabled": "true",
+                        "panel.deploy.repository": "ghcr.io/acme/app",
+                        "panel.deploy.digest-env": "APP_DIGEST",
+                        "panel.rollout.enabled": "true",
+                        secret: "never",
+                    },
+                    environment: { SECRET: "never" },
+                },
+            },
+        });
+        expect(parseServiceDeployFacts(stdout)).toEqual(
+            new Map([
+                [
+                    "app",
+                    {
+                        image: `ghcr.io/acme/app@${DIGEST_A}`,
+                        build: true,
+                        labels: { enabled: "true", repository: "ghcr.io/acme/app", digestEnv: "APP_DIGEST" },
+                    },
+                ],
+            ]),
+        );
+    });
+
+    test("refuses a malformed effective configuration", () => {
+        for (const stdout of [
+            "not-json",
+            "{}",
+            JSON.stringify({ services: [] }),
+            JSON.stringify({ services: { "bad name": {} } }),
+            JSON.stringify({ services: { app: { image: 12 } } }),
+        ]) {
+            expect(parseServiceDeployFacts(stdout)).toBeNull();
+        }
+    });
+});

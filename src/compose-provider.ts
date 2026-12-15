@@ -5,6 +5,7 @@ import { compactComposeProgress } from "./compose-progress.ts";
 import { composeEnvironment, runCommand, type CommandResult, type DockerRunner } from "./docker.ts";
 import { projectMetadata, type DeclaredMetadata } from "./deployment.ts";
 import { projectRolloutLabels, type ServiceRolloutFacts } from "./rollout.ts";
+import { projectDigestDeployLabels, type ServiceDeployFact } from "./digest-deploy.ts";
 import { parseManagedSiteComposeFacts, type ManagedSiteComposeFacts } from "./managed-site-profile.ts";
 
 export class ComposeUnsupportedError extends Error {
@@ -157,6 +158,18 @@ export interface ComposeProvider {
         cwd: string;
         envFile?: string;
     }): Promise<Map<string, ServiceImageFact> | null>;
+    /**
+     * Read-only allow-listed projection for digest deployment (ADR 0065):
+     * each service's effective image, whether it builds, and only the three
+     * `panel.deploy.*` labels. No interpolated config leaves the provider.
+     * `null` on any failure or unexpected shape.
+     */
+    serviceDeployFacts(input: {
+        project?: string;
+        composeFile: string;
+        cwd: string;
+        envFile?: string;
+    }): Promise<Map<string, ServiceDeployFact> | null>;
     /**
      * Read-only: the managed-site profile projection of `config --format json`
      * (ADR 0042, ADR 0043): effective project name, services, ports, mounts,
@@ -467,6 +480,19 @@ class DockerComposeProvider implements ComposeProvider {
         // stderr may echo interpolated values: it is never read.
         if (result.code !== 0 || result.timedOut || result.truncated) return null;
         return parseServiceImageFacts(result.stdout);
+    }
+
+    async serviceDeployFacts(input: {
+        project?: string;
+        composeFile: string;
+        cwd: string;
+        envFile?: string;
+    }): Promise<Map<string, ServiceDeployFact> | null> {
+        if (!this.caps.operations.config) return null;
+        const result = await this.readProject(input, ["config", "--format", "json"]);
+        // stderr may echo interpolated values: it is never read.
+        if (result.code !== 0 || result.timedOut || result.truncated) return null;
+        return parseServiceDeployFacts(result.stdout);
     }
 
     async managedSiteFacts(input: {
@@ -834,6 +860,37 @@ export function parseServiceImageFacts(stdout: string): Map<string, ServiceImage
         facts.set(name, {
             image: typeof image === "string" && image.length > 0 ? image : null,
             build: service.build !== undefined && service.build !== null,
+        });
+    }
+    return facts;
+}
+
+/**
+ * Project `config --format json` onto the allow-listed digest-deployment
+ * facts (ADR 0065): image, build presence and only `panel.deploy.*` labels.
+ * Any unexpected shape makes the whole answer unusable.
+ */
+export function parseServiceDeployFacts(stdout: string): Map<string, ServiceDeployFact> | null {
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(stdout);
+    } catch {
+        return null;
+    }
+    const root = record(parsed);
+    const services = record(root?.services);
+    if (!services) return null;
+    const facts = new Map<string, ServiceDeployFact>();
+    for (const [name, rawService] of Object.entries(services)) {
+        if (!isComposeServiceName(name)) return null;
+        const service = record(rawService);
+        if (!service) return null;
+        const image = service.image;
+        if (image !== undefined && image !== null && typeof image !== "string") return null;
+        facts.set(name, {
+            image: typeof image === "string" && image.length > 0 ? image : null,
+            build: service.build !== undefined && service.build !== null,
+            labels: projectDigestDeployLabels(service.labels),
         });
     }
     return facts;
