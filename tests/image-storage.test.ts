@@ -75,6 +75,18 @@ describe("storage listing parsing", () => {
         expect(parsed.rows[0]).toMatchObject({ id: null, containers: 1, uniqueBytes: null, createdAt: null });
     });
 
+    test("normalizes full IDs and rejects short IDs for classification", () => {
+        const parsed = parseStorageListing(
+            listing([image({ ID: "a".repeat(12) }), image({ ID: "b".repeat(64) }), image({ ID: `sha256:${"c".repeat(64)}` })]),
+            NOW,
+        );
+        expect(parsed.rows.map((row) => row.id)).toEqual([null, `sha256:${"b".repeat(64)}`, `sha256:${"c".repeat(64)}`]);
+        // A short ID is display-only: the row is Unknown, never Reclaimable.
+        const report = classifyImages(parsed.rows, { now: NOW, desiredIds: new Set() });
+        expect(report.images.find((entry) => entry.id === null)?.state).toBe("unknown");
+        expect(report.reclaimableIds).toEqual([`sha256:${"b".repeat(64)}`, `sha256:${"c".repeat(64)}`]);
+    });
+
     test("an unreadable build-cache size drops the total but keeps the count", () => {
         const parsed = parseStorageListing(listing([], [cache({ Size: "a lot" }), cache({})]), NOW);
         expect(parsed.buildCache).toEqual({ count: 2, bytes: null });
@@ -245,6 +257,26 @@ describe("declared image resolution", () => {
         });
         await withStack(async (root) => {
             expect(await readDesiredImageIds(root, provider)).toEqual({ ids: new Set(), complete: false });
+        });
+    });
+
+    test("a short inspected ID is refused while a bare full ID is normalized", async () => {
+        const shortProvider = fakeProvider({
+            serviceImageFacts: async () => new Map([["web", { image: "app:latest", build: false }]]),
+            inspectImages: async () => ok(JSON.stringify([{ Id: "a".repeat(12) }])),
+        });
+        await withStack(async (root) => {
+            expect(await readDesiredImageIds(root, shortProvider)).toEqual({ ids: new Set(), complete: false });
+        });
+        const fullProvider = fakeProvider({
+            serviceImageFacts: async () => new Map([["web", { image: "app:latest", build: false }]]),
+            inspectImages: async () => ok(JSON.stringify([{ Id: "d".repeat(64) }])),
+        });
+        await withStack(async (root) => {
+            expect(await readDesiredImageIds(root, fullProvider)).toEqual({
+                ids: new Set([`sha256:${"d".repeat(64)}`]),
+                complete: true,
+            });
         });
     });
 

@@ -44,6 +44,12 @@ Rows sharing one immutable image ID are grouped, so multiple tags never
 double-count the image size. Docker's `UniqueSize` is shown as a cumulative
 image size, never as reclaimed space.
 
+Every decision (`Used`, `Desired`, `Protected`, `Reclaimable`, the revalidation
+and the destructive command) uses one canonical identity: a full 64-hex ID with
+the `sha256:` prefix. A full ID printed without the prefix is normalized; a
+short ID is display-only and never accepted for classification, equality or a
+Docker command. Requests carry canonical IDs only.
+
 ### Read-only inspection
 
 `docker system df -v --format '{{json .}}'` is the single read. Declared images
@@ -106,4 +112,11 @@ step and audit behavior. Volumes, containers and networks are never removed.
 - An incomplete read of the declared images blocks every removal instead of
   risking an image that a stopped stack still needs.
 - Existing tests and the disposable Linux lab assert the new states and the
-  per-image outcomes; no database, scheduler or queue is introduced.
+  per-image outcomes, including real-Docker protection of an image declared by
+  a stopped stack and of an image carrying the rollback tag alongside another
+  reference. No database, scheduler or queue is introduced.
+- Revalidation repeats the full listing and declared/protected resolution
+  before each image; that is the safe default and is bounded by the shared time
+  budget. Its cost is measured on a real host before any optimization; a later
+  change may cache facts that cannot change under the engine lock and re-read
+  only the relevant ones, while still accounting for external modifications.

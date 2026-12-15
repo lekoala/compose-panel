@@ -1073,7 +1073,7 @@ export function createApp(options: AppOptions): App {
         const unique = [...new Set(raw)];
         if (unique.length === 0) return { error: "Select at least one image." };
         if (unique.length > IMAGE_REMOVAL_MAX) return { error: `Select at most ${IMAGE_REMOVAL_MAX} images at a time.` };
-        if (!unique.every((id) => /^(sha256:)?[0-9a-f]{12,64}$/.test(id))) return { error: "The image selection is not valid." };
+        if (!unique.every((id) => /^sha256:[0-9a-f]{64}$/.test(id))) return { error: "The image selection is not valid." };
         return { ids: unique };
     }
 

@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ComposeProvider } from "../src/compose-provider.ts";
+import { createComposeProvider, type ComposeProvider } from "../src/compose-provider.ts";
 import { createDockerRunner, type CommandResult } from "../src/docker.ts";
 import { HostMaintenance } from "../src/host-maintenance.ts";
 import { classifyImages, loadImageStorage } from "../src/image-storage.ts";
@@ -121,15 +121,15 @@ const emptyFactsProvider = {
     }),
 } as unknown as ComposeProvider;
 
-function createMaintenance(): HostMaintenance {
+function createMaintenance(provider: ComposeProvider = emptyFactsProvider, stacksRoot: string = work): HostMaintenance {
     const runner = createDockerRunner({ timeoutMs: 120_000 });
     return new HostMaintenance(new StackLocks(), runner, {
         timeoutMs: 300_000,
         maxBytes: 1024 * 1024,
         previewTimeoutMs: 60_000,
         previewTtlMs: 60_000,
-        loadImageStorage: (r, now) =>
-            loadImageStorage({ runner: r, provider: emptyFactsProvider, stacksRoot: work, timeoutMs: 60_000, maxBytes: 1024 * 1024 }, now),
+        loadImageStorage: (r, now, deadline) =>
+            loadImageStorage({ runner: r, provider, stacksRoot, timeoutMs: 60_000, maxBytes: 1024 * 1024, deadline }, now),
     });
 }
 
@@ -204,6 +204,9 @@ suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064)", 
     const parentTag = `${PREFIX}-parent:1`;
     const childTag = `${PREFIX}-child:1`;
     let parentId = "";
+    const desiredTag = `${PREFIX}-desired:1`;
+    const protectedTag = `${PREFIX}-protected:1`;
+    let stacksRoot = "";
 
     beforeAll(async () => {
         await assertLabDaemon();
@@ -231,6 +234,18 @@ suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064)", 
         parentId = rawParentId;
         extraImageIds.push(parentId);
         images.push(childTag);
+
+        // Digests declared by a stopped stack and a rollback-tagged image with
+        // another reference: both must be protected through the real provider.
+        stacksRoot = join(work, "stacks");
+        await mkdir(join(stacksRoot, "declared"), { recursive: true });
+        await buildBackdatedImage(desiredTag, "alpine:3.20", join(work, "desired"), "fixture=desired");
+        images.push(desiredTag);
+        await writeFile(join(stacksRoot, "declared", "compose.yaml"), `services:\n  app:\n    image: ${desiredTag}\n`);
+        await buildBackdatedImage(protectedTag, "alpine:3.20", join(work, "protected"), "fixture=protected");
+        await dockerOk(["tag", protectedTag, `${PREFIX}-protected-alt:1`]);
+        await dockerOk(["tag", protectedTag, "compose-panel:rollback"]);
+        extraImageIds.push((await dockerOk(["image", "inspect", "-f", "{{.Id}}", protectedTag])).trim());
 
         // Recent unreferenced image: never eligible, whatever the scope.
         // A commit gets its own creation timestamp; a `FROM <base>` build can
@@ -335,6 +350,32 @@ suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064)", 
         // The tagged image rebuilt above and the fresh image are never selected.
         expect(await imageExists(`${PREFIX}-dangl:1`)).toBe(true);
         expect(await imageExists(`${PREFIX}-new:1`)).toBe(true);
+    });
+
+    test("declared and rollback-tagged images stay protected through the real Docker provider", async () => {
+        const runner = createDockerRunner({ timeoutMs: 120_000 });
+        const provider = createComposeProvider({ runner });
+        const maintenance = createMaintenance(provider, stacksRoot);
+        const preview = await maintenance.preview();
+        expect(preview.note).toBeNull();
+        const desiredId = (await dockerOk(["image", "inspect", "-f", "{{.Id}}", desiredTag])).trim();
+        const protectedId = (await dockerOk(["image", "inspect", "-f", "{{.Id}}", protectedTag])).trim();
+        const desiredEntry = preview.preview!.images.images.find((entry) => entry.id === desiredId);
+        const protectedEntry = preview.preview!.images.images.find((entry) => entry.id === protectedId);
+        expect(desiredEntry?.state).toBe("desired");
+        expect(protectedEntry?.state).toBe("protected");
+
+        maintenance.startImageRemoval([desiredId, protectedId]);
+        const deadline = Date.now() + 240_000;
+        while (maintenance.lastImageRemoval()?.status === "running") {
+            if (Date.now() > deadline) throw new Error("image removal did not finish");
+            await Bun.sleep(100);
+        }
+        const view = maintenance.lastImageRemoval()!;
+        expect(view.status).toBe("succeeded");
+        expect(view.items.map((item) => item.outcome)).toEqual(["skipped", "skipped"]);
+        expect((await docker(["image", "inspect", desiredId])).code).toBe(0);
+        expect((await docker(["image", "inspect", protectedId])).code).toBe(0);
     });
 
     test("removing a child leaves its untagged parent image in place", async () => {

@@ -35,7 +35,7 @@ export class StorageListingParseError extends Error {
 }
 
 export interface ImageListingRow {
-    /** Immutable Docker image ID, or null when Docker did not print a usable one. */
+    /** Canonical `sha256:<64 hex>` image ID, or null when Docker did not print one. */
     id: string | null;
     repository: string;
     tag: string;
@@ -90,11 +90,15 @@ function text(value: unknown): string {
     return typeof value === "string" ? value : "";
 }
 
-/** Accept the ID forms Docker prints; never a flag-like or path-like value. */
-function imageId(value: unknown): string | null {
+/**
+ * Canonical immutable image identity for every decision: one full 64-hex ID
+ * with the `sha256:` prefix. A short ID is display-only and must never be used
+ * for classification, equality or a destructive command.
+ */
+function canonicalImageId(value: unknown): string | null {
     const raw = text(value).trim();
-    if (!/^(sha256:)?[0-9a-f]{12,64}$/.test(raw)) return null;
-    return raw;
+    const match = /^(?:sha256:)?([0-9a-f]{64})$/.exec(raw);
+    return match ? `sha256:${match[1]!}` : null;
 }
 
 function containersReferenced(value: unknown): number {
@@ -144,7 +148,7 @@ export function parseStorageListing(stdout: string, now: number): StorageListing
     const rows: ImageListingRow[] = [];
     for (const image of list(listing.Images)) {
         rows.push({
-            id: imageId(image.ID),
+            id: canonicalImageId(image.ID),
             repository: text(image.Repository),
             tag: text(image.Tag),
             containers: containersReferenced(image.Containers),
@@ -357,8 +361,8 @@ export async function readDesiredImageIds(
                 complete = false;
                 continue;
             }
-            const value = (entry as Record<string, unknown>).Id;
-            if (typeof value === "string" && /^sha256:[0-9a-f]{12,64}$/.test(value)) ids.add(value);
+            const value = canonicalImageId((entry as Record<string, unknown>).Id);
+            if (value !== null) ids.add(value);
             else complete = false;
         } catch {
             complete = false;
@@ -389,8 +393,8 @@ async function readProtectedImageIds(
         if (!Array.isArray(parsed) || parsed.length !== 1) return { ids, complete: false };
         const entry = parsed[0];
         if (typeof entry !== "object" || entry === null) return { ids, complete: false };
-        const value = (entry as Record<string, unknown>).Id;
-        if (typeof value === "string" && /^sha256:[0-9a-f]{12,64}$/.test(value)) {
+        const value = canonicalImageId((entry as Record<string, unknown>).Id);
+        if (value !== null) {
             ids.add(value);
             return { ids, complete: true };
         }

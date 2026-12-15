@@ -178,7 +178,7 @@ export class HostMaintenance {
         if (unique.length === 0) throw new ImageRemovalSelectionError("No image was selected.");
         if (unique.length > IMAGE_REMOVAL_MAX)
             throw new ImageRemovalSelectionError(`Select at most ${IMAGE_REMOVAL_MAX} images at a time.`);
-        if (!unique.every((id) => /^(sha256:)?[0-9a-f]{12,64}$/.test(id))) {
+        if (!unique.every((id) => /^sha256:[0-9a-f]{64}$/.test(id))) {
             throw new ImageRemovalSelectionError("The image selection is not valid.");
         }
         const release = this.locks.tryAcquireMaintenance();

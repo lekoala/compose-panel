@@ -553,6 +553,8 @@ describe("explicit image removal", () => {
         const { maintenance } = manager(async () => ok());
         expect(() => maintenance.startImageRemoval([])).toThrow(ImageRemovalSelectionError);
         expect(() => maintenance.startImageRemoval(["latest"])).toThrow(ImageRemovalSelectionError);
+        expect(() => maintenance.startImageRemoval(["a".repeat(12)])).toThrow(ImageRemovalSelectionError);
+        expect(() => maintenance.startImageRemoval(["a".repeat(64)])).toThrow(ImageRemovalSelectionError);
         const tooMany = Array.from({ length: IMAGE_REMOVAL_MAX + 1 }, (_, index) => `sha256:${index.toString(16).padStart(64, "0")}`);
         expect(() => maintenance.startImageRemoval(tooMany)).toThrow(ImageRemovalSelectionError);
     });
