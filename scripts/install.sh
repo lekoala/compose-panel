@@ -408,7 +408,7 @@ check_existing_env() {
 }
 
 # The installer owns the keys it renders; any other key in the file belongs to
-# the operator (COMPOSE_PANEL_MANAGED_SITES_ENABLED, for example) and must
+# the operator (COMPOSE_PANEL_ROLLOUT_ENABLED, for example) and must
 # survive a later run. A byte comparison refused every rerun as soon as a
 # documented flag was added by hand, so the managed values are compared one by
 # one and the first difference is named.

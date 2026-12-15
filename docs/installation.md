@@ -279,7 +279,6 @@ what it did:
 ```sh
 sudo bash scripts/host-ops.sh panel-password
 sudo bash scripts/host-ops.sh https-password panel.example.org
-sudo bash scripts/host-ops.sh managed-sites on|off
 ```
 
 - `panel-password` hashes the password with the running panel image, rewrites
@@ -293,8 +292,6 @@ sudo bash scripts/host-ops.sh managed-sites on|off
   or either probe fails, it restores the previous configuration and reports
   whether the restore also failed. The verification source is loopback, so an
   IP allow-list that denies loopback will cause the rotation to roll back.
-- `managed-sites` writes `COMPOSE_PANEL_MANAGED_SITES_ENABLED` and recreates the
-  panel when the setting changes. The flag is read at startup.
 
 The script accepts only these commands. It refuses a settings file that is not
 root-owned `0600` and a site block without exactly one Basic Auth user. It does

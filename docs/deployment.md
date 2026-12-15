@@ -809,33 +809,16 @@ with downtime; the panel never switches back by itself.
 requests, and a second scenario where the candidate exits before becoming
 healthy. It is opt-in and never runs in unattended CI.
 
-## Optional managed-site deploy (ADR 0042, ADR 0043, ADR 0047)
+## Managed-site deploy (ADR 0042, ADR 0043, ADR 0047)
 
-This pilot deploys one public HTTPS or private SSH Git branch into an immutable release and
-verifies the revision the gateway actually serves. It is off by default and
-does not change ordinary stacks.
-
-### Enable it
-
-```bash
-# deploy/compose-panel.env (or the environment of your panel container)
-COMPOSE_PANEL_MANAGED_SITES_ENABLED=true
-```
-
-Then recreate the panel so the new environment is read:
-
-```bash
-docker compose -f deploy/compose.yaml up -d
-```
-
-The panel does not toggle this gate from the UI: it is a host/deployment
-decision, and the supported deployment does not give the panel its own env
-file. The panel image installs Git and the OpenSSH client. With the flag off
-there is no deploy route, no site section and no manifest read.
+This workflow deploys one public HTTPS or private SSH Git branch into an immutable release and
+verifies the revision the gateway actually serves. It is opted in per site
+with a valid `compose-panel-site.json` manifest and does not change ordinary
+stacks. The panel image installs Git and the OpenSSH client.
 
 ### Create a generated site
 
-With the flag on, **New site** on the Stacks page opens `/new-site`. The form
+**New site** on the Stacks page opens `/new-site`. The form
 asks for a folder name, a site ID, a Compose project, a gateway port in
 41000–41999, one pinned PHP channel, a public HTTPS or private SSH Git URL, a
 fully qualified branch and optional persistent paths below `shared/`. **Preview
@@ -1100,7 +1083,7 @@ Publish one baseline release with `public/index.php` and
 `site/private/releases/<sha>.json` with
 `{"version":1,"siteId":"acme-shop","release":"<sha>","status":"complete"}`, and
 point `current` at `releases/<sha>`. The deploy refuses an unprovable baseline:
-there is no first deployment without a rollback target in the pilot.
+there is no first deployment without a rollback target in the managed-site deploy.
 
 The Compose project must declare its exact name, mount `site/runtime` read-only
 at the same host and container path in the gateway and runtime services, publish
@@ -1178,8 +1161,8 @@ out of the operation view and audit log.
 
 ### What a deploy does
 
-The stack page shows **Deploy refs/heads/main** only when the flag is on and the
-manifest is valid. One click, then the operation streams its phases:
+The stack page shows **Deploy refs/heads/main** only when the manifest is valid.
+One click, then the operation streams its phases:
 
 1. Re-read the manifest, resolve the effective Compose project without `-p`,
    check the profile, the mounts, the networks and the runtime image identity.
@@ -1200,7 +1183,7 @@ manifest is valid. One click, then the operation streams its phases:
 
 A deployment of the SHA already served is a no-op only when the pointer,
 metadata and probe all agree. The site is unavailable between the gateway stop
-and start; this is part of the pilot contract, not hidden.
+and start; this is part of the managed-site contract, not hidden.
 
 ### Failures and recovery
 
@@ -1559,17 +1542,15 @@ sites on one host, or the Debian/Ubuntu mount and permission behaviour. The
 checklist below was run and recorded on a disposable Ubuntu 26.04 VPS on
 2026-11-27 ([record](validation/managed-site-pilot-2026-11-27.md)): eleven of the
 twelve lines pass, and CI through the installed 0.7.0 TLS proxy was partial for the
-Basic Auth/Bearer conflict. Enabling the pilot on a production host remains an
-explicit operator decision, the flag stays off by default, and the published
-image must still be installed by digest and rerun before that path is called
-validated. The disposable suites are never run against a production daemon.
+Basic Auth/Bearer conflict ([known limitation](product.md#known-technical-limitations)).
+The published image path is covered by the 0.7.0 follow-up above; the
+disposable suites are never run against a production daemon.
 
 1. Run the installer on a disposable VM with `--version` set to the release to
    verify. Check that the running image reference matches the recorded digest,
    then verify panel health, the Caddy helper socket and `docker compose version`.
-2. Enable `COMPOSE_PANEL_MANAGED_SITES_ENABLED`; create two sites on the two
-   offered channels and confirm the reserved ports, the generated files and the
-   absence of drift.
+2. Create two sites on the two offered channels and confirm the reserved ports,
+   the generated files and the absence of drift.
 3. Attach a domain to one site through Caddy; verify HTTPS, redirects and the
    trusted-proxy chain from the real edge to the gateway.
 4. Publish the baseline, deploy twice, prove the no-op, roll back, then kill the
@@ -1603,7 +1584,7 @@ validated. The disposable suites are never run against a production daemon.
     `restic check --read-data` on the maintenance host; confirm the operation
     added no lock object to the repository and no snapshot.
 
-Record the result with the release or pilot review. The 2026-11-27 run is
+Record the result with the release review. The 2026-11-27 run is
 recorded in [validation/managed-site-pilot-2026-11-27.md](validation/managed-site-pilot-2026-11-27.md).
 Do not use a production host as the test bed.
 

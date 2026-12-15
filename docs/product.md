@@ -36,7 +36,7 @@ ground.
 | Layer | Content | Status |
 | --- | --- | --- |
 | Compose applications | Stacks and services, raw configuration, logs and diagnostics, declared application actions, bounded rollout, optional Caddy domain attach | Core |
-| Managed websites | PHP provisioning, Git releases, Composer preparation, deploy and rollback, existing database attachment, offsite backup and verified restore | Optional, opt-in, off by default |
+| Managed websites | PHP provisioning, Git releases, Composer preparation, deploy and rollback, existing database attachment, offsite backup and verified restore | Optional, opt-in per site (manifest) |
 | Shared maintenance | Image checks, bounded grouped updates, read-only Docker diagnostics | Crosses both layers |
 
 An item belongs to *shared maintenance* when it acts on the same facts for a
@@ -57,7 +57,7 @@ scheduler.
 - A declarative external link to a database explorer: a URL built from trusted
   configuration, never a SQL client or a credential store
   ([ADR 0027](adr/0027-external-database-explorer-links.md)).
-- The managed-site pilot: one versioned manifest opts a hand-written stack into
+- Managed websites: one versioned manifest opts a hand-written stack into
   one bind-mount release layout, or generates the one fixed PHP profile
   ([ADR 0042](adr/0042-managed-site-ownership.md)). The creation form, preview,
   deterministic generated files, reserved loopback port, drift refusal and
@@ -93,42 +93,90 @@ Managed-site Git sources can use public HTTPS or private SSH with a
 repository-scoped read-only key and an independently pinned host key
 ([ADR 0047](adr/0047-private-git-over-ssh.md)).
 
-## Explicitly not planned
+## Explicit operational intent
 
-Each item is refused for a stated reason and can be reopened by a new ADR that
-names a concrete need ([ADR 0056](adr/0056-compose-first-web-hosting.md)). "Not
-planned" is a decision about the current product, not a permanent prohibition.
+Destructive and bulk operations expose their concrete targets before execution.
+The operator selects or approves those targets, and the panel revalidates them
+at execution time. Prefer bounded operations over opaque global commands: remove
+selected images, update selected services, deploy this digest, deploy this
+previous digest, remove these snapshots, restart selected services.
 
-- Podman provider, per-stack network options, volume/network/image management
-  UI, registry UI, CVE scanning, automatic update policies, panel-managed
-  scheduling.
-- Multi-user, roles, public API, notifications, alerts, monitoring with retained
-  history.
-- Host toolbox and operating-system administration: package transactions, reboot
-  orchestration, firewall, users, package repositories, distribution upgrades.
-- Agents, remote control, terminal / PTY, general-purpose file manager,
-  graphical Compose editor, an application catalogue or app store, remote
-  recipe registry, encrypted secrets editor, plugins, Kubernetes. Curated
-  Compose recipes are admitted in one narrow form only: a reviewed prefill of
-  the existing creation form, with no provisioning engine or lifecycle
+## Architectural invariants (protected)
+
+These are the contracts that every change must preserve.
+
+- Compose files on disk and the Docker CLI remain the sources of truth; every
+  panel action is reproducible with `docker compose` alone.
+- **No panel-owned state is required to run or recover the hosted
+  applications.** The panel keeps no database, durable queue or scheduler today;
+  a future local store, if any, must stay disposable.
+- **One mutator per stack.** A second panel or agent may coexist only on a
+  separate set of Compose directories.
+- **An unknown outcome is never presented as success.** The panel reports what
+  it can prove and the operator reconciles with Docker.
+- Docker is called with a fixed executable and explicit argument vectors; no
+  shell interpolation of request or operator input.
+- One trusted administrator; mounting the Docker socket is equivalent to
+  granting very high privileges on the host.
+- A managed or generated file is validated and published deliberately, not
+  rewritten as a side effect of a read.
+
+## Current scope limits (revisitable on a concrete need)
+
+Each item is a decision about the current product, not a permanent prohibition.
+Reopening one needs a concrete need and its own ADR
+([ADR 0056](adr/0056-compose-first-web-hosting.md)).
+
+- Podman provider, per-stack network options, full volume/network/image or
+  registry management UI, CVE scanning, automatic update policies, and
+  panel-managed scheduling.
+- Multi-user, roles, public API, a notification engine, alerts, and monitoring
+  with retained history.
+- A host agent or host toolbox, and operating-system administration: package
+  transactions, reboot orchestration, firewall, users, package repositories,
+  distribution upgrades.
+- Terminal / PTY, general-purpose file manager, graphical Compose editor, an
+  application catalogue or app store, remote recipe registry, encrypted secrets
+  editor, plugins, Kubernetes. Curated Compose recipes are admitted in one
+  narrow form only: a reviewed prefill of the existing creation form, with no
+  provisioning engine or lifecycle
   ([ADR 0058](adr/0058-curated-compose-recipes.md)).
-- A second panel or agent reconciling the same stacks: one mutator per stack.
+- Multi-host orchestration: one panel per server. A central aggregate view is
+  not planned today.
 
-Host visibility is admitted in one form only: if a concrete hosting need appears
-(filesystem pressure, reboot required, memory saturation), a bounded read-only
-collector may report it. Administering the operating system stays outside the
-product.
+Read-only operational visibility is admitted in bounded form: a local image
+inventory with storage classification, volume sizes, current host health (load,
+memory, disk, reboot required), and exporting the existing audit log. It uses no
+host agent and no historical store; administering the operating system stays
+outside the product.
 
 Deferred to their own ADR, and therefore not refused: live promotion of a
 restored snapshot, retention automation with a separate deletion credential,
 production cutover and cloning, a second runtime profile, support for Compose
 override files, and a machine trigger for the rollout of an ordinary stack.
 
+## Known technical limitations
+
+These are current gaps in implemented features, not product refusals.
+
+- CI deploy through the installer's Basic Auth proxy is partial: Basic Auth and
+  the Bearer token share the `Authorization` header. A private path or a
+  dedicated machine route is the intended fix.
+- Service rollout refuses published ports; the Caddy loopback-port integration is
+  therefore incompatible. There is no official discovery-proxy recipe yet.
+- Docker storage prune uses Docker's own age filter (image creation age) and does
+  not yet exclude images protected for rollback. It is not a post-deploy
+  retention guarantee.
+- Managed-site SQL backup covers MariaDB only, and ordinary Compose stacks have
+  no declared backup/restore contract.
+- Host health (load, memory, filesystem, reboot required) is not shown yet;
+  `/server` reads Docker facts only.
+
 ## Assumed non-goals
-- No guaranteed operation outcome after a panel crash: the outcome may be unknown.
 - No orchestrator: container restart policies belong to Docker. A bounded,
   opt-in rollout of one declared service is the explicit exception
   ([ADR 0035](adr/0035-optional-service-rollout.md)); it is not a general
   deployment engine.
-- No automatic resumption of interrupted `pull`/`up` commands.
+- No automatic resumption of interrupted `pull`/`up` commands. Reconciliation
+  with Docker stays manual.
 - No API or protocol compatibility with other panels.

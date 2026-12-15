@@ -4,9 +4,9 @@
 
 Compose Panel is **Compose-first web hosting**: one server, one trusted administrator, Compose files and the Docker CLI as sources of truth ([ADR 0056](adr/0056-compose-first-web-hosting.md)). The three product layers and the refused items live in [product.md](product.md).
 
-**Pilot gate.** The real-host checklist in [deployment.md](deployment.md#remaining-real-host-validation) was run on a disposable Ubuntu 26.04 VPS on 2026-11-27; the result is recorded in [validation/managed-site-pilot-2026-11-27.md](validation/managed-site-pilot-2026-11-27.md). Eleven lines pass and the CI-through-TLS line stays partial for the Basic Auth/Bearer conflict. The pilot remains off by default and enabling it is an explicit operator decision; installing from the published image by digest is still to be rerun before that path is called validated.
+**Managed-site validation.** The real-host checklist in [deployment.md](deployment.md#remaining-real-host-validation) was run on a disposable Ubuntu 26.04 VPS on 2026-11-27; the result is recorded in [validation/managed-site-pilot-2026-11-27.md](validation/managed-site-pilot-2026-11-27.md). Eleven lines pass and the CI-through-TLS line stays partial for the Basic Auth/Bearer conflict. The report stays as history: managed sites are stable and a valid per-stack manifest is the only opt-in ([ADR 0063](adr/0063-managed-sites-stable.md)). The remaining limitations are ordinary product limitations, listed in [product.md](product.md#known-technical-limitations).
 
-Nothing below is scheduled or promised. Each item changes a documented guarantee and needs its own ADR before any code.
+Nothing below is scheduled or promised. Each item that changes a documented guarantee or widens the scope needs its own ADR before any code.
 
 ## Access
 - **Host installation (Debian, Ubuntu).** Implemented ([ADR 0031](adr/0031-ubuntu-installer.md),
@@ -37,13 +37,13 @@ Nothing below is scheduled or promised. Each item changes a documented guarantee
   references that resolve to a newer digest upstream, the services affected, and
   the reason each unprovable case stays unknown. Each reference is checked once,
   one check at a time, results in process memory only, no pull and no new
-  privilege. Needs its own ADR (0057).
+  privilege. Needs its own ADR.
 - **Bounded grouped update.** Select stack + service targets, pull each distinct
   reference once, then recreate only the selected services one stack at a time
   under the existing stack lock. One batch at a time, a per-target result,
   partial failure reported as a normal outcome, no cross-stack rollback, no
   scheduler and no machine trigger. It turns the "one modifying operation per
-  stack" guarantee into a sequential multi-stack batch, so it needs ADR 0057.
+  stack" guarantee into a sequential multi-stack batch, so it needs its own ADR.
 - **Verified recreation for managed sites.** A recreated managed runtime is
   probed for the serving revision and its running image identity through the
   existing deploy probe.
@@ -106,14 +106,12 @@ Nothing below is scheduled or promised. Each item changes a documented guarantee
   queue or automatic recovery.
 
 ## Managed sites and Git deployment
-Opt-in and default-off (`COMPOSE_PANEL_MANAGED_SITES_ENABLED`). The pilot
-contracts are accepted ([ADR 0042](adr/0042-managed-site-ownership.md),
-[ADR 0043](adr/0043-bounded-git-release-lifecycle.md)). Manual deploy is
-implemented for an opted-in stack. This is a **temporary maturity gate**, not a
-long-term user preference: once the pilot is declared stable, the intended
-direction is default-on and then removal of the flag. No settings file, in-panel
-toggle or per-flag host script is planned; deployment configuration stays in the
-host env file.
+Opt-in per stack through a valid `compose-panel-site.json` manifest
+([ADR 0042](adr/0042-managed-site-ownership.md),
+[ADR 0043](adr/0043-bounded-git-release-lifecycle.md)). The global enable flag
+is removed ([ADR 0063](adr/0063-managed-sites-stable.md)): a manifest is the
+only opt-in. No settings file or in-panel toggle is planned; deployment
+configuration stays in the host env file.
 - **Explorer link on a managed site.** Done in 0.7.0
   ([ADR 0059](adr/0059-managed-site-database-explorer-link.md)): the version 4
   manifest accepts the same bounded `label`/`query` declaration as the Compose
@@ -134,7 +132,7 @@ host env file.
   configured branch into the first immutable release and points `current`; it is
   retryable and never touches a container. A deployment still requires that
   provable baseline.
-- **Manual Git deploy.** Implemented behind the flag: one configured Git ref
+- **Manual Git deploy.** Implemented: one configured Git ref
   fetched into an immutable release, an atomic `current` switch, a forced
   runtime recreation, a verified serving SHA on the actual loopback binding and
   a probed code rollback, with an attempt marker when the outcome is ambiguous.
@@ -142,16 +140,16 @@ host env file.
   build or migration. Proven by unit tests, the mount lab and a disposable
   two-commit suite that drives the real code, refuses profile drift and kills
   the deploy before and after the switch.
-- **Private Git.** Implemented under the same flag ([ADR 0047](adr/0047-private-git-over-ssh.md)).
+- **Private Git.** Implemented ([ADR 0047](adr/0047-private-git-over-ssh.md)).
   One dedicated read-only key and one independently pinned host key per site.
-- **Composer preparation.** Implemented under the same flag
+- **Composer preparation.** Implemented
   ([ADR 0045](adr/0045-disposable-composer-preparation.md)): a managed site may
   declare `build: { kind: "composer" }`, and each release is prepared by an
   offline lock check and one disposable `composer:2.10.3` container with only
   the staging tree mounted, a required `composer.lock` (no committed `vendor/`)
   and a matching `platform-overrides.php` for the channel, and no scripts,
   plugins, secrets or Docker socket.
-- **Existing database attachment.** Implemented under the same flag
+- **Existing database attachment.** Implemented
   ([ADR 0048](adr/0048-existing-database-attachment.md)): one
   operator-provisioned database per site (MariaDB, MySQL or PostgreSQL), joined
   through one declared external network by the runtime service only, with
@@ -161,8 +159,8 @@ host env file.
   rollback, and site A cannot read or write site B. The real-host checklist
   remains. Dumps, restores, migrations and backup credentials stay in a
   separate ADR, with one SQL adapter per engine.
-- **Offsite backup and verified restore (manual).** Implemented under the same
-  flag ([ADR 0049](adr/0049-offsite-backup-and-restore.md)): a manifest v3
+- **Offsite backup and verified restore (manual).** Implemented
+  ([ADR 0049](adr/0049-offsite-backup-and-restore.md)): a manifest v3
   `backup` block names one Restic REST repository, and an optional `sql` block
   dumps exactly one MariaDB database through a fixed `database.cnf` option file.
   **Back up now** copies the declared persistent roots into private staging,
@@ -179,7 +177,7 @@ host env file.
   administrator-installed timer can request the same backup through the ADR 0051
   machine path, and a declared retention policy is measured read-only through
   ADR 0052. The panel deletes no snapshot and stores no credential value.
-- **CI-triggered deploy.** Implemented under the same flag
+- **CI-triggered deploy.** Implemented
   ([ADR 0050](adr/0050-ci-triggered-deploy.md)): a v3 `ci: { kind: "token" }`
   block plus the fixed `site/private/ci/deploy-token.sha256` verifier enable
   `POST /api/managed-sites/<stack>/deploy`. One bearer request names the exact
@@ -189,7 +187,7 @@ host env file.
   stores only the digest, never the token, and still runs no scheduler or
   webhook registry. Unit and app tests cover the refusals; a real CI host, the
   proxy path and one revocation remain in the real-host checklist.
-- **Timer-triggered backup.** Implemented under the same flag
+- **Timer-triggered backup.** Implemented
   ([ADR 0051](adr/0051-timer-triggered-backups.md)): a v3 `backup.trigger`
   block plus the fixed `site/private/backup/trigger-token.sha256` verifier enable
   `POST /api/managed-sites/<stack>/backup`, which reuses the manual backup under
@@ -200,7 +198,7 @@ host env file.
   interval. The panel runs no timer and deletes no snapshot; the administrator
   installs the systemd timer. Unit and app tests cover the refusals and the
   facts; a real timer, host and revocation remain in the real-host checklist.
-- **Read-only retention preview.** Implemented under the same flag
+- **Read-only retention preview.** Implemented
   ([ADR 0052](adr/0052-retention-preview.md)): a v3 `backup.retention` block
   declares `keepLast`, `keepDaily`, `keepWeekly` and `keepMonthly`, and
   **Preview retention** runs the pinned Restic `snapshots` and
@@ -211,14 +209,14 @@ host env file.
   stays an operator procedure. Unit, app and disposable REST fixtures cover the
   preview; one real off-panel prune compared with a preview remains in the
   real-host checklist.
-- **Read-only snapshot inventory.** Implemented under the same flag
+- **Read-only snapshot inventory.** Implemented
   ([ADR 0053](adr/0053-read-only-snapshot-inventory.md)): the site card lists
   this site's tagged snapshots through the same pinned Restic inventory call as
   the preview and pre-fills the exact-id restore field. The page shows ids and
   timestamps only, runs no `forget` or `prune`, stores nothing and adds no
   credential; unit, app and disposable REST fixtures cover it. A real endpoint
   remains in the real-host checklist.
-- **Read-only repository check.** Implemented under the same flag
+- **Read-only repository check.** Implemented
   ([ADR 0054](adr/0054-read-only-repository-check.md)): **Check repository**
   runs one lock-held pinned Restic `check --no-lock --read-data-subset 32M`,
   accepts only Restic's own clean answer and maps the documented exit codes to
@@ -227,16 +225,14 @@ host env file.
   data check and the restore proof stay operator procedures. Unit, app and
   disposable REST fixtures cover it; a real endpoint and a damaged repository
   remain in the real-host checklist.
-- **Next increments, each with its own ADR or vertical PR, and only after the
-  pilot gate above is recorded:** retention
+- **Next increments, each with its own ADR or vertical PR:** retention
   automation with a deletion credential and a protected recovery point;
   production cutover and cloning. The creation form, stable loopback
-  binding and the existing Caddy
-  attach are implemented. The opt-in disposable suites do not replace the
-  real-host checklist in
-  [deployment.md](deployment.md#remaining-real-host-validation); until that is
-  recorded, the pilot stays off by default and enabling it on a production host
-  is an explicit operator decision.
+  binding and the existing Caddy attach are implemented. The opt-in disposable
+  suites do not replace the real-host checklist in
+  [deployment.md](deployment.md#remaining-real-host-validation); the
+  limitations recorded there are known product limitations
+  ([product.md](product.md#known-technical-limitations)).
 
 ## Explicitly not planned
 

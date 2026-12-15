@@ -47,7 +47,7 @@ cd "$W/app" && "$BUN" install --frozen-lockfile >/dev/null
 HASH=$(COMPOSE_PANEL_PASSWORD=proxy-test-pw "$BUN" src/scripts/hash-password.ts | tail -1)
 
 PROXY_E2E_STACK="$W/stacks/demo" STACKS_DIR="$W/stacks" COMPOSE_PANEL_ADMIN_USER=operator COMPOSE_PANEL_ADMIN_PASSWORD_HASH="$HASH" \
-  COMPOSE_PANEL_MANAGED_SITES_ENABLED=true COMPOSE_PANEL_PROXY_ORIGINS="$O,$O2,$M" COMPOSE_PANEL_ALLOW_LOOPBACK=true COMPOSE_PANEL_DOCKER_PATH="$W/fake-docker" COMPOSE_PANEL_AUDIT_DIR="$W/audit" \
+  COMPOSE_PANEL_PROXY_ORIGINS="$O,$O2,$M" COMPOSE_PANEL_ALLOW_LOOPBACK=true COMPOSE_PANEL_DOCKER_PATH="$W/fake-docker" COMPOSE_PANEL_AUDIT_DIR="$W/audit" \
   "$BUN" src/server.ts > "$W/panel.log" 2>&1 &
 PANEL=$!
 # Started directly (no subshell) so $! is Caddy itself and the trap stops it.

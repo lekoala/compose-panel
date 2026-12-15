@@ -9,7 +9,6 @@
 #
 #   panel-password             change the panel administrator password
 #   https-password <domain>    change the Basic Auth password of one HTTPS site
-#   managed-sites on|off       toggle the managed-site pilot flag
 set +x
 set -euo pipefail
 
@@ -27,7 +26,6 @@ Usage: sudo bash scripts/host-ops.sh <command>
 
   panel-password             Change the panel administrator password.
   https-password <domain>    Change the Basic Auth password of one HTTPS site.
-  managed-sites on|off       Toggle the managed-site pilot flag.
 
 Passwords are prompted twice and never echoed. The panel is recreated only when
 its settings change. The LibreDB administrator password is not an environment
@@ -330,33 +328,6 @@ https_password() (
     ok "https://$domain answers with the new password"
 )
 
-managed_sites() {
-    local state="${1:-}" flag current env_backup
-    require_root
-    require_installer
-    require_python
-    [ "$#" -eq 1 ] || die "Usage: host-ops.sh managed-sites on|off."
-    case "$state" in
-        on) flag=true ;;
-        off) flag=false ;;
-        *) die "Use on or off." ;;
-    esac
-    lock_host_settings
-    current="$(env_value "$ENV_FILE" COMPOSE_PANEL_MANAGED_SITES_ENABLED || true)"
-    if [ "${current:-false}" = "$flag" ]; then
-        ok "managed sites are already $state"
-        return
-    fi
-    backup_file "$ENV_FILE" env_backup
-    set_env_key COMPOSE_PANEL_MANAGED_SITES_ENABLED "$flag"
-    ok "COMPOSE_PANEL_MANAGED_SITES_ENABLED=$flag"
-    if ! recreate_panel; then
-        restore_file "$env_backup" "$ENV_FILE" || die "Could not restore the settings from $env_backup."
-        die "The settings were restored. Inspect the panel container before retrying."
-    fi
-    printf '  done  managed sites are %s.\n' "$state"
-}
-
 if [[ "${BASH_SOURCE[0]}" != "$0" && "${COMPOSE_PANEL_HOST_OPS_LIB:-}" = 1 ]]; then
     return 0
 fi
@@ -369,10 +340,6 @@ case "${1:-}" in
     https-password)
         shift
         https_password "$@"
-        ;;
-    managed-sites)
-        shift
-        managed_sites "$@"
         ;;
     -h | --help | help | "")
         usage

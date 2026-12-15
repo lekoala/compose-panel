@@ -462,9 +462,12 @@ export function createApp(options: AppOptions): App {
         // the lock. The route-level check cannot see a marker or a domain that
         // appears while the request awaits Docker.
         admit: async (stack, action) => {
-            if (!config.managedSitesEnabled) return null;
             try {
                 const stackDir = await managedSiteStackDir(stack);
+                // A valid manifest is the only opt-in (ADR 0042, ADR 0063). An
+                // ordinary stack has none and keeps the generic admission rules.
+                const manifest = await readFileSafe(join(stackDir, MANAGED_SITE_MANIFEST_FILE), MANAGED_SITE_MANIFEST_MAX_BYTES);
+                if (!manifest) return null;
                 // A pending deploy blocks everything, including a backup.
                 if (await pendingDeployAttempt(stackDir)) return MANAGED_SITE_PENDING_MESSAGE;
                 if (action === "backup") return await managedBackupAdmission(stackDir);
@@ -899,7 +902,7 @@ export function createApp(options: AppOptions): App {
         return htmlResponse(
             documentHtml(
                 "Stacks",
-                `<div class="page-head"><h1>Stacks</h1><div class="actions">${config.managedSitesEnabled ? `<a href="/new-site" class="btn">New site</a>` : ""}<a href="/new-stack" class="btn btn-primary">New stack</a></div></div>${intro}${warning}${content}${otherContainersSection(containers, "running", containerNote)}`,
+                `<div class="page-head"><h1>Stacks</h1><div class="actions"><a href="/new-site" class="btn">New site</a><a href="/new-stack" class="btn btn-primary">New stack</a></div></div>${intro}${warning}${content}${otherContainersSection(containers, "running", containerNote)}`,
                 { ...pageChrome(csrf), nav: { stacks: stacks.map((stack) => stack.name), section: "stacks" } },
             ),
         );
@@ -1277,7 +1280,7 @@ export function createApp(options: AppOptions): App {
         const operation = operations.forStack(stack.name);
         const check = imageCheck.forStack(stack.name);
         const owner = managedBy(status.declared);
-        const siteCard = config.managedSitesEnabled ? await managedSiteCard(stack.name) : null;
+        const siteCard = await managedSiteCard(stack.name);
         // ADR 0053: the snapshot list pre-fills the restore form. Any value that
         // is not one exact id is ignored rather than reflected.
         const requestedSnapshot = query?.get("snapshot")?.trim().toLowerCase() ?? "";
@@ -1612,7 +1615,6 @@ export function createApp(options: AppOptions): App {
 
     async function handlePreviewSite(request: Request, session: Session): Promise<Response> {
         const csrf = session.csrf;
-        if (!config.managedSitesEnabled) throw new StackError("Managed sites are not enabled on this panel.", 404);
         if (process.platform === "win32") throw new StackError("Managed site creation requires a Linux host.", 501);
         if (!isAllowedOrigin(request, config)) return staleForm(csrf, "/new-site");
         const form = await readForm(request);
@@ -1685,7 +1687,6 @@ export function createApp(options: AppOptions): App {
 
     async function handleCreateSite(request: Request, session: Session): Promise<Response> {
         const csrf = session.csrf;
-        if (!config.managedSitesEnabled) throw new StackError("Managed sites are not enabled on this panel.", 404);
         if (process.platform === "win32") throw new StackError("Managed site creation requires a Linux host.", 501);
         if (!isAllowedOrigin(request, config)) return staleForm(csrf, "/new-site");
         const form = await readForm(request);
@@ -1761,7 +1762,6 @@ export function createApp(options: AppOptions): App {
     async function handleBaseline(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!config.managedSitesEnabled) throw new StackError("Managed sites are not enabled on this panel.", 404);
         if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
         const form = await readForm(request);
         if (form === null) return tooLarge(csrf, back);
@@ -1919,7 +1919,6 @@ export function createApp(options: AppOptions): App {
     async function handleBackup(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!config.managedSitesEnabled) throw new StackError("Managed sites are not enabled on this panel.", 404);
         if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
         const form = await readForm(request);
         if (form === null) return tooLarge(csrf, back);
@@ -1987,7 +1986,6 @@ export function createApp(options: AppOptions): App {
     async function handleRetentionPreview(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!config.managedSitesEnabled) throw new StackError("Managed sites are not enabled on this panel.", 404);
         if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
         const form = await readForm(request);
         if (form === null) return tooLarge(csrf, back);
@@ -2110,7 +2108,6 @@ export function createApp(options: AppOptions): App {
     async function handleRepositoryCheck(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!config.managedSitesEnabled) throw new StackError("Managed sites are not enabled on this panel.", 404);
         if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
         const form = await readForm(request);
         if (form === null) return tooLarge(csrf, back);
@@ -2222,7 +2219,6 @@ export function createApp(options: AppOptions): App {
                 messagePage("Snapshots unavailable", message, { href: back, label: "Back to the stack" }, pageChrome(csrf)),
                 status,
             );
-        if (!config.managedSitesEnabled) throw new StackError("Managed sites are not enabled on this panel.", 404);
         const stackDir = await managedSiteStackDir(name);
         const manifestResult = await readManagedSiteManifest(stackDir);
         if (!manifestResult.ok) return refuse(manifestResult.reason);
@@ -2275,7 +2271,6 @@ export function createApp(options: AppOptions): App {
     async function handleRestore(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!config.managedSitesEnabled) throw new StackError("Managed sites are not enabled on this panel.", 404);
         if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
         const form = await readForm(request);
         if (form === null) return tooLarge(csrf, back);
@@ -2397,7 +2392,6 @@ export function createApp(options: AppOptions): App {
     async function handleBackupAcknowledge(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!config.managedSitesEnabled) throw new StackError("Managed sites are not enabled on this panel.", 404);
         if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
         const form = await readForm(request);
         if (form === null) return tooLarge(csrf, back);
@@ -2441,7 +2435,6 @@ export function createApp(options: AppOptions): App {
     async function handleRegenerate(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!config.managedSitesEnabled) throw new StackError("Managed sites are not enabled on this panel.", 404);
         if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
         const form = await readForm(request);
         if (form === null) return tooLarge(csrf, back);
@@ -4490,7 +4483,6 @@ export function createApp(options: AppOptions): App {
      * and acknowledges it; reads, logs and the probe stay available.
      */
     async function refusePendingDeploy(request: Request, name: string, csrf: string, action: string): Promise<Response | null> {
-        if (!config.managedSitesEnabled) return null;
         const stackDir = await managedSiteStackDir(name);
         if (!(await pendingDeployAttempt(stackDir))) return null;
         await recordAudit({
@@ -4622,7 +4614,6 @@ export function createApp(options: AppOptions): App {
     async function handleDeploy(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!config.managedSitesEnabled) throw new StackError("Managed sites are not enabled on this panel.", 404);
         if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
         const form = await readForm(request);
         if (form === null) return tooLarge(csrf, back);
@@ -4687,7 +4678,6 @@ export function createApp(options: AppOptions): App {
     async function handleDeployAcknowledge(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!config.managedSitesEnabled) throw new StackError("Managed sites are not enabled on this panel.", 404);
         if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
         const form = await readForm(request);
         if (form === null) return tooLarge(csrf, back);
@@ -5529,10 +5519,8 @@ export function createApp(options: AppOptions): App {
         }
 
         // Machine routes use their own credential gate before browser sessions.
-        if (config.managedSitesEnabled) {
-            const response = machineRoute(request, url.pathname, method);
-            if (response) return response;
-        }
+        const machineResponse = machineRoute(request, url.pathname, method);
+        if (machineResponse) return machineResponse;
 
         const opEventsMatch = /^\/stacks\/([^/]+)\/operations\/events$/.exec(url.pathname);
         const logEventsMatch = /^\/stacks\/([^/]+)\/logs\/events$/.exec(url.pathname);
@@ -5578,7 +5566,7 @@ export function createApp(options: AppOptions): App {
             return response;
         }
 
-        if (url.pathname === "/new-site/preview" && config.managedSitesEnabled) {
+        if (url.pathname === "/new-site/preview") {
             if (method !== "POST") return methodNotAllowed("POST");
             try {
                 return await handlePreviewSite(request, session);
@@ -5586,7 +5574,7 @@ export function createApp(options: AppOptions): App {
                 return routeError(error, session.csrf, "/new-site");
             }
         }
-        if (url.pathname === "/new-site" && config.managedSitesEnabled) {
+        if (url.pathname === "/new-site") {
             if (method === "POST") {
                 try {
                     return await handleCreateSite(request, session);
@@ -5620,7 +5608,7 @@ export function createApp(options: AppOptions): App {
             }
         }
         const regenerateMatch = /^\/stacks\/([^/]+)\/regenerate$/.exec(url.pathname);
-        if (regenerateMatch && config.managedSitesEnabled) {
+        if (regenerateMatch) {
             if (method !== "POST") return methodNotAllowed("POST");
             try {
                 return await handleRegenerate(request, decodeName(regenerateMatch[1]!), session);
@@ -5629,7 +5617,7 @@ export function createApp(options: AppOptions): App {
             }
         }
         const baselineMatch = /^\/stacks\/([^/]+)\/baseline$/.exec(url.pathname);
-        if (baselineMatch && config.managedSitesEnabled) {
+        if (baselineMatch) {
             if (method !== "POST") return methodNotAllowed("POST");
             try {
                 return await handleBaseline(request, decodeName(baselineMatch[1]!), session);
@@ -5638,7 +5626,7 @@ export function createApp(options: AppOptions): App {
             }
         }
         const backupAcknowledgeMatch = /^\/stacks\/([^/]+)\/backup\/acknowledge$/.exec(url.pathname);
-        if (backupAcknowledgeMatch && config.managedSitesEnabled) {
+        if (backupAcknowledgeMatch) {
             if (method !== "POST") return methodNotAllowed("POST");
             try {
                 return await handleBackupAcknowledge(request, decodeName(backupAcknowledgeMatch[1]!), session);
@@ -5647,7 +5635,7 @@ export function createApp(options: AppOptions): App {
             }
         }
         const backupCheckMatch = /^\/stacks\/([^/]+)\/backup\/check$/.exec(url.pathname);
-        if (backupCheckMatch && config.managedSitesEnabled) {
+        if (backupCheckMatch) {
             if (method !== "POST") return methodNotAllowed("POST");
             try {
                 return await handleRepositoryCheck(request, decodeName(backupCheckMatch[1]!), session);
@@ -5656,7 +5644,7 @@ export function createApp(options: AppOptions): App {
             }
         }
         const backupRetentionMatch = /^\/stacks\/([^/]+)\/backup\/retention$/.exec(url.pathname);
-        if (backupRetentionMatch && config.managedSitesEnabled) {
+        if (backupRetentionMatch) {
             if (method !== "POST") return methodNotAllowed("POST");
             try {
                 return await handleRetentionPreview(request, decodeName(backupRetentionMatch[1]!), session);
@@ -5665,7 +5653,7 @@ export function createApp(options: AppOptions): App {
             }
         }
         const backupMatch = /^\/stacks\/([^/]+)\/backup$/.exec(url.pathname);
-        if (backupMatch && config.managedSitesEnabled) {
+        if (backupMatch) {
             if (method !== "POST") return methodNotAllowed("POST");
             try {
                 return await handleBackup(request, decodeName(backupMatch[1]!), session);
@@ -5674,7 +5662,7 @@ export function createApp(options: AppOptions): App {
             }
         }
         const restoreMatch = /^\/stacks\/([^/]+)\/restore$/.exec(url.pathname);
-        if (restoreMatch && config.managedSitesEnabled) {
+        if (restoreMatch) {
             if (method !== "POST") return methodNotAllowed("POST");
             try {
                 return await handleRestore(request, decodeName(restoreMatch[1]!), session);
@@ -5683,7 +5671,7 @@ export function createApp(options: AppOptions): App {
             }
         }
         const deployAcknowledgeMatch = /^\/stacks\/([^/]+)\/deploy\/acknowledge$/.exec(url.pathname);
-        if (deployAcknowledgeMatch && config.managedSitesEnabled) {
+        if (deployAcknowledgeMatch) {
             if (method !== "POST") return methodNotAllowed("POST");
             try {
                 return await handleDeployAcknowledge(request, decodeName(deployAcknowledgeMatch[1]!), session);
@@ -5692,7 +5680,7 @@ export function createApp(options: AppOptions): App {
             }
         }
         const deployMatch = /^\/stacks\/([^/]+)\/deploy$/.exec(url.pathname);
-        if (deployMatch && config.managedSitesEnabled) {
+        if (deployMatch) {
             if (method !== "POST") return methodNotAllowed("POST");
             try {
                 return await handleDeploy(request, decodeName(deployMatch[1]!), session);
@@ -5824,7 +5812,7 @@ export function createApp(options: AppOptions): App {
                 return await renderRollout(decodeName(rolloutMatch[1]!), session.csrf, serviceParam || null);
             }
             const backupSnapshotsMatch = /^\/stacks\/([^/]+)\/backup\/snapshots$/.exec(url.pathname);
-            if (backupSnapshotsMatch && config.managedSitesEnabled) {
+            if (backupSnapshotsMatch) {
                 try {
                     return await renderBackupSnapshots(decodeName(backupSnapshotsMatch[1]!), session.csrf);
                 } catch (error) {

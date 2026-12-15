@@ -1,7 +1,8 @@
 # ADR 0056 - Compose-first web hosting
 
 Status: accepted (2026-11-27). Documentation only: this ADR changes no runtime
-behavior, no endpoint, no file format and no guarantee.
+behavior, no endpoint, no file format and no guarantee. The pilot gate is
+superseded by [ADR 0063](0063-managed-sites-stable.md).
 
 ## Context
 
@@ -135,8 +136,7 @@ recorded. No new managed-site feature is added before that record exists.
   operation database, no scheduler, one modifying operation per stack) stand.
 - The one admitted functional gap against larger panels is the absence of a
   cross-stack update view and a bounded grouped update. It is tracked
-  separately and changes the operation contract, so it needs its own ADR
-  (0057).
+  separately and changes the operation contract, so it needs its own ADR.
 - Reopening an item requires a concrete need and a new ADR. The purpose of this
   ADR is to prevent silent drift, not to freeze the product for later years.
 
