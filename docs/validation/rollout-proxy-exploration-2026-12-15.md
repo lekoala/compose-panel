@@ -37,7 +37,7 @@ another IP, which is the complexity this exploration tries to avoid.
 | Option | Assessment |
 | --- | --- |
 | Caddy with the current loopback-port upstream | Works for simple hosting; incompatible with rollout by design. Kept as the simple hosting path. |
-| Standard Caddy with `dynamic a` / `dynamic srv` and passive health checks | No extra module. Caddy's own documentation notes that active health checks do not work on dynamic upstreams; passive health checks are the mechanism to test. Needs a lab run to see whether Docker DNS refresh and drain detection meet the contract. |
+| Standard Caddy with `dynamic a` / `dynamic srv` and passive health checks | No extra module. Caddy's own documentation notes that active health checks do not work on dynamic upstreams; passive health checks are the only mechanism left on that path. Passive checks only observe responses to real requests, so they cannot detect a drain marker designed to fail the healthcheck while ordinary requests still succeed. This option is unlikely to satisfy the drain contract as-is and must be proven or rejected in the lab. |
 | Caddy with `caddy-docker-proxy` | Dynamic discovery via labels, but requires a custom Caddy build with a module and a Docker socket. Introduces a dependency and a privileged credential the panel does not otherwise need. |
 | Traefik as the only front proxy | Native Docker provider; the existing rollout lab already runs a real Traefik (`tests/rollout-linux.test.ts`). Larger configuration surface and another container to operate. |
 | Caddy + Traefik on the same host | Not the default: two front proxies on the same 80/443 need a third layer or a second IP. |
@@ -46,18 +46,35 @@ another IP, which is the complexity this exploration tries to avoid.
 ## What the lab still has to prove
 
 The existing rollout lab already drives a real Traefik through continuous fast
-and slow requests, a drain marker, a failing candidate and a killed panel. The
-next experiment should reuse that fixture with a standard Caddy image and
+and slow requests, a drain marker, a failing candidate and a killed panel. One
+detail matters for any proxy choice: in `tests/rollout-linux.test.ts` the drain
+marker makes only `/health/ready` fail; ordinary application requests still get
+a successful response. A proxy that relies only on passive health checks (or on
+DNS discovery without checking container health) will therefore not necessarily
+stop routing to the old instance. DNS discovery of both containers proves
+discoverability, not readiness to receive traffic.
+
+The next experiment should reuse that fixture with a standard Caddy image and
 `reverse_proxy` dynamic DNS upstreams plus passive health checks:
 
 1. Both scaled instances resolve through Docker DNS, and Caddy notices a new
    or removed instance during the rollout without a reload.
-2. The drain marker makes the old instance unhealthy, Caddy stops routing to
-   it, and slow in-flight requests are not cut.
-3. A candidate that exits before becoming healthy never receives traffic.
-4. After the old instance is removed, no stale DNS upstream produces 502s.
-5. The panel is killed mid-rollout; the proxy keeps serving the healthy
+2. The decisive drain check: after the drain detection window, **no new request
+   reaches the old instance**, even though it still answers ordinary requests
+   successfully. A check that only observes the health endpoint, or that lets
+   Caddy keep sending normal traffic until the old container is stopped, does
+   not satisfy the contract.
+3. Slow in-flight requests are not cut during the drain window.
+4. A candidate that exits before becoming healthy never receives traffic.
+5. After the old instance is removed, no stale DNS upstream produces 502s.
+6. The panel is killed mid-rollout; the proxy keeps serving the healthy
    instance and the operator reconciles from Docker state as documented.
+
+If passive health checks cannot observe the drain marker, the application
+contract or the proxy must make the drain visible to routing (for example an
+active healthcheck that removes the instance, or a drain that fails all new
+requests). The lab must demonstrate that exact mechanism before it is
+documented as a recipe.
 
 If standard Caddy cannot meet the drain/health contract, the recipe will use
 Traefik as the single front proxy for that installation. The panel stays
