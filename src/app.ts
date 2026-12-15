@@ -465,9 +465,11 @@ export function createApp(options: AppOptions): App {
             try {
                 const stackDir = await managedSiteStackDir(stack);
                 // A valid manifest is the only opt-in (ADR 0042, ADR 0063). An
-                // ordinary stack has none and keeps the generic admission rules.
-                const manifest = await readFileSafe(join(stackDir, MANAGED_SITE_MANIFEST_FILE), MANAGED_SITE_MANIFEST_MAX_BYTES);
-                if (!manifest) return null;
+                // ordinary stack keeps the generic admission rules; an invalid
+                // manifest is refused instead of being treated as absent.
+                const gate = await readManagedSiteManifestGate(stackDir);
+                if (gate.kind === "absent") return null;
+                if (gate.kind === "invalid") return `The site manifest cannot be used: ${gate.reason}`;
                 // A pending deploy blocks everything, including a backup.
                 if (await pendingDeployAttempt(stackDir)) return MANAGED_SITE_PENDING_MESSAGE;
                 if (action === "backup") return await managedBackupAdmission(stackDir);
@@ -4229,15 +4231,30 @@ export function createApp(options: AppOptions): App {
     }
 
     const managedSiteProbe = createManagedSiteProbe();
-    async function readManagedSiteManifest(stackDir: string): Promise<ManagedSiteManifestResult> {
+    type ManagedSiteManifestGate =
+        { kind: "absent" } | { kind: "invalid"; reason: string } | { kind: "valid"; manifest: ManagedSiteManifest };
+    /**
+     * One reading of the per-stack opt-in for every managed-site decision:
+     * absent means the stack is ordinary and no internal managed-site file may
+     * be interpreted; a present but invalid manifest is refused; a valid one
+     * enables the existing guards.
+     */
+    async function readManagedSiteManifestGate(stackDir: string): Promise<ManagedSiteManifestGate> {
         try {
             const file = await readFileSafe(join(stackDir, MANAGED_SITE_MANIFEST_FILE), MANAGED_SITE_MANIFEST_MAX_BYTES);
-            if (!file) return { ok: false, reason: "This stack has no compose-panel-site.json site manifest." };
-            return parseManagedSiteManifest(file.source);
+            if (!file) return { kind: "absent" };
+            const parsed = parseManagedSiteManifest(file.source);
+            return parsed.ok ? { kind: "valid", manifest: parsed.manifest } : { kind: "invalid", reason: parsed.reason };
         } catch (error) {
-            if (error instanceof FileSafetyError) return { ok: false, reason: error.message };
-            return { ok: false, reason: "The site manifest could not be read." };
+            if (error instanceof FileSafetyError) return { kind: "invalid", reason: error.message };
+            return { kind: "invalid", reason: "The site manifest could not be read." };
         }
+    }
+    async function readManagedSiteManifest(stackDir: string): Promise<ManagedSiteManifestResult> {
+        const gate = await readManagedSiteManifestGate(stackDir);
+        if (gate.kind === "valid") return { ok: true, manifest: gate.manifest };
+        if (gate.kind === "absent") return { ok: false, reason: "This stack has no compose-panel-site.json site manifest." };
+        return { ok: false, reason: gate.reason };
     }
 
     async function managedSiteStackDir(name: string): Promise<string> {
@@ -4484,6 +4501,21 @@ export function createApp(options: AppOptions): App {
      */
     async function refusePendingDeploy(request: Request, name: string, csrf: string, action: string): Promise<Response | null> {
         const stackDir = await managedSiteStackDir(name);
+        const gate = await readManagedSiteManifestGate(stackDir);
+        // An ordinary stack has no site internals: its own files under a
+        // `site/` folder are never interpreted as a managed-site marker.
+        if (gate.kind === "absent") return null;
+        if (gate.kind === "invalid") {
+            await recordAudit({
+                event: "deploy",
+                result: "refused",
+                actor: clientKey(request, config),
+                stack: name,
+                action,
+                detail: "the site manifest cannot be used",
+            });
+            return routeError(new StackError(`The site manifest cannot be used: ${gate.reason}`, 409), csrf, name);
+        }
         if (!(await pendingDeployAttempt(stackDir))) return null;
         await recordAudit({
             event: "deploy",
@@ -4696,6 +4728,9 @@ export function createApp(options: AppOptions): App {
             );
         }
         const stackDir = await managedSiteStackDir(name);
+        const gate = await readManagedSiteManifestGate(stackDir);
+        if (gate.kind === "absent") throw new StackError("This stack has no site manifest.", 404);
+        if (gate.kind === "invalid") throw new StackError(`The site manifest cannot be used: ${gate.reason}`, 409);
         const marker = managedSiteAttemptPath(stackDir);
         try {
             // The acknowledgement takes the same lock as every mutation and is
@@ -4778,12 +4813,13 @@ export function createApp(options: AppOptions): App {
     async function managedSiteCard(name: string): Promise<ManagedSiteCard | null> {
         try {
             const stackDir = await managedSiteStackDir(name);
+            // The manifest is the only opt-in: without it, no internal
+            // managed-site file is read, even if a `site/` folder exists.
+            const gate = await readManagedSiteManifestGate(stackDir);
+            if (gate.kind === "absent") return null;
+            if (gate.kind === "invalid") return { reason: gate.reason, pending: { kind: "none" }, baseline: false };
+            const manifest = { ok: true as const, manifest: gate.manifest };
             const pending = await readPendingDeployAttempt(stackDir);
-            // An ordinary stack has no manifest and no marker: no card at all.
-            const file = await readFileSafe(join(stackDir, MANAGED_SITE_MANIFEST_FILE), MANAGED_SITE_MANIFEST_MAX_BYTES);
-            if (!file) return pending.kind === "none" ? null : { reason: "This stack has no site manifest.", pending, baseline: false };
-            const manifest = parseManagedSiteManifest(file.source);
-            if (!manifest.ok) return { reason: manifest.reason, pending, baseline: false };
             const baseline = await readBaseline(stackDir, manifest.manifest.siteId);
             // The pointer and the answer of the fixed probe are the two facts a
             // crash can separate. Reading them on every render is what lets the

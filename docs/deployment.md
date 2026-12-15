@@ -1690,6 +1690,14 @@ version tag back in `image:` and pull, then `up -d --no-deps panel` again.
 Stack files are untouched in either direction, and managed stacks keep running
 while the panel restarts.
 
+**Upgrade note — managed-site flag removed (ADR 0063).** `COMPOSE_PANEL_MANAGED_SITES_ENABLED`
+is no longer read. Any stack with a valid `compose-panel-site.json` manifest is
+now active, even on a host that previously set the variable to `false`. This
+includes its browser routes, its per-site machine routes and any verifier files
+already present under `site/private/`. Remove the obsolete variable from the
+host env file and review those manifests and machine credentials before
+upgrading a host where the feature had been explicitly disabled.
+
 Removal without impact: `docker compose -f deploy/compose.yaml down`
 removes only the panel container. Running services, networks and volumes are
 untouched — verify with `docker ps` afterwards. Stacks remain fully manageable

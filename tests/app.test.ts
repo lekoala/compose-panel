@@ -3172,11 +3172,16 @@ describe("verified project context", () => {
         const app = makeApp({}, spyRunner(lsOf([projectEntry("demo-proj", file)]), spy));
         const session = await login(app);
 
+        const idle = async () => {
+            for (let i = 0; i < 500 && app.operations.forStack("demo")?.status === "running"; i += 1) await Bun.sleep(1);
+        };
         expect((await postOperation(app, session, await csrfOf(app, session), "down")).status).toBe(303);
+        await idle();
         expect(spy.mutations[0]!.includes("--env-file")).toBe(false);
 
         await writeFile(envPath, "FOO=bar\n");
         expect((await postOperation(app, session, await csrfOf(app, session), "down")).status).toBe(303);
+        await idle();
         const args = spy.mutations[1]!;
         const position = args.indexOf("--env-file");
         expect(position).toBeGreaterThan(-1);
@@ -5705,6 +5710,102 @@ describe.skipIf(process.platform === "win32")("managed-site creation flow", () =
         expect(response.status).toBe(409);
         expect(await readFile(join(outside, "nginx-site.conf"), "utf8")).toBe(sentinel);
         await app.beginShutdown(100);
+    });
+
+    test("an ordinary stack with its own site/private folder keeps its operations and marker untouched", async () => {
+        const dir = await resolveRoot(await mkdtemp(join(tmpdir(), "compose-panel-ordinary-managed-")));
+        const stackDir = join(dir, "demo");
+        const markerDir = join(stackDir, "site", "private");
+        const marker = join(markerDir, "deploy-attempt.json");
+        const attemptId = "attempt0001";
+        const markerContent = `${JSON.stringify({
+            version: 1,
+            siteId: "ordinary",
+            attemptId,
+            release: "a".repeat(40),
+            prior: "b".repeat(40),
+            phase: "switch",
+            outcome: "pending",
+        })}\n`;
+        await mkdir(markerDir, { recursive: true });
+        await writeFile(join(stackDir, "compose.yaml"), "name: ordinary\nservices:\n  web:\n    image: nginx:alpine\n");
+        await writeFile(marker, markerContent);
+        const { provider } = controllableProvider();
+        const app = makeApp({}, undefined, provider, undefined, dir);
+        const session = await login(app);
+        const csrf = await csrfOf(app, session);
+        try {
+            // No card or acknowledgement form is derived from the ordinary
+            // stack's private folder.
+            const page = await authed(app, "/stacks/demo", session);
+            expect(page.status).toBe(200);
+            expect(await page.text()).not.toContain("deploy/acknowledge");
+
+            const acknowledged = await authed(app, "/stacks/demo/deploy/acknowledge", session, {
+                method: "POST",
+                headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+                body: new URLSearchParams({ csrf, attempt: attemptId }).toString(),
+            });
+            expect(acknowledged.status).toBe(404);
+            expect(await readFile(marker, "utf8")).toBe(markerContent);
+
+            const up = await authed(app, "/stacks/demo/operations", session, {
+                method: "POST",
+                headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+                body: new URLSearchParams({ csrf, action: "up" }).toString(),
+            });
+            expect(up.status).toBe(303);
+            for (let i = 0; i < 500 && app.operations.forStack("demo")?.status === "running"; i += 1) await Bun.sleep(1);
+            expect(app.operations.forStack("demo")?.status).not.toBe("refused");
+        } finally {
+            await app.beginShutdown(100);
+            await rm(dir, { recursive: true, force: true });
+        }
+    });
+
+    test("a present but invalid manifest refuses mutations without touching a marker", async () => {
+        const dir = await resolveRoot(await mkdtemp(join(tmpdir(), "compose-panel-invalid-managed-")));
+        const stackDir = join(dir, "demo");
+        const markerDir = join(stackDir, "site", "private");
+        const marker = join(markerDir, "deploy-attempt.json");
+        const attemptId = "attempt0001";
+        const markerContent = `${JSON.stringify({
+            version: 1,
+            siteId: "invalid-site",
+            attemptId,
+            release: "a".repeat(40),
+            prior: "b".repeat(40),
+            phase: "switch",
+            outcome: "pending",
+        })}\n`;
+        await mkdir(markerDir, { recursive: true });
+        await writeFile(join(stackDir, "compose.yaml"), "name: invalid-site\nservices:\n  web:\n    image: nginx:alpine\n");
+        await writeFile(join(stackDir, "compose-panel-site.json"), "{ invalid json");
+        await writeFile(marker, markerContent);
+        const { provider } = controllableProvider();
+        const app = makeApp({}, undefined, provider, undefined, dir);
+        const session = await login(app);
+        const csrf = await csrfOf(app, session);
+        try {
+            const acknowledged = await authed(app, "/stacks/demo/deploy/acknowledge", session, {
+                method: "POST",
+                headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+                body: new URLSearchParams({ csrf, attempt: attemptId }).toString(),
+            });
+            expect(acknowledged.status).toBe(409);
+            expect(await readFile(marker, "utf8")).toBe(markerContent);
+
+            const up = await authed(app, "/stacks/demo/operations", session, {
+                method: "POST",
+                headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+                body: new URLSearchParams({ csrf, action: "up" }).toString(),
+            });
+            expect(up.status).toBe(409);
+            expect(app.operations.forStack("demo")).toBeNull();
+        } finally {
+            await app.beginShutdown(100);
+            await rm(dir, { recursive: true, force: true });
+        }
     });
 });
 
