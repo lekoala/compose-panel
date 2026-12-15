@@ -51,12 +51,19 @@ services:
 
 ### Desired state is `.env`
 
-- Promotion sets one variable in the raw `.env`, preserving other lines,
-  comments, quote style, `export` prefix, trailing comment and line endings.
-  A duplicate definition is refused instead of guessing which one Compose
-  uses. The promoted value is validated with `docker compose config` before it
-  replaces the file, with the existing backup, concurrent-change detection and
-  atomic write rules of the editor.
+- Promotion sets one variable in the raw `.env` by replacing only its value
+  range, preserving every other byte: other lines, comments, quote style,
+  `export` prefix, trailing spaces and comment, and mixed line endings. A
+  quoted value spanning lines is consumed as one assignment so its internal
+  lines are never mistaken for variables; an unterminated quote anywhere or a
+  multiline value on the target variable is refused rather than guessed at. A
+  duplicate definition is refused instead of guessing which one Compose uses.
+- Before the write becomes durable, the promoted value must be validated with
+  `docker compose config` and the effective service image must be verified as
+  exactly `${repository}@${digest}`. Declaring `digest-env` in a label while
+  `image:` uses another variable is therefore refused at the next slice; it is
+  not proven by the declaration parsing alone. The write uses the existing
+  backup, concurrent-change detection and atomic write rules of the editor.
 - After the write, the desired digest is in `.env`. A later `docker compose up`
   therefore uses the same digest and cannot silently return to the old image.
   The activated digest remains desired even when the subsequent recreation

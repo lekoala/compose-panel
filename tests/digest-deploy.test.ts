@@ -45,6 +45,7 @@ describe("digest deployment declaration", () => {
             "acme/app",
             "ghcr.io/acme/app",
             "localhost:5000/acme/app",
+            "registry:5000/app",
             "registry.example.com:8443/team/app",
         ]) {
             expect(isImageRepository(repository)).toBe(true);
@@ -61,6 +62,16 @@ describe("digest deployment declaration", () => {
             "ghcr.io:0/acme/app",
             "acme/app:tag",
             "with space",
+            "app:123",
+            "app:2026",
+            "app:80",
+            "registry:5000",
+            "registry:5000/",
+            "registry:5000//app",
+            "registry:5000/app:tag",
+            "registry..example/app",
+            ".registry/app",
+            "registry./app",
         ]) {
             expect(isImageRepository(repository)).toBe(false);
         }
@@ -179,6 +190,53 @@ describe("digest promotion in .env", () => {
         expect(promoteEnvDigest("", "APP_DIGEST", "latest").ok).toBe(false);
         expect(promoteEnvDigest("", "app_digest", DIGEST_B).ok).toBe(false);
         expect(promoteEnvDigest(`APP_DIGEST="${DIGEST_A}\n`, "APP_DIGEST", DIGEST_B).ok).toBe(false);
+        expect(promoteEnvDigest("TEXT='unterminated\n", "APP_DIGEST", DIGEST_B).ok).toBe(false);
+        expect(promoteEnvDigest("TEXT='unterminated\n", "APP_DIGEST", DIGEST_B)).toEqual({
+            ok: false,
+            reason: "The .env file has an unterminated quoted value.",
+        });
+    });
+
+    test("never treats a line inside a multiline quoted value as a real variable", () => {
+        const source = `TEXT='a\nAPP_DIGEST=inside\nb'\n`;
+        expect(readEnvValue(source, "APP_DIGEST")).toEqual({ ok: true, value: null });
+        expect(promoteEnvDigest(source, "APP_DIGEST", DIGEST_B)).toEqual({
+            ok: true,
+            source: `${source}APP_DIGEST=${DIGEST_B}\n`,
+            previous: null,
+            changed: true,
+        });
+        const withReal = `${source}APP_DIGEST=${DIGEST_A}\n`;
+        const promoted = promoteEnvDigest(withReal, "APP_DIGEST", DIGEST_B);
+        expect(promoted).toEqual({
+            ok: true,
+            source: `${source}APP_DIGEST=${DIGEST_B}\n`,
+            previous: DIGEST_A,
+            changed: true,
+        });
+        expect(readEnvValue(withReal, "APP_DIGEST")).toEqual({ ok: true, value: DIGEST_A });
+    });
+
+    test("refuses to rewrite a multiline existing value but reads an unrelated one", () => {
+        const source = `APP_DIGEST='a\nb'\n`;
+        expect(readEnvValue(source, "APP_DIGEST")).toEqual({ ok: true, value: "a\nb" });
+        expect(promoteEnvDigest(source, "APP_DIGEST", DIGEST_B).ok).toBe(false);
+        const unrelated = `TEXT="line one\nline two"\nAPP_DIGEST=${DIGEST_A}\n`;
+        const promoted = promoteEnvDigest(unrelated, "APP_DIGEST", DIGEST_B);
+        expect(promoted.ok && promoted.source).toBe(`TEXT="line one\nline two"\nAPP_DIGEST=${DIGEST_B}\n`);
+    });
+
+    test("preserves mixed line endings and trailing spaces byte for byte outside the value", () => {
+        const source = `A=1\r\nAPP_DIGEST=${DIGEST_A}   \r\nB=2\nC=3`;
+        const promoted = promoteEnvDigest(source, "APP_DIGEST", DIGEST_B);
+        expect(promoted).toEqual({
+            ok: true,
+            source: `A=1\r\nAPP_DIGEST=${DIGEST_B}   \r\nB=2\nC=3`,
+            previous: DIGEST_A,
+            changed: true,
+        });
+        const commented = promoteEnvDigest(`APP_DIGEST=${DIGEST_A} \t # keep  \n`, "APP_DIGEST", DIGEST_B);
+        expect(commented.ok && commented.source).toBe(`APP_DIGEST=${DIGEST_B} \t # keep  \n`);
     });
 });
 

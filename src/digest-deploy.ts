@@ -42,7 +42,8 @@ export type DigestDeployTarget =
 
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const ENV_KEY = /^[A-Z][A-Z0-9_]{0,63}$/;
-const REPOSITORY_SEGMENT = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
+const REPOSITORY_SEGMENT = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
+const REGISTRY_HOST = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
 const PORT = /^[0-9]{1,5}$/;
 
 /** Select only the three `panel.deploy.*` labels; every other label stays in the provider. */
@@ -81,7 +82,10 @@ export function isImageRepository(value: string): boolean {
             if (index !== 0) return false;
             const host = segment.slice(0, colon);
             const port = segment.slice(colon + 1);
-            if (!REPOSITORY_SEGMENT.test(host) || !PORT.test(port) || Number(port) < 1 || Number(port) > 65535) return false;
+            if (!REGISTRY_HOST.test(host) || !PORT.test(port) || Number(port) < 1 || Number(port) > 65535) return false;
+            // A first segment with a port is a registry host: it needs a
+            // repository path. Without one, `app:123` would be a tag, not a repo.
+            if (segments.length < 2) return false;
             continue;
         }
         if (!REPOSITORY_SEGMENT.test(segment)) return false;
@@ -170,25 +174,87 @@ function replaceEnvValue(raw: string, digest: string): { ok: true; value: string
         return { ok: true, value: `${quote}${digest}${quote}${raw.slice(i + 1)}` };
     }
     const comment = /\s+#/.exec(raw);
-    if (!comment) return { ok: true, value: digest };
-    return { ok: true, value: `${digest}${raw.slice(comment.index)}` };
-}
-
-interface AssignmentLines {
-    indices: number[];
-}
-
-function findAssignmentLines(lines: string[], key: string): AssignmentLines {
-    const pattern = new RegExp(`^\\s*(?:export\\s+)?${key}\\s*=`);
-    const indices: number[] = [];
-    for (const [index, line] of lines.entries()) {
-        if (pattern.test(line)) indices.push(index);
+    if (comment) {
+        const suffix = raw.slice(comment.index);
+        return { ok: true, value: `${digest}${suffix}` };
     }
-    return { indices };
+    // Preserve trailing horizontal whitespace exactly as written.
+    const trailing = /[ \t]+$/.exec(raw);
+    if (trailing) return { ok: true, value: `${digest}${trailing[0]}` };
+    return { ok: true, value: digest };
 }
 
-function assignmentMatch(line: string, key: string): RegExpExecArray | null {
-    return new RegExp(`^(\\s*(?:export\\s+)?${key}\\s*=\\s*)(.*)$`).exec(line);
+interface EnvAssignmentSpan {
+    key: string;
+    /** Start of the physical line holding the assignment. */
+    lineStart: number;
+    /** Offset after `=` and the spaces that follow it. */
+    valueStart: number;
+    /** End of the entire value (after the closing quote when quoted). */
+    valueEnd: number;
+    /** End of the physical line content (before its line ending). */
+    lineEnd: number;
+    /** True when a quoted value closes on a later physical line. */
+    multiline: boolean;
+}
+
+class EnvScanError extends Error {}
+
+/**
+ * Scan `.env` assignments with physical-line offsets. A quoted value that
+ * spans lines is consumed as one assignment, so a line inside a certificate,
+ * key or text block is never mistaken for a variable. An unterminated quoted
+ * value anywhere makes the whole file unusable rather than guessed at.
+ */
+function scanEnvAssignments(source: string): EnvAssignmentSpan[] {
+    const assignments: EnvAssignmentSpan[] = [];
+    let pos = 0;
+    while (pos < source.length) {
+        const newline = source.indexOf("\n", pos);
+        const lineBreakAt = newline === -1 ? source.length : newline;
+        const nextPos = newline === -1 ? source.length : newline + 1;
+        let contentEnd = lineBreakAt;
+        if (contentEnd > pos && source[contentEnd - 1] === "\r") contentEnd -= 1;
+        const line = source.slice(pos, contentEnd);
+        const match = /^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*/.exec(line);
+        if (!match) {
+            pos = nextPos;
+            continue;
+        }
+        const key = match[1]!;
+        const valueStart = pos + match[0].length;
+        const first = source[valueStart];
+        if (first === "'" || first === '"') {
+            let i = valueStart + 1;
+            let closed = false;
+            while (i < source.length) {
+                const ch = source[i]!;
+                if (ch === first) {
+                    closed = true;
+                    break;
+                }
+                if (first === '"' && ch === "\\" && i + 1 < source.length) {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+            if (!closed) throw new EnvScanError("The .env file has an unterminated quoted value.");
+            const valueEnd = i + 1;
+            const multiline = valueEnd > contentEnd;
+            assignments.push({ key, lineStart: pos, valueStart, valueEnd, lineEnd: contentEnd, multiline });
+            if (multiline) {
+                const closeNewline = source.indexOf("\n", valueEnd);
+                pos = closeNewline === -1 ? source.length : closeNewline + 1;
+            } else {
+                pos = nextPos;
+            }
+            continue;
+        }
+        assignments.push({ key, lineStart: pos, valueStart, valueEnd: contentEnd, lineEnd: contentEnd, multiline: false });
+        pos = nextPos;
+    }
+    return assignments;
 }
 
 export type EnvDigestRead = { ok: true; value: string | null } | { ok: false; reason: string };
@@ -196,45 +262,62 @@ export type EnvDigestRead = { ok: true; value: string | null } | { ok: false; re
 /** Read one variable from raw `.env` text; duplicate assignments are refused. */
 export function readEnvValue(source: string, key: string): EnvDigestRead {
     if (!isDigestEnvKey(key)) return { ok: false, reason: "The environment variable name is not valid." };
-    const lines = source.split(/\r?\n/);
-    const { indices } = findAssignmentLines(lines, key);
-    if (indices.length === 0) return { ok: true, value: null };
-    if (indices.length > 1) return { ok: false, reason: `${key} is defined more than once in .env.` };
-    const match = assignmentMatch(lines[indices[0]!]!, key);
-    if (!match) return { ok: true, value: null };
-    const parsed = parseEnvAssignmentValue(match[2]!);
+    let assignments: EnvAssignmentSpan[];
+    try {
+        assignments = scanEnvAssignments(source);
+    } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : "The .env file could not be scanned." };
+    }
+    const matches = assignments.filter((entry) => entry.key === key);
+    if (matches.length === 0) return { ok: true, value: null };
+    if (matches.length > 1) return { ok: false, reason: `${key} is defined more than once in .env.` };
+    const assignment = matches[0]!;
+    const parsed = parseEnvAssignmentValue(source.slice(assignment.valueStart, assignment.valueEnd));
     return parsed.ok ? { ok: true, value: parsed.value } : parsed;
 }
 
 export type EnvDigestPromotion = { ok: true; source: string; previous: string | null; changed: boolean } | { ok: false; reason: string };
 
 /**
- * Set one digest variable in raw `.env` text. Comments, other lines, the
- * variable's quote style, `export` prefix and trailing comment are preserved;
- * an absent variable is appended. A duplicate definition is refused instead of
- * guessing which one Compose uses.
+ * Set one digest variable in raw `.env` text. Only the value range of the
+ * single assignment is replaced: every other byte (mixed line endings, other
+ * lines, comments, `export` prefix, quote style, trailing spaces and trailing
+ * comment) stays exactly as it was. An absent variable is appended. A duplicate
+ * definition, a multiline value or an unanalyzable file is refused.
  */
 export function promoteEnvDigest(source: string, key: string, digest: string): EnvDigestPromotion {
     if (!isDigestEnvKey(key)) return { ok: false, reason: "The environment variable name is not valid." };
     if (!isImageDigest(digest)) return { ok: false, reason: "The digest must be one full lowercase sha256 digest." };
-    const eol = source.includes("\r\n") ? "\r\n" : "\n";
-    const lines = source.split(/\r?\n/);
-    const { indices } = findAssignmentLines(lines, key);
-    if (indices.length > 1) return { ok: false, reason: `${key} is defined more than once in .env.` };
-    if (indices.length === 0) {
+    let assignments: EnvAssignmentSpan[];
+    try {
+        assignments = scanEnvAssignments(source);
+    } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : "The .env file could not be scanned." };
+    }
+    const matches = assignments.filter((entry) => entry.key === key);
+    if (matches.length > 1) return { ok: false, reason: `${key} is defined more than once in .env.` };
+    if (matches.length === 0) {
         const line = `${key}=${digest}`;
-        if (source.length === 0) return { ok: true, source: `${line}${eol}`, previous: null, changed: true };
+        if (source.length === 0) return { ok: true, source: `${line}\n`, previous: null, changed: true };
+        const lastBreak = source.lastIndexOf("\n");
+        const endsCrLf = lastBreak > 0 && source[lastBreak - 1] === "\r";
+        const eol = lastBreak !== -1 && endsCrLf ? "\r\n" : "\n";
         if (source.endsWith("\n")) return { ok: true, source: `${source}${line}${eol}`, previous: null, changed: true };
         return { ok: true, source: `${source}${eol}${line}${eol}`, previous: null, changed: true };
     }
-    const line = lines[indices[0]!]!;
-    const match = assignmentMatch(line, key);
-    if (!match) return { ok: false, reason: `The existing ${key} assignment could not be read.` };
-    const previous = parseEnvAssignmentValue(match[2]!);
+    const assignment = matches[0]!;
+    if (assignment.multiline) {
+        return { ok: false, reason: `The existing ${key} value spans multiple lines and cannot be promoted safely.` };
+    }
+    const previous = parseEnvAssignmentValue(source.slice(assignment.valueStart, assignment.valueEnd));
     if (!previous.ok) return { ok: false, reason: previous.reason };
     if (previous.value === digest) return { ok: true, source, previous: previous.value, changed: false };
-    const replaced = replaceEnvValue(match[2]!, digest);
+    const replaced = replaceEnvValue(source.slice(assignment.valueStart, assignment.valueEnd), digest);
     if (!replaced.ok) return { ok: false, reason: replaced.reason };
-    lines[indices[0]!] = `${match[1]!}${replaced.value}`;
-    return { ok: true, source: lines.join(eol), previous: previous.value, changed: true };
+    return {
+        ok: true,
+        source: `${source.slice(0, assignment.valueStart)}${replaced.value}${source.slice(assignment.valueEnd)}`,
+        previous: previous.value,
+        changed: true,
+    };
 }
