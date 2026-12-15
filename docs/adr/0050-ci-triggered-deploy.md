@@ -4,7 +4,9 @@ Status: Accepted (managed-site pilot, 2026-11-25). Implemented in the same
 change; the real-host checklist was run and recorded on 2026-11-27
 ([record](../validation/managed-site-pilot-2026-11-27.md)). The loopback path
 passed; CI through the installed 0.7.0 TLS proxy was partial because its Basic
-Auth and the bearer token share the `Authorization` header.
+Auth and the bearer token share the `Authorization` header. Amended by
+[ADR 0063](0063-managed-sites-stable.md): the global enable flag is removed; the
+manifest, credential, nonce and window remain the gates.
 
 [ADR 0061](0061-machine-credentials-behind-basic-auth.md) updates the credential
 transport and how failed authentications affect requests and audit.

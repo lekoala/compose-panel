@@ -1,6 +1,6 @@
 # ADR 0043 — Bounded Git release lifecycle
 
-Status: Accepted (pilot scope)
+Status: Accepted (pilot scope). Amended by [ADR 0063](0063-managed-sites-stable.md): the global enable flag is removed; a valid manifest is the only opt-in.
 
 [ADR 0047](0047-private-git-over-ssh.md) adds private SSH to the HTTPS pilot.
 
@@ -34,7 +34,8 @@ migration in this increment.
 All of the following, revalidated under the stack lock before anything is
 fetched:
 
-- `COMPOSE_PANEL_MANAGED_SITES_ENABLED=true` and a valid manifest (ADR 0042);
+- a valid manifest (ADR 0042) — the global enable flag this list originally
+  also required was removed by [ADR 0063](0063-managed-sites-stable.md);
 - `deploy.kind: "bind-mount"`; an image-only stack is refused with an
   actionable message that points to its CI/image path;
 - the declared gateway and runtime services exist in `config --services`;

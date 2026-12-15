@@ -331,8 +331,8 @@ opens the pre-provisioned files in `site/private/ssh` from the staging repo's
 working directory. The remaining Git commands use the base environment.
 See [ADR 0047](adr/0047-private-git-over-ssh.md).
 
-The route is `POST /stacks/<name>/deploy`, exposed only when
-`COMPOSE_PANEL_MANAGED_SITES_ENABLED=true` **and** the manifest is valid
+The route is `POST /stacks/<name>/deploy`, exposed only when the manifest is
+valid
 ([ADR 0042](adr/0042-managed-site-ownership.md), [ADR 0043](adr/0043-bounded-git-release-lifecycle.md)).
 The body carries only the stack name, the CSRF token and a confirmation. Under
 the existing per-stack lock and project reservation the panel re-reads the

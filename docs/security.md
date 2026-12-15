@@ -107,7 +107,8 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
   unattended CI.
 
 ## Managed-site creation (ADR 0042)
-- `/new-site`, `/new-site/preview` and `/new-site` exist only with the flag.
+- `/new-site` and `/new-site/preview` are registered on every panel; a valid
+  per-stack manifest is the opt-in for an existing stack (ADR 0063).
   The authenticated form sends bounded identifiers: folder name, site ID,
   project, a port in 41000–41999, a channel id, a Git URL/ref and declared paths
   below `shared/`. It never sends a command, an image, a host path or an option.
@@ -150,8 +151,8 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
   for the runtime image's UID (ADR 0042).
 
 ## Managed-site deploy (ADR 0042, ADR 0043)
-- The deploy route exists only with `COMPOSE_PANEL_MANAGED_SITES_ENABLED=true`
-  **and** a valid manifest. The browser sends identifiers only: no URL, ref,
+- The deploy route exists for a valid managed-site manifest. The browser sends
+  identifiers only: no URL, ref,
   path, image or option comes from a request. The manifest is trusted operator
   configuration, read as a bounded regular file, and never rendered without
   escaping or logged.
@@ -173,7 +174,7 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
   That drift refuses instead of changing the rollback target.
 - The baseline is mandatory: `current`, its completed metadata, its revision
   script and the fixed probe must agree on one full SHA before the first stop.
-  There is no first deploy without a rollback target in the pilot.
+  There is no first deploy without a rollback target in the managed-site deploy.
 - `src/git-release.ts` runs a fixed `git` executable with an explicit argument
   array, never a shell, and an environment built from an allow-list: no
   inherited system/global config, hooks, credential helper, askpass, terminal

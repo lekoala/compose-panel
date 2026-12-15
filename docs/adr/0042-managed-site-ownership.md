@@ -1,6 +1,6 @@
 # ADR 0042 — Managed site ownership and generated Compose
 
-Status: Accepted (pilot scope)
+Status: Accepted (pilot scope). Amended by [ADR 0063](0063-managed-sites-stable.md): the global enable flag is removed; a valid manifest is the only opt-in.
 
 ## Context
 
@@ -296,12 +296,13 @@ guarantees:
 
 ### Activation gate
 
-`COMPOSE_PANEL_MANAGED_SITES_ENABLED` (default `false`) **and** a valid manifest,
-which in v1 always carries the `deploy` block. Deploy additionally requires
-ADR 0043's eligibility; an image-only stack cannot be a managed site and keeps
-its CI/image path. When the flag is off there is no route, no site section, no
-manifest read and no extra Docker call. When the manifest is invalid the stack
-stays an ordinary, read-only stack.
+A valid manifest, which in v1 always carries the `deploy` block. (This ADR
+originally also required `COMPOSE_PANEL_MANAGED_SITES_ENABLED`; the global flag
+was removed by [ADR 0063](0063-managed-sites-stable.md).) Deploy additionally
+requires ADR 0043's eligibility; an image-only stack cannot be a managed site
+and keeps its CI/image path. When the manifest is absent the stack stays an
+ordinary stack. When the manifest is invalid the stack stays an ordinary,
+read-only stack.
 
 ### Security invariants
 

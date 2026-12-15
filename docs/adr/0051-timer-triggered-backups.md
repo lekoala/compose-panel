@@ -6,6 +6,8 @@ change; the real-host checklist was run and recorded on 2026-11-27
 
 [ADR 0061](0061-machine-credentials-behind-basic-auth.md) updates the credential
 transport and how failed authentications affect requests and audit.
+[ADR 0063](0063-managed-sites-stable.md) removes the global managed-site enable
+flag; the manifest and the site-scoped credential remain the gates.
 
 ## Context
 

@@ -107,7 +107,6 @@ function makeApp(
         operationTimeoutMs: 60_000,
         rolloutEnabled: false,
         rolloutTimeoutMs: 900_000,
-        managedSitesEnabled: false,
         maintenanceTimeoutMs: 300_000,
         shutdownGraceMs: 5_000,
         sseHeartbeatMs: 15_000,
@@ -849,13 +848,7 @@ describe("external database explorer link", () => {
         );
         try {
             const { provider } = controllableProvider();
-            const app = makeApp(
-                { managedSitesEnabled: true, databaseExplorerUrl: "https://db.example.com" },
-                undefined,
-                provider,
-                undefined,
-                root,
-            );
+            const app = makeApp({ databaseExplorerUrl: "https://db.example.com" }, undefined, provider, undefined, root);
             const session = await login(app);
             const html = await (await authed(app, `/stacks/${name}`, session)).text();
             expect(html).toContain('href="https://db.example.com/?connection=seed%3Ashop-staging"');
@@ -917,13 +910,7 @@ describe("external database explorer link", () => {
             // The explorer is UI-only: it never reaches the generated Compose file.
             expect(compose).not.toContain("x-compose-panel");
             const { provider } = controllableProvider();
-            const app = makeApp(
-                { managedSitesEnabled: true, databaseExplorerUrl: "https://db.example.com" },
-                undefined,
-                provider,
-                undefined,
-                managedRoot,
-            );
+            const app = makeApp({ databaseExplorerUrl: "https://db.example.com" }, undefined, provider, undefined, managedRoot);
             const session = await login(app);
             const response = await authed(app, `/stacks/${name}`, session);
             expect(response.status).toBe(200);
@@ -3100,6 +3087,16 @@ describe("verified project context", () => {
         });
     }
 
+    // Admission now reads the per-stack manifest asynchronously before the
+    // command starts, so wait for the accepted operation to reach a terminal
+    // state before asserting on what it ran.
+    async function waitForOperation(app: App, stack = "demo"): Promise<void> {
+        const deadline = Date.now() + 5000;
+        while (Date.now() < deadline && app.operations.forStack(stack)?.status === "running") {
+            await Bun.sleep(1);
+        }
+    }
+
     test("refuses down on an ambiguous project without calling Docker", async () => {
         const file = join(root, "demo", "compose.yaml");
         const spy: Spy = { mutations: [], validates: [] };
@@ -3151,6 +3148,7 @@ describe("verified project context", () => {
         expect(spy.mutations).toEqual([]);
         const created = await postOperation(app, session, csrf, "up");
         expect(created.status).toBe(303);
+        await waitForOperation(app);
         expect(spy.mutations.length).toBe(1);
         expect(spy.mutations[0]![spy.mutations[0]!.indexOf("-p") + 1]).toBe("demo-proj");
     });
@@ -3162,6 +3160,7 @@ describe("verified project context", () => {
         const session = await login(app);
         const response = await postOperation(app, session, await csrfOf(app, session), "down");
         expect(response.status).toBe(303);
+        await waitForOperation(app);
         expect(spy.mutations.length).toBe(1);
         const position = spy.mutations[0]!.indexOf("-p");
         expect(position).toBeGreaterThan(-1);
@@ -3186,11 +3185,16 @@ describe("verified project context", () => {
         const app = makeApp({}, spyRunner(lsOf([projectEntry("demo-proj", file)]), spy));
         const session = await login(app);
 
+        const idle = async () => {
+            for (let i = 0; i < 500 && app.operations.forStack("demo")?.status === "running"; i += 1) await Bun.sleep(1);
+        };
         expect((await postOperation(app, session, await csrfOf(app, session), "down")).status).toBe(303);
+        await idle();
         expect(spy.mutations[0]!.includes("--env-file")).toBe(false);
 
         await writeFile(envPath, "FOO=bar\n");
         expect((await postOperation(app, session, await csrfOf(app, session), "down")).status).toBe(303);
+        await idle();
         const args = spy.mutations[1]!;
         const position = args.indexOf("--env-file");
         expect(position).toBeGreaterThan(-1);
@@ -5290,18 +5294,27 @@ describe("managed-site deploy gate", () => {
         return /name="csrf" value="([^"]+)"/.exec(await (await authed(app, "/about", session)).text())![1]!;
     }
 
-    test("has no route at all when the feature flag is off", async () => {
-        const app = makeApp();
+    test("refuses a deploy on an ordinary stack that has no manifest", async () => {
+        // Routes are always registered (ADR 0063); a valid manifest is the
+        // only opt-in, so an ordinary stack is refused without starting a job.
+        const dir = await resolveRoot(await mkdtemp(join(tmpdir(), "compose-panel-ordinary-")));
+        await mkdir(join(dir, "demo"));
+        await writeFile(join(dir, "demo", "compose.yaml"), "name: ordinary\nservices:\n  web:\n    image: nginx:alpine\n");
+        const app = makeApp({}, undefined, undefined, undefined, dir);
         const session = await login(app);
         const csrf = await csrfOf(app, session);
-        const response = await authed(app, "/stacks/demo/deploy", session, {
-            method: "POST",
-            headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
-            body: new URLSearchParams({ csrf }).toString(),
-        });
-        expect([404, 405]).toContain(response.status);
-        expect(app.operations.forStack("demo")).toBeNull();
-        await app.beginShutdown(100);
+        try {
+            const response = await authed(app, "/stacks/demo/deploy", session, {
+                method: "POST",
+                headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+                body: new URLSearchParams({ csrf }).toString(),
+            });
+            expect(response.status).toBe(409);
+            expect(app.operations.forStack("demo")).toBeNull();
+        } finally {
+            await app.beginShutdown(100);
+            await rm(dir, { recursive: true, force: true });
+        }
     });
 
     test("refuses a deploy while an unacknowledged attempt marker exists", async () => {
@@ -5309,7 +5322,7 @@ describe("managed-site deploy gate", () => {
         await mkdir(join(dir, "demo", "site", "private"), { recursive: true });
         await writeFile(join(dir, "demo", "site", "private", "deploy-attempt.json"), VALID_MARKER);
         const { provider, calls } = controllableProvider();
-        const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir);
+        const app = makeApp({}, undefined, provider, undefined, dir);
         const session = await login(app);
         const csrf = await csrfOf(app, session);
         const response = await authed(app, "/stacks/demo/deploy", session, {
@@ -5327,7 +5340,7 @@ describe("managed-site deploy gate", () => {
     test("shows the baseline form (no release yet) and the acknowledgement form on the stack page", async () => {
         const dir = await managedRoot();
         const { provider } = controllableProvider();
-        const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir);
+        const app = makeApp({}, undefined, provider, undefined, dir);
         const session = await login(app);
 
         const page = await authed(app, "/stacks/demo", session);
@@ -5354,7 +5367,7 @@ describe("managed-site deploy gate", () => {
         await mkdir(privateDir, { recursive: true });
         await writeFile(marker, VALID_MARKER);
         const { provider } = controllableProvider();
-        const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir);
+        const app = makeApp({}, undefined, provider, undefined, dir);
         const session = await login(app);
         const csrf = await csrfOf(app, session);
         const post = (fields: Record<string, string>) =>
@@ -5398,7 +5411,7 @@ describe("managed-site deploy gate", () => {
             ...base,
             listProjects: async () => ({ code: 0, stdout: "[]", stderr: "", timedOut: false, truncated: false }),
         };
-        const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir);
+        const app = makeApp({}, undefined, provider, undefined, dir);
         const session = await login(app);
         const csrf = await csrfOf(app, session);
         const response = await authed(app, "/stacks/demo/operations", session, {
@@ -5420,7 +5433,7 @@ describe("managed-site deploy gate", () => {
         await mkdir(join(dir, "demo"));
         await writeFile(join(dir, "demo", "compose.yaml"), "services:\n  app:\n    image: nginx:alpine\n");
         const { provider } = controllableProvider();
-        const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir);
+        const app = makeApp({}, undefined, provider, undefined, dir);
         const session = await login(app);
         const page = await authed(app, "/stacks/demo", session);
         expect(page.status).toBe(200);
@@ -5505,7 +5518,7 @@ describe.skipIf(process.platform === "win32")("managed-site creation flow", () =
     test("previews the exact generated files without writing anything", async () => {
         const dir = await emptyRoot();
         const calls: string[] = [];
-        const app = makeApp({ managedSitesEnabled: true }, undefined, siteProvider(calls), undefined, dir, inspector());
+        const app = makeApp({}, undefined, siteProvider(calls), undefined, dir, inspector());
         const session = await login(app);
         const csrf = await csrfOf(app, session);
         const response = await post(app, session, "/new-site/preview", { csrf, ...fields() });
@@ -5523,7 +5536,7 @@ describe.skipIf(process.platform === "win32")("managed-site creation flow", () =
     test("creates one managed site, reserves its port and refuses a second claim", async () => {
         const dir = await emptyRoot();
         const calls: string[] = [];
-        const app = makeApp({ managedSitesEnabled: true }, undefined, siteProvider(calls), undefined, dir, inspector());
+        const app = makeApp({}, undefined, siteProvider(calls), undefined, dir, inspector());
         const session = await login(app);
         const csrf = await csrfOf(app, session);
         const created = await post(app, session, "/new-site", { csrf, ...fields() });
@@ -5547,7 +5560,7 @@ describe.skipIf(process.platform === "win32")("managed-site creation flow", () =
     test("writes the fixed Composer build when the form asks for it", async () => {
         const dir = await emptyRoot();
         const calls: string[] = [];
-        const app = makeApp({ managedSitesEnabled: true }, undefined, siteProvider(calls), undefined, dir, inspector());
+        const app = makeApp({}, undefined, siteProvider(calls), undefined, dir, inspector());
         const session = await login(app);
         const csrf = await csrfOf(app, session);
         const preview = await post(app, session, "/new-site/preview", { csrf, ...fields({ composer: "on" }) });
@@ -5562,7 +5575,7 @@ describe.skipIf(process.platform === "win32")("managed-site creation flow", () =
     test("refuses a raw save of a generated Compose file", async () => {
         const dir = await emptyRoot();
         const calls: string[] = [];
-        const app = makeApp({ managedSitesEnabled: true }, undefined, siteProvider(calls), undefined, dir, inspector());
+        const app = makeApp({}, undefined, siteProvider(calls), undefined, dir, inspector());
         const session = await login(app);
         const csrf = await csrfOf(app, session);
         expect((await post(app, session, "/new-site", { csrf, ...fields() })).status).toBe(303);
@@ -5582,7 +5595,7 @@ describe.skipIf(process.platform === "win32")("managed-site creation flow", () =
     test("refuses an operation when a generated file has drifted", async () => {
         const dir = await emptyRoot();
         const calls: string[] = [];
-        const app = makeApp({ managedSitesEnabled: true }, undefined, siteProvider(calls), undefined, dir, inspector());
+        const app = makeApp({}, undefined, siteProvider(calls), undefined, dir, inspector());
         const session = await login(app);
         const csrf = await csrfOf(app, session);
         expect((await post(app, session, "/new-site", { csrf, ...fields() })).status).toBe(303);
@@ -5616,7 +5629,7 @@ describe.skipIf(process.platform === "win32")("managed-site creation flow", () =
     test("refuses Up before a baseline exists", async () => {
         const dir = await emptyRoot();
         const calls: string[] = [];
-        const app = makeApp({ managedSitesEnabled: true }, undefined, siteProvider(calls), undefined, dir, inspector());
+        const app = makeApp({}, undefined, siteProvider(calls), undefined, dir, inspector());
         const session = await login(app);
         const csrf = await csrfOf(app, session);
         expect((await post(app, session, "/new-site", { csrf, ...fields() })).status).toBe(303);
@@ -5634,7 +5647,7 @@ describe.skipIf(process.platform === "win32")("managed-site creation flow", () =
     test("refuses a baseline while the site is running", async () => {
         const dir = await emptyRoot();
         const calls: string[] = [];
-        const creation = makeApp({ managedSitesEnabled: true }, undefined, siteProvider(calls), undefined, dir, inspector());
+        const creation = makeApp({}, undefined, siteProvider(calls), undefined, dir, inspector());
         const creationSession = await login(creation);
         const csrf = await csrfOf(creation, creationSession);
         expect((await post(creation, creationSession, "/new-site", { csrf, ...fields() })).status).toBe(303);
@@ -5684,7 +5697,7 @@ describe.skipIf(process.platform === "win32")("managed-site creation flow", () =
             managedSiteFacts: async () => facts,
             projectServices: async () => ({ ...empty, stdout: '{"Service":"gateway","State":"running"}\n' }),
         };
-        const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir, inspector());
+        const app = makeApp({}, undefined, provider, undefined, dir, inspector());
         const session = await login(app);
         const appCsrf = await csrfOf(app, session);
         const response = await post(app, session, "/stacks/acme-shop/baseline", { csrf: appCsrf });
@@ -5699,7 +5712,7 @@ describe.skipIf(process.platform === "win32")("managed-site creation flow", () =
     test("refuses a regenerated port that another site already reserves", async () => {
         const dir = await emptyRoot();
         const calls: string[] = [];
-        const app = makeApp({ managedSitesEnabled: true }, undefined, siteProvider(calls), undefined, dir, inspector());
+        const app = makeApp({}, undefined, siteProvider(calls), undefined, dir, inspector());
         const session = await login(app);
         const csrf = await csrfOf(app, session);
         expect((await post(app, session, "/new-site", { csrf, ...fields() })).status).toBe(303);
@@ -5788,14 +5801,7 @@ describe.skipIf(process.platform === "win32")("managed-site creation flow", () =
                     };
                 },
             };
-            const app = makeApp(
-                { managedSitesEnabled: true, caddyEnabled: true, caddySocketPath: socketPath },
-                undefined,
-                provider,
-                undefined,
-                dir,
-                inspector(),
-            );
+            const app = makeApp({ caddyEnabled: true, caddySocketPath: socketPath }, undefined, provider, undefined, dir, inspector());
             const session = await login(app);
             const csrf = await csrfOf(app, session);
             expect((await post(app, session, "/new-site", { csrf, ...fields() })).status).toBe(303);
@@ -5828,7 +5834,7 @@ describe.skipIf(process.platform === "win32")("managed-site creation flow", () =
     test("refuses to regenerate through a symlinked generated folder", async () => {
         const dir = await emptyRoot();
         const calls: string[] = [];
-        const app = makeApp({ managedSitesEnabled: true }, undefined, siteProvider(calls), undefined, dir, inspector());
+        const app = makeApp({}, undefined, siteProvider(calls), undefined, dir, inspector());
         const session = await login(app);
         const csrf = await csrfOf(app, session);
         expect((await post(app, session, "/new-site", { csrf, ...fields() })).status).toBe(303);
@@ -5843,6 +5849,103 @@ describe.skipIf(process.platform === "win32")("managed-site creation flow", () =
         expect(response.status).toBe(409);
         expect(await readFile(join(outside, "nginx-site.conf"), "utf8")).toBe(sentinel);
         await app.beginShutdown(100);
+    });
+
+    test("an ordinary stack with its own site/private folder keeps its operations and marker untouched", async () => {
+        const dir = await resolveRoot(await mkdtemp(join(tmpdir(), "compose-panel-ordinary-managed-")));
+        const stackDir = join(dir, "demo");
+        const markerDir = join(stackDir, "site", "private");
+        const marker = join(markerDir, "deploy-attempt.json");
+        const attemptId = "attempt0001";
+        const markerContent = `${JSON.stringify({
+            version: 1,
+            siteId: "ordinary",
+            attemptId,
+            release: "a".repeat(40),
+            prior: "b".repeat(40),
+            phase: "switch",
+            outcome: "pending",
+        })}\n`;
+        await mkdir(markerDir, { recursive: true });
+        await writeFile(join(stackDir, "compose.yaml"), "name: ordinary\nservices:\n  web:\n    image: nginx:alpine\n");
+        await writeFile(marker, markerContent);
+        const calls: string[] = [];
+        const provider = siteProvider(calls);
+        const app = makeApp({}, undefined, provider, undefined, dir);
+        const session = await login(app);
+        const csrf = await csrfOf(app, session);
+        try {
+            // No card or acknowledgement form is derived from the ordinary
+            // stack's private folder.
+            const page = await authed(app, "/stacks/demo", session);
+            expect(page.status).toBe(200);
+            expect(await page.text()).not.toContain("deploy/acknowledge");
+
+            const acknowledged = await authed(app, "/stacks/demo/deploy/acknowledge", session, {
+                method: "POST",
+                headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+                body: new URLSearchParams({ csrf, attempt: attemptId }).toString(),
+            });
+            expect(acknowledged.status).toBe(404);
+            expect(await readFile(marker, "utf8")).toBe(markerContent);
+
+            const up = await authed(app, "/stacks/demo/operations", session, {
+                method: "POST",
+                headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+                body: new URLSearchParams({ csrf, action: "up" }).toString(),
+            });
+            expect(up.status).toBe(303);
+            for (let i = 0; i < 500 && app.operations.forStack("demo")?.status === "running"; i += 1) await Bun.sleep(1);
+            expect(app.operations.forStack("demo")?.status).not.toBe("refused");
+        } finally {
+            await app.beginShutdown(100);
+            await rm(dir, { recursive: true, force: true });
+        }
+    });
+
+    test("a present but invalid manifest refuses mutations without touching a marker", async () => {
+        const dir = await resolveRoot(await mkdtemp(join(tmpdir(), "compose-panel-invalid-managed-")));
+        const stackDir = join(dir, "demo");
+        const markerDir = join(stackDir, "site", "private");
+        const marker = join(markerDir, "deploy-attempt.json");
+        const attemptId = "attempt0001";
+        const markerContent = `${JSON.stringify({
+            version: 1,
+            siteId: "invalid-site",
+            attemptId,
+            release: "a".repeat(40),
+            prior: "b".repeat(40),
+            phase: "switch",
+            outcome: "pending",
+        })}\n`;
+        await mkdir(markerDir, { recursive: true });
+        await writeFile(join(stackDir, "compose.yaml"), "name: invalid-site\nservices:\n  web:\n    image: nginx:alpine\n");
+        await writeFile(join(stackDir, "compose-panel-site.json"), "{ invalid json");
+        await writeFile(marker, markerContent);
+        const { provider } = controllableProvider();
+        const app = makeApp({}, undefined, provider, undefined, dir);
+        const session = await login(app);
+        const csrf = await csrfOf(app, session);
+        try {
+            const acknowledged = await authed(app, "/stacks/demo/deploy/acknowledge", session, {
+                method: "POST",
+                headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+                body: new URLSearchParams({ csrf, attempt: attemptId }).toString(),
+            });
+            expect(acknowledged.status).toBe(409);
+            expect(await readFile(marker, "utf8")).toBe(markerContent);
+
+            const up = await authed(app, "/stacks/demo/operations", session, {
+                method: "POST",
+                headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+                body: new URLSearchParams({ csrf, action: "up" }).toString(),
+            });
+            expect(up.status).toBe(409);
+            expect(app.operations.forStack("demo")).toBeNull();
+        } finally {
+            await app.beginShutdown(100);
+            await rm(dir, { recursive: true, force: true });
+        }
     });
 });
 
@@ -5900,7 +6003,7 @@ describe("managed-site backup (ADR 0049)", () => {
         try {
             const calls: string[][] = [];
             const { provider } = controllableProvider();
-            const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir, undefined, undefined, undefined, {
+            const app = makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, {
                 docker: backupDocker(calls),
                 checkCredentials: async () => ({ ok: true }),
             });
@@ -5933,7 +6036,7 @@ describe("managed-site backup (ADR 0049)", () => {
         try {
             const calls: string[][] = [];
             const { provider } = controllableProvider();
-            const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir, undefined, undefined, undefined, {
+            const app = makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, {
                 docker: backupDocker(calls),
                 checkCredentials: async () => ({ ok: false, reason: "The Restic password file is missing." }),
             });
@@ -5967,7 +6070,7 @@ describe("managed-site backup (ADR 0049)", () => {
                 reason: "upload timed out",
             });
             const { provider } = controllableProvider();
-            const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir);
+            const app = makeApp({}, undefined, provider, undefined, dir);
             const session = await login(app);
             const csrf = /name="csrf" value="([^"]+)"/.exec(await (await authed(app, "/about", session)).text())![1]!;
 
@@ -6020,7 +6123,7 @@ describe("managed-site backup (ADR 0049)", () => {
                 return commandOk();
             };
             const { provider } = controllableProvider();
-            const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir, undefined, undefined, undefined, {
+            const app = makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, {
                 restoreDocker,
                 checkCredentials: async () => ({ ok: true }),
             });
@@ -6051,25 +6154,25 @@ describe("managed-site backup (ADR 0049)", () => {
 });
 
 describe("managed-site machine routing", () => {
-    test("keeps Host validation and opt-in ahead of the machine credential gate", async () => {
-        const enabled = makeApp({ managedSitesEnabled: true });
-        const disabled = makeApp({ managedSitesEnabled: false });
+    test("keeps Host validation ahead of the machine credential gate", async () => {
+        // The global pilot flag is gone (ADR 0063): the machine routes are
+        // always registered, and a per-site manifest plus a credential remain
+        // the two gates after Host validation.
+        const app = makeApp({});
         try {
             for (const action of ["deploy", "backup"]) {
                 const route = `/api/managed-sites/demo/${action}`;
-                expect((await enabled.fetch(new Request(`http://foreign.example${route}`))).status).toBe(400);
-                expect((await disabled.fetch(new Request(`${ORIGIN}${route}`))).status).toBe(302);
-                expect((await enabled.fetch(new Request(`${ORIGIN}${route}`))).status).toBe(401);
-                const unsupported = await enabled.fetch(new Request(`${ORIGIN}${route}`, { method: "PATCH" }));
+                expect((await app.fetch(new Request(`http://foreign.example${route}`))).status).toBe(400);
+                expect((await app.fetch(new Request(`${ORIGIN}${route}`))).status).toBe(401);
+                const unsupported = await app.fetch(new Request(`${ORIGIN}${route}`, { method: "PATCH" }));
                 expect(unsupported.status).toBe(405);
                 expect(unsupported.headers.get("allow")).toBe("GET, POST");
                 for (const invalid of ["%ZZ", "demo%2Fother"]) {
-                    expect((await enabled.fetch(new Request(`${ORIGIN}/api/managed-sites/${invalid}/${action}`))).status).toBe(404);
+                    expect((await app.fetch(new Request(`${ORIGIN}/api/managed-sites/${invalid}/${action}`))).status).toBe(404);
                 }
             }
         } finally {
-            await enabled.beginShutdown(100);
-            await disabled.beginShutdown(100);
+            await app.beginShutdown(100);
         }
     });
 });
@@ -6140,20 +6243,9 @@ describe("CI-triggered deploy (ADR 0050)", () => {
         const dir = await ciRoot();
         try {
             const { provider } = controllableProvider();
-            const app = makeApp(
-                { managedSitesEnabled: true },
-                undefined,
-                provider,
-                undefined,
-                dir,
-                undefined,
-                undefined,
-                undefined,
-                undefined,
-                {
-                    checkVerifier: async () => ({ ok: true, digest: DIGEST }),
-                },
-            );
+            const app = makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, undefined, {
+                checkVerifier: async () => ({ ok: true, digest: DIGEST }),
+            });
             expect((await request(app, "POST", payload(), null)).status).toBe(401);
             expect((await request(app, "POST", payload(), "w".repeat(64))).status).toBe(401);
             const session = await login(app);
@@ -6190,20 +6282,9 @@ describe("CI-triggered deploy (ADR 0050)", () => {
                 }),
             );
             const { provider } = controllableProvider();
-            const app = makeApp(
-                { managedSitesEnabled: true },
-                undefined,
-                provider,
-                undefined,
-                dir,
-                undefined,
-                undefined,
-                undefined,
-                undefined,
-                {
-                    checkVerifier: async () => ({ ok: true, digest: DIGEST }),
-                },
-            );
+            const app = makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, undefined, {
+                checkVerifier: async () => ({ ok: true, digest: DIGEST }),
+            });
             const notEnabled = await app.fetch(
                 new Request(`${ORIGIN}/api/managed-sites/plain/deploy`, {
                     method: "POST",
@@ -6253,20 +6334,9 @@ describe("CI-triggered deploy (ADR 0050)", () => {
         const dir = await ciDeployRoot();
         try {
             const { provider } = controllableProvider();
-            const app = makeApp(
-                { managedSitesEnabled: true },
-                undefined,
-                provider,
-                undefined,
-                dir,
-                undefined,
-                undefined,
-                undefined,
-                undefined,
-                {
-                    checkVerifier: async () => ({ ok: true, digest: DIGEST }),
-                },
-            );
+            const app = makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, undefined, {
+                checkVerifier: async () => ({ ok: true, digest: DIGEST }),
+            });
             const accepted = await request(app, "POST", payload());
             expect(accepted.status).toBe(202);
             const body = (await accepted.json()) as Record<string, unknown>;
@@ -6309,20 +6379,9 @@ describe("CI-triggered deploy (ADR 0050)", () => {
         const dir = await ciRoot();
         try {
             const { provider } = controllableProvider();
-            const app = makeApp(
-                { managedSitesEnabled: true },
-                undefined,
-                provider,
-                undefined,
-                dir,
-                undefined,
-                undefined,
-                undefined,
-                undefined,
-                {
-                    checkVerifier: async () => ({ ok: false, reason: "The CI verifier file is missing." }),
-                },
-            );
+            const app = makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, undefined, {
+                checkVerifier: async () => ({ ok: false, reason: "The CI verifier file is missing." }),
+            });
             const session = await login(app);
             const page = await (await authed(app, "/stacks/demo", session)).text();
             expect(page).toContain("/api/managed-sites/demo/deploy");
@@ -6440,7 +6499,7 @@ describe("timer-triggered backup (ADR 0051)", () => {
         const dir = await timerRoot();
         try {
             const { provider } = controllableProvider();
-            const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir, undefined, undefined, undefined, {
+            const app = makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, {
                 checkCredentials: async () => ({ ok: true }),
                 ...verifier,
             });
@@ -6481,7 +6540,7 @@ describe("timer-triggered backup (ADR 0051)", () => {
                 }),
             );
             const { provider } = controllableProvider();
-            const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir, undefined, undefined, undefined, {
+            const app = makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, {
                 checkCredentials: async () => ({ ok: true }),
                 ...verifier,
             });
@@ -6518,7 +6577,7 @@ describe("timer-triggered backup (ADR 0051)", () => {
         try {
             const calls: string[][] = [];
             const { provider } = controllableProvider();
-            const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir, undefined, undefined, undefined, {
+            const app = makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, {
                 docker: docker(calls),
                 checkCredentials: async () => ({ ok: true }),
                 ...verifier,
@@ -6578,7 +6637,7 @@ describe("timer-triggered backup (ADR 0051)", () => {
             await writeManagedSiteBackupTriggerState(stackDir, stale);
 
             const { provider } = controllableProvider();
-            const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir, undefined, undefined, undefined, {
+            const app = makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, {
                 checkCredentials: async () => ({ ok: true }),
                 ...verifier,
             });
@@ -6603,7 +6662,7 @@ describe("timer-triggered backup (ADR 0051)", () => {
         try {
             const calls: string[][] = [];
             const { provider } = controllableProvider();
-            const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir, undefined, undefined, undefined, {
+            const app = makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, {
                 restoreDocker: restoreDocker(calls),
                 checkCredentials: async () => ({ ok: true }),
                 ...verifier,
@@ -6634,7 +6693,7 @@ describe("timer-triggered backup (ADR 0051)", () => {
         const dir = await timerRoot();
         try {
             const { provider } = controllableProvider();
-            const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir, undefined, undefined, undefined, {
+            const app = makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, {
                 checkCredentials: async () => ({ ok: true }),
                 ...verifier,
             });
@@ -6670,7 +6729,7 @@ describe("timer-triggered backup (ADR 0051)", () => {
                 return commandOk();
             };
             const { provider } = controllableProvider();
-            const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir, undefined, undefined, undefined, {
+            const app = makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, {
                 docker: failingDocker,
                 checkCredentials: async () => ({ ok: true }),
                 ...verifier,
@@ -6784,7 +6843,7 @@ describe("retention preview (ADR 0052)", () => {
         try {
             const calls: string[][] = [];
             const { provider } = controllableProvider();
-            const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir, undefined, undefined, undefined, {
+            const app = makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, {
                 docker: retentionDocker(calls),
                 checkCredentials: async () => ({ ok: true }),
             });
@@ -6832,7 +6891,7 @@ describe("retention preview (ADR 0052)", () => {
 
             const calls: string[][] = [];
             const { provider } = controllableProvider();
-            const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir, undefined, undefined, undefined, {
+            const app = makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, {
                 docker: retentionDocker(calls),
                 checkCredentials: async () => ({ ok: true }),
             });
@@ -6890,7 +6949,7 @@ describe("retention preview (ADR 0052)", () => {
         try {
             const calls: string[][] = [];
             const { provider } = controllableProvider();
-            const app = makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir, undefined, undefined, undefined, {
+            const app = makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, {
                 docker: retentionDocker(calls, {
                     snapshots: JSON.stringify([snapshot(A, T1), snapshot(B, T2)]),
                     forget: JSON.stringify(group([snapshot(A, T1)], [])),
@@ -6974,7 +7033,7 @@ describe("read-only snapshot inventory (ADR 0053)", () => {
         checkCredentials: (stackDir: string, manifest: ManagedSiteManifest) => Promise<ManagedSiteBackupCheck> = async () => ({ ok: true }),
     ) {
         const { provider } = controllableProvider();
-        return makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir, undefined, undefined, undefined, {
+        return makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, {
             docker,
             checkCredentials,
         });
@@ -7149,7 +7208,7 @@ describe("read-only repository check (ADR 0054)", () => {
         checkCredentials: (stackDir: string, manifest: ManagedSiteManifest) => Promise<ManagedSiteBackupCheck> = async () => ({ ok: true }),
     ) {
         const { provider } = controllableProvider();
-        return makeApp({ managedSitesEnabled: true }, undefined, provider, undefined, dir, undefined, undefined, undefined, {
+        return makeApp({}, undefined, provider, undefined, dir, undefined, undefined, undefined, {
             docker,
             checkCredentials,
         });
