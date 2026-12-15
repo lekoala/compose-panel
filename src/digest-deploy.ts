@@ -102,6 +102,41 @@ export function verifyResolvedDigestImage(image: string | null, repository: stri
     return image === `${repository}@${digest}`;
 }
 
+export type PromotionScopeCheck = { ok: true } | { ok: false; reason: string };
+
+/**
+ * Compare the effective configuration hash of every service before and after
+ * a candidate `.env` write. A digest variable can be interpolated into several
+ * services, a label, an environment entry or a command; checking only the
+ * target image is not enough. A single-service promotion must not change any
+ * other service (or add/remove one).
+ */
+export function verifyPromotionScope(
+    before: ReadonlyMap<string, string>,
+    after: ReadonlyMap<string, string>,
+    targetService: string,
+): PromotionScopeCheck {
+    if (!before.has(targetService) || !after.has(targetService)) {
+        return { ok: false, reason: `The target service "${targetService}" is missing from the effective configuration.` };
+    }
+    const names = new Set([...before.keys(), ...after.keys()]);
+    const changed: string[] = [];
+    for (const name of names) {
+        if (name === targetService) continue;
+        const previous = before.get(name);
+        const next = after.get(name);
+        if (previous === undefined || next === undefined || previous !== next) changed.push(name);
+    }
+    if (changed.length > 0) {
+        changed.sort();
+        return {
+            ok: false,
+            reason: `Changing this variable also changes the effective configuration of: ${changed.join(", ")}. A single-service promotion must not affect another service.`,
+        };
+    }
+    return { ok: true };
+}
+
 /**
  * Resolve one service declaration. Absent `panel.deploy.enabled` means the
  * service is not opted in; any other value than exactly "true" is an invalid

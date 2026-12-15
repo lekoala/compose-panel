@@ -8,6 +8,7 @@ import {
     promoteEnvDigest,
     readEnvValue,
     resolveDigestDeployTarget,
+    verifyPromotionScope,
     verifyResolvedDigestImage,
     type ServiceDeployFact,
 } from "../src/digest-deploy.ts";
@@ -129,6 +130,45 @@ describe("digest deployment declaration", () => {
         expect(verifyResolvedDigestImage(`ghcr.io/acme/app@${DIGEST_A}`, "ghcr.io/acme/app", DIGEST_B)).toBe(false);
         expect(verifyResolvedDigestImage("ghcr.io/acme/app:latest", "ghcr.io/acme/app", DIGEST_B)).toBe(false);
         expect(verifyResolvedDigestImage(null, "ghcr.io/acme/app", DIGEST_B)).toBe(false);
+    });
+
+    test("a promotion changing another service's effective configuration is refused", () => {
+        // app and worker share APP_DIGEST: promoting app changes worker too.
+        const before = new Map([
+            ["app", "hash-app-a"],
+            ["worker", "hash-worker-a"],
+            ["db", "hash-db"],
+        ]);
+        const shared = new Map([
+            ["app", "hash-app-b"],
+            ["worker", "hash-worker-b"],
+            ["db", "hash-db"],
+        ]);
+        expect(verifyPromotionScope(before, shared, "app")).toEqual({
+            ok: false,
+            reason: "Changing this variable also changes the effective configuration of: worker. A single-service promotion must not affect another service.",
+        });
+        // Only the target changes.
+        const targetOnly = new Map([
+            ["app", "hash-app-b"],
+            ["worker", "hash-worker-a"],
+            ["db", "hash-db"],
+        ]);
+        expect(verifyPromotionScope(before, targetOnly, "app")).toEqual({ ok: true });
+        // Added or removed services are changes outside the target too.
+        expect(verifyPromotionScope(before, new Map([...targetOnly, ["sidecar", "new"]]), "app").ok).toBe(false);
+        expect(
+            verifyPromotionScope(
+                before,
+                new Map([
+                    ["app", "hash-app-b"],
+                    ["worker", "hash-worker-a"],
+                ]),
+                "app",
+            ).ok,
+        ).toBe(false);
+        // The target must exist on both sides.
+        expect(verifyPromotionScope(before, targetOnly, "missing").ok).toBe(false);
     });
 });
 

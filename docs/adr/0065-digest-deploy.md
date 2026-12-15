@@ -68,6 +68,31 @@ services:
   `image:` uses another variable is therefore refused at the next slice; it is
   not proven by the declaration parsing alone. The write uses the existing
   backup, concurrent-change detection and atomic write rules of the editor.
+
+### Promotion scope
+
+**A single-service digest promotion must not silently change the effective
+configuration of another service.**
+
+A digest variable is not necessarily used by one image line. Two services can
+share `${APP_DIGEST}` (for example `app` and `worker`), or the variable can be
+interpolated into a label, an environment entry or a command. Promoting it for
+`app` would then change the desired state of `worker` without it being
+selected.
+
+- Candidate validation therefore compares the effective configuration of every
+  service before and after the `.env` change (the `config --hash` service hashes
+  when the Compose capability is available), not only the target image. Any
+  difference outside the target service, including an added or removed service,
+  refuses the promotion. When the effective hashes cannot be obtained, the
+  promotion is refused rather than assumed safe.
+- This first slice provides the pure scope check
+  (`verifyPromotionScope(before, after, targetService)`); the deployment
+  operation must call it before the durable write.
+- A future increment may accept an explicit selection of several services
+  sharing the same artifact (for example an application and its workers); it
+  must name them explicitly and verify every unselected service is unchanged.
+  There is no implicit multi-service promotion.
 - After the write, the desired digest is in `.env`. A later `docker compose up`
   therefore uses the same digest and cannot silently return to the old image.
   The activated digest remains desired even when the subsequent recreation
