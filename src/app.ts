@@ -36,7 +36,7 @@ import {
     type ToolboxSourceView,
     type NewSiteDraft,
 } from "./html.ts";
-import { serverLiveView, serverPage } from "./features/server/views.ts";
+import { serverLiveView, serverPage, type ServerImageReview } from "./features/server/views.ts";
 import { SelfUpdateError, SelfUpdater, isImageId } from "./self-update.ts";
 import { managedBy } from "./deployment.ts";
 import { createStack, StackCreationPartialError, type CreateStackRequest } from "./create-stack.ts";
@@ -78,7 +78,8 @@ import { createDiskUsageCache, loadInsights } from "./insights.ts";
 import { StackConflictError, StackPartialError, StackValidationError, readEditableStack, saveEditableStack } from "./editor.ts";
 import { OperationManager, OperationsDisabledError, isOperationAction, type AppActionOutcome, type OperationView } from "./operations.ts";
 import { ImageCheckBusyError, ImageCheckDisabledError, ImageCheckManager, ImageCheckRefusedError, summarizeCheck } from "./image-check.ts";
-import { HostMaintenance, MaintenanceDisabledError } from "./host-maintenance.ts";
+import { HostMaintenance, ImageRemovalSelectionError, MaintenanceDisabledError, IMAGE_REMOVAL_MAX } from "./host-maintenance.ts";
+import { loadImageStorage } from "./image-storage.ts";
 import { isMaintenanceScope } from "./maintenance.ts";
 import { MaintenanceBusyError, StackBusyError, StackLocks } from "./locks.ts";
 import { listBackups, pruneBackups } from "./backups.ts";
@@ -540,6 +541,18 @@ export function createApp(options: AppOptions): App {
         // The estimate is the same on-demand listing as disk usage, in detail.
         previewTimeoutMs: config.diskUsageTimeoutMs,
         previewTtlMs: config.diskUsageTtlMs,
+        loadImageStorage: (runner, now, deadline) =>
+            loadImageStorage(
+                {
+                    runner,
+                    provider,
+                    stacksRoot,
+                    timeoutMs: config.diskUsageTimeoutMs,
+                    maxBytes: config.dockerMaxBytes,
+                    deadline,
+                },
+                now,
+            ),
         onFinish: (view) => {
             diskCache.clear();
             void recordAudit({
@@ -555,6 +568,16 @@ export function createApp(options: AppOptions): App {
                     ]
                         .filter(Boolean)
                         .join(", ") || undefined,
+            });
+        },
+        onImageRemovalFinish: (view) => {
+            diskCache.clear();
+            const count = (outcome: string) => view.items.filter((item) => item.outcome === outcome).length;
+            void recordAudit({
+                event: "maintenance",
+                result: view.status,
+                action: "images",
+                detail: `removed ${count("removed")}, skipped ${count("skipped")}, refused ${count("refused")}, unknown ${count("unknown")}`,
             });
         },
     });
@@ -958,7 +981,7 @@ export function createApp(options: AppOptions): App {
         );
     }
 
-    async function renderServer(csrf: string, request: Request): Promise<Response> {
+    async function renderServer(csrf: string, request: Request, imageReview: ServerImageReview | null = null): Promise<Response> {
         // Reuse the same classification as the container views (ADR 0014) so a
         // container is attributed to a stack on the same strict basis.
         const { containers, note: containerNote } = await loadContainers(stacksRoot, provider, inspector, config.hostStacksPathAliases);
@@ -970,8 +993,8 @@ export function createApp(options: AppOptions): App {
         // Disk usage is only read when explicitly requested, and served from the
         // cache within its TTL so a repeated click does not hit the daemon.
         const params = new URL(request.url).searchParams;
-        // The prune estimate follows the same rule: read only when asked. Both
-        // reads run together, so asking for both costs one deadline, not two.
+        // The maintenance preview follows the same rule: read only when asked.
+        // Both reads run together, so asking for both costs one deadline, not two.
         const [disk, preview] = await Promise.all([
             params.get("disk") === "1"
                 ? diskCache.read(inspector, Date.now(), config.diskUsageTtlMs, {
@@ -979,7 +1002,7 @@ export function createApp(options: AppOptions): App {
                       maxBytes: config.dockerMaxBytes,
                   })
                 : null,
-            params.get("estimate") === "1" ? maintenance.preview() : null,
+            params.get("estimate") === "1" || imageReview !== null ? maintenance.preview() : null,
         ]);
         return htmlResponse(
             serverPage({
@@ -989,7 +1012,8 @@ export function createApp(options: AppOptions): App {
                 timezone: config.timeZone || undefined,
                 insights,
                 disk,
-                maintenance: { last: maintenance.last(), preview },
+                maintenance: { last: maintenance.last(), imagesLast: maintenance.lastImageRemoval(), preview },
+                imageReview,
                 nav: await sidebarNav("server"),
             }),
         );
@@ -1036,11 +1060,109 @@ export function createApp(options: AppOptions): App {
 
     /** Whether a run is still going, for the card to reload once it ends. */
     function maintenanceStatus(): Response {
-        const last = maintenance.last();
+        const imageRemoval = maintenance.lastImageRemoval();
+        const build = maintenance.last();
+        const running = imageRemoval?.status === "running" ? imageRemoval : build?.status === "running" ? build : null;
+        const last = running ?? imageRemoval ?? build;
         const payload = { status: last?.status ?? "idle", startedAt: last?.startedAt ?? null };
         return new Response(JSON.stringify(payload), {
             headers: { "Content-Type": "application/json; charset=utf-8", ...BASE_HEADERS },
         });
+    }
+
+    function selectedImageIds(form: URLSearchParams): { ids: string[] } | { error: string } {
+        const raw = form
+            .getAll("image")
+            .map((value) => value.trim())
+            .filter(Boolean);
+        const unique = [...new Set(raw)];
+        if (unique.length === 0) return { error: "Select at least one image." };
+        if (unique.length > IMAGE_REMOVAL_MAX) return { error: `Select at most ${IMAGE_REMOVAL_MAX} images at a time.` };
+        if (!unique.every((id) => /^sha256:[0-9a-f]{64}$/.test(id))) return { error: "The image selection is not valid." };
+        return { ids: unique };
+    }
+
+    /**
+     * Revalidate the selected image IDs against a fresh classification and
+     * show their concrete references and cumulative size before removal
+     * (explicit operational intent, ADR 0064). Nothing is removed here.
+     */
+    async function handleImageRemovalReview(request: Request, session: Session): Promise<Response> {
+        const csrf = session.csrf;
+        if (!isAllowedOrigin(request, config)) return staleForm(csrf, "/server");
+        const form = await readForm(request);
+        if (form === null) return tooLarge(csrf, "/server");
+        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, "/server");
+        if (!sessions.isActive(session.id)) return sessionEnded();
+        const actor = clientKey(request, config);
+        const refuse = async (message: string, status = 409): Promise<never> => {
+            await recordAudit({ event: "maintenance", result: "refused", actor, action: "images", detail: message });
+            throw new StackError(`${message} Nothing was removed.`, status);
+        };
+        const selection = selectedImageIds(form);
+        if ("error" in selection) return await refuse(selection.error, 400);
+        const fresh = await maintenance.freshStorage();
+        if (!fresh) {
+            return await refuse("The current storage state or the declared images could not be read. Inspect local images again.", 409);
+        }
+        const byId = new Map(fresh.images.images.map((image) => [image.id, image] as const));
+        const selected = [];
+        for (const id of selection.ids) {
+            const entry = byId.get(id);
+            if (!entry || entry.id === null || entry.state !== "reclaimable") {
+                return await refuse("The image selection is no longer reclaimable. Inspect the current list and choose again.", 409);
+            }
+            selected.push(entry);
+        }
+        let bytes: number | null = 0;
+        for (const entry of selected) {
+            if (entry.uniqueBytes === null) {
+                bytes = null;
+                break;
+            }
+            bytes += entry.uniqueBytes;
+        }
+        const items = selected.map((entry) => ({
+            id: entry.id!,
+            references: entry.references.length > 0 ? entry.references : ["<none>"],
+        }));
+        return await renderServer(csrf, request, { items, bytes });
+    }
+
+    /**
+     * Start an explicit per-image removal after the review confirmation. The
+     * selection is revalidated again inside the engine lock before each
+     * `docker image rm <id>`; a disconnected browser does not cancel the run.
+     */
+    async function handleImageRemovalStart(request: Request, session: Session): Promise<Response> {
+        const csrf = session.csrf;
+        if (!isAllowedOrigin(request, config)) return staleForm(csrf, "/server");
+        const form = await readForm(request);
+        if (form === null) return tooLarge(csrf, "/server");
+        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, "/server");
+        if (!sessions.isActive(session.id)) return sessionEnded();
+        const actor = clientKey(request, config);
+        const refuse = async (message: string, status = 409): Promise<never> => {
+            await recordAudit({ event: "maintenance", result: "refused", actor, action: "images", detail: message });
+            throw new StackError(`${message} Nothing was removed.`, status);
+        };
+        const selection = selectedImageIds(form);
+        if ("error" in selection) return await refuse(selection.error, 400);
+        if (form.get("confirm") !== "1") return await refuse("This image removal was not confirmed.", 400);
+        if (shuttingDown) return await refuse("The panel is shutting down.", 503);
+        if (selfUpdatePending) return await refuse(SELF_UPDATE_RUNNING, 409);
+        const busy = maintenance.isRunning()
+            ? "Docker maintenance is already running. Wait for it to finish."
+            : "An action or save is still running. Wait for it to finish, then start maintenance.";
+        try {
+            maintenance.startImageRemoval(selection.ids);
+        } catch (error) {
+            if (error instanceof ImageRemovalSelectionError) return await refuse(error.message, 400);
+            if (error instanceof MaintenanceDisabledError) return await refuse("The panel is shutting down.", 503);
+            if (error instanceof MaintenanceBusyError) return await refuse(busy, 409);
+            throw error;
+        }
+        return redirect("/server?estimate=1#maintenance", 303);
     }
 
     /**
@@ -5790,6 +5912,22 @@ export function createApp(options: AppOptions): App {
             if (method !== "POST") return methodNotAllowed("POST");
             try {
                 return await handleMaintenanceStart(request, session);
+            } catch (error) {
+                return routeError(error, session.csrf);
+            }
+        }
+        if (url.pathname === "/server/images/review") {
+            if (method !== "POST") return methodNotAllowed("POST");
+            try {
+                return await handleImageRemovalReview(request, session);
+            } catch (error) {
+                return routeError(error, session.csrf);
+            }
+        }
+        if (url.pathname === "/server/images/remove") {
+            if (method !== "POST") return methodNotAllowed("POST");
+            try {
+                return await handleImageRemovalStart(request, session);
             } catch (error) {
                 return routeError(error, session.csrf);
             }

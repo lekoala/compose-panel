@@ -5,6 +5,7 @@ import { compactComposeProgress } from "./compose-progress.ts";
 import { composeEnvironment, runCommand, type CommandResult, type DockerRunner } from "./docker.ts";
 import { projectMetadata, type DeclaredMetadata } from "./deployment.ts";
 import { projectRolloutLabels, type ServiceRolloutFacts } from "./rollout.ts";
+import { projectDigestDeployLabels, type ServiceDeployFact } from "./digest-deploy.ts";
 import { parseManagedSiteComposeFacts, type ManagedSiteComposeFacts } from "./managed-site-profile.ts";
 
 export class ComposeUnsupportedError extends Error {
@@ -142,7 +143,7 @@ export interface ComposeProvider {
      * given by reference or ID. References that do not look like an image
      * reference or ID are dropped, never passed to the CLI.
      */
-    inspectImages(refs: string[]): Promise<CommandResult>;
+    inspectImages(refs: string[], options?: { timeoutMs?: number }): Promise<CommandResult>;
     /**
      * Read-only: what the effective configuration declares per service, as an
      * allow-listed projection (`image`, `build`), for the remote image check
@@ -156,7 +157,20 @@ export interface ComposeProvider {
         composeFile: string;
         cwd: string;
         envFile?: string;
+        timeoutMs?: number;
     }): Promise<Map<string, ServiceImageFact> | null>;
+    /**
+     * Read-only allow-listed projection for digest deployment (ADR 0065):
+     * each service's effective image, whether it builds, and only the three
+     * `panel.deploy.*` labels. No interpolated config leaves the provider.
+     * `null` on any failure or unexpected shape.
+     */
+    serviceDeployFacts(input: {
+        project?: string;
+        composeFile: string;
+        cwd: string;
+        envFile?: string;
+    }): Promise<Map<string, ServiceDeployFact> | null>;
     /**
      * Read-only: the managed-site profile projection of `config --format json`
      * (ADR 0042, ADR 0043): effective project name, services, ports, mounts,
@@ -337,17 +351,20 @@ class DockerComposeProvider implements ComposeProvider {
     private readProject(
         input: { project?: string; composeFile: string; cwd: string; envFile?: string },
         command: string[],
+        timeoutMs?: number,
     ): Promise<CommandResult> {
         const args = ["compose"];
         if (input.project) args.push("-p", input.project);
         if (input.envFile) args.push("--env-file", input.envFile);
         args.push("--project-directory", input.cwd, "-f", input.composeFile, ...command);
-        return this.runner(args, {
+        const options: { cwd: string; env?: Record<string, string>; timeoutMs?: number } = {
             cwd: input.cwd,
             // An absent verified file must not become an implicit .env read.
             // Explicit operator COMPOSE_ENV_FILES remains supported (ADR 0008).
             env: input.envFile ? undefined : { ...composeEnvironment(), COMPOSE_DISABLE_ENV_FILE: "true" },
-        });
+        };
+        if (timeoutMs !== undefined) options.timeoutMs = timeoutMs;
+        return this.runner(args, options);
     }
 
     async runningContainerIds(input: {
@@ -412,11 +429,14 @@ class DockerComposeProvider implements ComposeProvider {
         return parseServiceRolloutFacts(result.stdout);
     }
 
-    inspectImages(refs: string[]): Promise<CommandResult> {
+    inspectImages(refs: string[], options: { timeoutMs?: number } = {}): Promise<CommandResult> {
         const safe = [...new Set(refs)].filter(isImageReference);
         if (safe.length === 0) return Promise.resolve({ code: 0, stdout: "[]", stderr: "", timedOut: false, truncated: false });
         // `--` ends option parsing: a reference can never be read as a flag.
-        return this.runner(["image", "inspect", "--", ...safe]);
+        return this.runner(
+            ["image", "inspect", "--", ...safe],
+            options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : undefined,
+        );
     }
 
     inspectContainers(names: string[]): Promise<CommandResult> {
@@ -461,12 +481,26 @@ class DockerComposeProvider implements ComposeProvider {
         composeFile: string;
         cwd: string;
         envFile?: string;
+        timeoutMs?: number;
     }): Promise<Map<string, ServiceImageFact> | null> {
+        if (!this.caps.operations.config) return null;
+        const result = await this.readProject(input, ["config", "--format", "json"], input.timeoutMs);
+        // stderr may echo interpolated values: it is never read.
+        if (result.code !== 0 || result.timedOut || result.truncated) return null;
+        return parseServiceImageFacts(result.stdout);
+    }
+
+    async serviceDeployFacts(input: {
+        project?: string;
+        composeFile: string;
+        cwd: string;
+        envFile?: string;
+    }): Promise<Map<string, ServiceDeployFact> | null> {
         if (!this.caps.operations.config) return null;
         const result = await this.readProject(input, ["config", "--format", "json"]);
         // stderr may echo interpolated values: it is never read.
         if (result.code !== 0 || result.timedOut || result.truncated) return null;
-        return parseServiceImageFacts(result.stdout);
+        return parseServiceDeployFacts(result.stdout);
     }
 
     async managedSiteFacts(input: {
@@ -834,6 +868,37 @@ export function parseServiceImageFacts(stdout: string): Map<string, ServiceImage
         facts.set(name, {
             image: typeof image === "string" && image.length > 0 ? image : null,
             build: service.build !== undefined && service.build !== null,
+        });
+    }
+    return facts;
+}
+
+/**
+ * Project `config --format json` onto the allow-listed digest-deployment
+ * facts (ADR 0065): image, build presence and only `panel.deploy.*` labels.
+ * Any unexpected shape makes the whole answer unusable.
+ */
+export function parseServiceDeployFacts(stdout: string): Map<string, ServiceDeployFact> | null {
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(stdout);
+    } catch {
+        return null;
+    }
+    const root = record(parsed);
+    const services = record(root?.services);
+    if (!services) return null;
+    const facts = new Map<string, ServiceDeployFact>();
+    for (const [name, rawService] of Object.entries(services)) {
+        if (!isComposeServiceName(name)) return null;
+        const service = record(rawService);
+        if (!service) return null;
+        const image = service.image;
+        if (image !== undefined && image !== null && typeof image !== "string") return null;
+        facts.set(name, {
+            image: typeof image === "string" && image.length > 0 ? image : null,
+            build: service.build !== undefined && service.build !== null,
+            labels: projectDigestDeployLabels(service.labels),
         });
     }
     return facts;

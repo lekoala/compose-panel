@@ -73,12 +73,15 @@ Nothing below is scheduled or promised. Each item that changes a documented guar
   form or a per-flag host script.
 
 ## Docker storage
-- **Docker storage maintenance.** Done ([ADR 0040](adr/0040-docker-storage-maintenance.md)):
-  the Server page prunes build cache and images older than a week, in three
-  fixed scopes, one run at a time and never volumes or containers. Manual only:
-  recurring cleanup stays a host timer and the panel never schedules it.
-  Host-level visibility and maintenance are not planned; see *Explicitly not
-  planned*.
+- **Docker storage maintenance.** Done ([ADR 0040](adr/0040-docker-storage-maintenance.md),
+  amended by [ADR 0064](adr/0064-explicit-image-reclamation.md)): the Server
+  page prunes the build cache with a one-week floor, and classifies local images
+  as Used, Desired, Protected or Reclaimable — removal only of explicitly
+  selected immutable IDs after review, revalidated per image with a per-image
+  result and no `--force`. One run at a time and never volumes or containers.
+  Manual only: recurring cleanup stays a host timer and the panel never
+  schedules it. Host-level visibility and maintenance are not planned; see
+  *Explicitly not planned*.
 
 ## Self-update
 - **Update Compose Panel from the browser.** Done in 0.3.0 ([ADR 0018](adr/0018-self-update.md)): About pulls the panel's own tag, then a one-shot updater container recreates only the panel service and waits for it to be healthy; the outcome is read back from Docker. Remaining: choosing a specific version (it would mean rewriting the image reference in the Compose file). A newer image is noticed without pulling it by *Check* on a deployed stack (ADR 0041).
@@ -95,15 +98,29 @@ Nothing below is scheduled or promised. Each item that changes a documented guar
   downloaded and applied with **Pull** then **Up** on that service alone, without
   touching the others or rebuilding the application image.
 - **Opt-in service rollout.** Done ([ADR 0035](adr/0035-optional-service-rollout.md)): a service that declares `panel.rollout.enabled` gets a Rollout action. The panel starts a second instance, waits for it to become healthy, optionally drains the old one through a fixed marker and a real proxy, then stops and removes only the old container. Cleanup of the candidate is conditional before drainage; after the first drain attempt the panel reports an intervention instead of rolling back. One service, one stack lock, no persistence and no automatic crash recovery.
+- **Rollout-compatible proxy recipe (exploring).** The loopback-port Caddy
+  integration is incompatible with rollout, which refuses published ports. An
+  official single-proxy recipe that discovers both instances, honours the drain
+  marker and uses no published host port is being explored; the alternatives
+  and the lab checks still to run are recorded in
+  [validation/rollout-proxy-exploration-2026-12-15.md](validation/rollout-proxy-exploration-2026-12-15.md).
+  No product code changes before that result.
 - **Compose override files.** Stacks with `compose.override.yaml`, or several primary files, are refused today. Supporting them means editing and validating several files as one project (see ADR 0004).
+- **Digest-pinned deployment for ordinary stacks (in progress).** The accepted
+  contract in [ADR 0065](adr/0065-digest-deploy.md) declares the repository and
+  digest variable per service, promotes the exact digest in `.env` and recreates
+  only that service; the first slice (declaration parsing and `.env` promotion)
+  is implemented. The deployment operation, rollback point, panel-owned state
+  and stack-scoped CI trigger follow on the same contract. A lost response or
+  client timeout must not trigger a second deployment; a crash leaves a
+  documented intermediate state reconciled through **recreate pending**, with
+  no durable queue or automatic recovery.
 - **Trigger rollout from CI (later, not accepted).** A narrowly scoped machine
   trigger could reuse the existing rollout implementation, stack lock and audit
-  log. It needs its own ADR because a non-browser API and technical credentials
-  change the current access model. Define stack/service permissions, credential
-  revocation, duplicate-trigger handling and bounded status observation before
-  implementation. A lost response or client timeout must not trigger an automatic
-  second rollout; a panel crash still leaves the outcome unknown, with no durable
-  queue or automatic recovery.
+  log once digest deployment exists. It remains separate from reproducible
+  digest deployment and still needs its own ADR for stack/service permissions,
+  credential revocation, duplicate-trigger handling and bounded status
+  observation.
 
 ## Managed sites and Git deployment
 Opt-in per stack through a valid `compose-panel-site.json` manifest

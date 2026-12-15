@@ -168,6 +168,7 @@ function controllableProvider(): { provider: ComposeProvider; calls: FollowCall[
         inspectImages: async () => empty,
         inspectContainers: async () => empty,
         serviceImageFacts: async () => null,
+        serviceDeployFacts: async () => null,
         managedSiteFacts: async () => null,
         inspectRemoteManifest: async () => empty,
         serviceConfigHashes: async () => null,
@@ -3086,6 +3087,16 @@ describe("verified project context", () => {
         });
     }
 
+    // Admission now reads the per-stack manifest asynchronously before the
+    // command starts, so wait for the accepted operation to reach a terminal
+    // state before asserting on what it ran.
+    async function waitForOperation(app: App, stack = "demo"): Promise<void> {
+        const deadline = Date.now() + 5000;
+        while (Date.now() < deadline && app.operations.forStack(stack)?.status === "running") {
+            await Bun.sleep(1);
+        }
+    }
+
     test("refuses down on an ambiguous project without calling Docker", async () => {
         const file = join(root, "demo", "compose.yaml");
         const spy: Spy = { mutations: [], validates: [] };
@@ -3137,6 +3148,7 @@ describe("verified project context", () => {
         expect(spy.mutations).toEqual([]);
         const created = await postOperation(app, session, csrf, "up");
         expect(created.status).toBe(303);
+        await waitForOperation(app);
         expect(spy.mutations.length).toBe(1);
         expect(spy.mutations[0]![spy.mutations[0]!.indexOf("-p") + 1]).toBe("demo-proj");
     });
@@ -3148,6 +3160,7 @@ describe("verified project context", () => {
         const session = await login(app);
         const response = await postOperation(app, session, await csrfOf(app, session), "down");
         expect(response.status).toBe(303);
+        await waitForOperation(app);
         expect(spy.mutations.length).toBe(1);
         const position = spy.mutations[0]!.indexOf("-p");
         expect(position).toBeGreaterThan(-1);
@@ -4121,6 +4134,11 @@ function serverProvider(): ComposeProvider {
             ...empty,
             stdout: JSON.stringify([{ Name: "demo", Status: "running(5)", ConfigFiles: join(root, "demo", "compose.yaml") }]),
         }),
+        serviceImageFacts: async () => new Map(),
+        inspectImages: async (refs: string[]) =>
+            refs.includes("compose-panel:rollback")
+                ? { ...empty, code: 1, stdout: "", stderr: "Error response from daemon: No such image: compose-panel:rollback" }
+                : empty,
     } as unknown as ComposeProvider;
 }
 
@@ -4520,20 +4538,20 @@ describe("Docker maintenance (ADR 0040)", () => {
         expect(app.maintenance.last()).toBeNull();
     });
 
-    test("starts the fixed command, redirects at once and keeps the result for the next page", async () => {
+    test("starts the fixed build-cache command, redirects at once and keeps the result for the next page", async () => {
         const calls: string[][] = [];
         const app = appWith(async (args) => {
             calls.push(args);
-            if (args[0] === "image" && args[1] === "prune") return { ...emptyOk, stdout: "Total reclaimed space: 3GB\n" };
+            if (args[0] === "builder" && args[1] === "prune") return { ...emptyOk, stdout: "Total reclaimed space: 3GB\n" };
             return emptyOk;
         });
         const session = await login(app);
         const csrf = await csrfOf(app, session);
-        const response = await postMaintenance(app, session, { csrf, scope: "unused-images", confirm: "1" });
+        const response = await postMaintenance(app, session, { csrf, scope: "build-cache", confirm: "1" });
         expect(response.status).toBe(303);
         expect(response.headers.get("location")).toBe("/server#maintenance");
         await until(() => app.maintenance.last()?.status !== "running");
-        expect(calls).toContainEqual(["image", "prune", "-a", "-f", "--filter", "until=168h"]);
+        expect(calls).toContainEqual(["builder", "prune", "-f", "--filter", "until=168h"]);
         expect(app.maintenance.last()!.status).toBe("succeeded");
         expect(app.maintenance.last()!.reclaimedBytes).toBe(3_000_000_000);
         const html = await (await authed(app, "/server", session)).text();
@@ -4575,13 +4593,15 @@ describe("Docker maintenance (ADR 0040)", () => {
         const session = await login(app);
         const csrf = await csrfOf(app, session);
 
-        expect((await postMaintenance(app, session, { csrf, scope: "unused-images" })).status).toBe(400);
+        expect((await postMaintenance(app, session, { csrf, scope: "build-cache" })).status).toBe(400);
         expect((await postMaintenance(app, session, { csrf, scope: "everything", confirm: "1" })).status).toBe(400);
+        // Image scopes are refused: image removal requires explicit IDs and review.
+        expect((await postMaintenance(app, session, { csrf, scope: "unused-images", confirm: "1" })).status).toBe(400);
         // A stale form and a foreign origin are refused before anything starts.
-        expect((await postMaintenance(app, session, { csrf: "wrong", scope: "unused-images", confirm: "1" })).status).not.toBe(303);
-        expect(
-            (await postMaintenance(app, session, { csrf, scope: "unused-images", confirm: "1" }, "http://evil.example")).status,
-        ).not.toBe(303);
+        expect((await postMaintenance(app, session, { csrf: "wrong", scope: "build-cache", confirm: "1" })).status).not.toBe(303);
+        expect((await postMaintenance(app, session, { csrf, scope: "build-cache", confirm: "1" }, "http://evil.example")).status).not.toBe(
+            303,
+        );
         expect(app.maintenance.last()).toBeNull();
         expect(calls).toEqual([]);
     });
@@ -4614,7 +4634,7 @@ describe("Docker maintenance (ADR 0040)", () => {
         });
         const session = await login(app);
         const csrf = await csrfOf(app, session);
-        await postMaintenance(app, session, { csrf, scope: "unused-images", confirm: "1" });
+        await postMaintenance(app, session, { csrf, scope: "build-cache", confirm: "1" });
 
         const response = await authed(app, "/stacks/demo/operations", session, {
             method: "POST",
@@ -4633,6 +4653,124 @@ describe("Docker maintenance (ADR 0040)", () => {
         const response = await authed(app, "/server/maintenance", session);
         expect(response.status).toBe(405);
         expect(response.headers.get("allow")).toBe("POST");
+    });
+
+    const OLD_ID = `sha256:${"a".repeat(64)}`;
+    const USED_ID = `sha256:${"b".repeat(64)}`;
+    const IMAGE_LISTING = JSON.stringify({
+        Images: [
+            {
+                ID: OLD_ID,
+                Containers: "0",
+                CreatedAt: "2020-01-01 10:00:00 +0000 UTC",
+                Repository: "app",
+                Tag: "1.7.9",
+                UniqueSize: "100MB",
+            },
+            {
+                ID: USED_ID,
+                Containers: "1",
+                CreatedAt: "2020-01-01 10:00:00 +0000 UTC",
+                Repository: "app",
+                Tag: "1.8.2",
+                UniqueSize: "185MB",
+            },
+        ],
+        Containers: [],
+        Volumes: [],
+        BuildCache: [],
+    });
+
+    async function postImage(app: App, session: string, path: string, fields: Record<string, string[] | string>, origin = ORIGIN) {
+        const body = new URLSearchParams();
+        for (const [key, value] of Object.entries(fields)) {
+            for (const item of Array.isArray(value) ? value : [value]) body.append(key, item);
+        }
+        return authed(app, path, session, {
+            method: "POST",
+            headers: { origin, "content-type": "application/x-www-form-urlencoded" },
+            body: body.toString(),
+        });
+    }
+
+    test("inspects local images, reviews exact IDs and removes only the selected reclaimable image", async () => {
+        const calls: string[][] = [];
+        const app = appWith(async (args) => {
+            calls.push(args);
+            if (args[0] === "system") return { ...emptyOk, stdout: IMAGE_LISTING };
+            if (args[0] === "image" && args[1] === "rm") return { ...emptyOk, stdout: "Deleted: sha256:abc" };
+            return emptyOk;
+        });
+        const session = await login(app);
+        const csrf = await csrfOf(app, session);
+
+        const page = await (await authed(app, "/server?estimate=1", session)).text();
+        expect(page).toContain('action="/server/images/review"');
+        expect(page).toContain(`value="${OLD_ID}"`);
+        expect(page).toContain("app:1.7.9");
+        expect(page).toContain("aaaaaaaaaaaa");
+        expect(page).toContain("Reclaimable");
+        expect(page).toContain("Used");
+        // The used image has no checkbox.
+        expect(page).not.toContain(`value="${USED_ID}" checked`);
+
+        const review = await postImage(app, session, "/server/images/review", { csrf, image: OLD_ID });
+        expect(review.status).toBe(200);
+        const reviewHtml = await review.text();
+        expect(reviewHtml).toContain('action="/server/images/remove"');
+        expect(reviewHtml).toContain(`name="image" value="${OLD_ID}"`);
+        expect(reviewHtml).toContain("app:1.7.9");
+        expect(reviewHtml).toContain("aaaaaaaaaaaa");
+        expect(calls.some((args) => args[0] === "image" && args[1] === "rm")).toBe(false);
+
+        const removed = await postImage(app, session, "/server/images/remove", { csrf, image: OLD_ID, confirm: "1" });
+        expect(removed.status).toBe(303);
+        expect(removed.headers.get("location")).toBe("/server?estimate=1#maintenance");
+        await until(() => app.maintenance.lastImageRemoval()?.status !== "running");
+        expect(calls).toContainEqual(["image", "rm", "--no-prune", OLD_ID]);
+        expect(calls.some((args) => args.includes("--force") || args.includes("-f"))).toBe(false);
+        expect(calls.some((args) => args[3] === USED_ID)).toBe(false);
+        const view = app.maintenance.lastImageRemoval()!;
+        expect(view.status).toBe("succeeded");
+        expect(view.items[0]!.outcome).toBe("removed");
+        const after = await (await authed(app, "/server", session)).text();
+        expect(after).toContain("Removed");
+        expect(after).toContain("app:1.7.9");
+    });
+
+    test("refuses a review selection that is no longer reclaimable and starts nothing", async () => {
+        const calls: string[][] = [];
+        const app = appWith(async (args) => {
+            calls.push(args);
+            if (args[0] === "system") return { ...emptyOk, stdout: IMAGE_LISTING };
+            return emptyOk;
+        });
+        const session = await login(app);
+        const csrf = await csrfOf(app, session);
+        const review = await postImage(app, session, "/server/images/review", { csrf, image: USED_ID });
+        expect(review.status).toBe(409);
+        expect(calls.some((args) => args[0] === "image")).toBe(false);
+        expect(app.maintenance.lastImageRemoval()).toBeNull();
+    });
+
+    test("image removal routes require a session, CSRF, same origin, POST and exact IDs", async () => {
+        const app = appWith(async (args) => (args[0] === "system" ? { ...emptyOk, stdout: IMAGE_LISTING } : emptyOk));
+        const session = await login(app);
+        const csrf = await csrfOf(app, session);
+        const anonymous = await app.fetch(
+            new Request(`${ORIGIN}/server/images/remove`, {
+                method: "POST",
+                headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+                body: `image=${OLD_ID}&confirm=1`,
+            }),
+        );
+        expect(anonymous.status).toBe(401);
+        expect((await authed(app, "/server/images/review", session)).status).toBe(405);
+        expect((await postImage(app, session, "/server/images/review", { csrf: "wrong", image: OLD_ID })).status).toBe(403);
+        expect((await postImage(app, session, "/server/images/review", { csrf, image: OLD_ID }, "http://evil.example")).status).toBe(403);
+        expect((await postImage(app, session, "/server/images/review", { csrf, image: "latest" })).status).toBe(400);
+        expect((await postImage(app, session, "/server/images/remove", { csrf, image: OLD_ID })).status).toBe(400);
+        expect(app.maintenance.lastImageRemoval()).toBeNull();
     });
 });
 
@@ -4917,6 +5055,7 @@ describe("service rollout (ADR 0035)", () => {
             inspectImages: async () => ({ ...okResult, stdout: JSON.stringify([{ Id: IMAGE }]) }),
             inspectContainers: async () => okResult,
             serviceImageFacts: async () => null,
+            serviceDeployFacts: async () => null,
             managedSiteFacts: async () => null,
             inspectRemoteManifest: async () => okResult,
             serviceConfigHashes: async () => null,
@@ -5730,7 +5869,8 @@ describe.skipIf(process.platform === "win32")("managed-site creation flow", () =
         await mkdir(markerDir, { recursive: true });
         await writeFile(join(stackDir, "compose.yaml"), "name: ordinary\nservices:\n  web:\n    image: nginx:alpine\n");
         await writeFile(marker, markerContent);
-        const { provider } = controllableProvider();
+        const calls: string[] = [];
+        const provider = siteProvider(calls);
         const app = makeApp({}, undefined, provider, undefined, dir);
         const session = await login(app);
         const csrf = await csrfOf(app, session);

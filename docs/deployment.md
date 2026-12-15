@@ -809,6 +809,12 @@ with downtime; the panel never switches back by itself.
 requests, and a second scenario where the candidate exits before becoming
 healthy. It is opt-in and never runs in unattended CI.
 
+The reverse-proxy requirement is still an operational prerequisite: the
+loopback-port Caddy integration is not compatible with rollout. The exploration
+of a single-proxy recipe (standard Caddy dynamic upstreams versus Traefik) and
+the lab checks it still needs are recorded in
+[validation/rollout-proxy-exploration-2026-12-15.md](validation/rollout-proxy-exploration-2026-12-15.md).
+
 ## Managed-site deploy (ADR 0042, ADR 0043, ADR 0047)
 
 This workflow deploys one public HTTPS or private SSH Git branch into an immutable release and

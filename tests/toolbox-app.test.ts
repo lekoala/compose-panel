@@ -99,6 +99,7 @@ async function harness(options: { audit?: boolean } = {}): Promise<Harness> {
         inspectImages: async () => ok,
         inspectContainers: async () => ok,
         serviceImageFacts: async () => null,
+        serviceDeployFacts: async () => null,
         managedSiteFacts: async () => null,
         inspectRemoteManifest: async () => ok,
         serviceConfigHashes: async () => null,
