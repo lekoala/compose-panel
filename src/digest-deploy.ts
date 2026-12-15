@@ -137,16 +137,29 @@ export function resolveDigestDeployTarget(service: string, fact: ServiceDeployFa
 
 /** Parse one assignment value with the supported `.env` quoting and comments. */
 function parseEnvAssignmentValue(raw: string): { ok: true; value: string } | { ok: false; reason: string } {
-    const text = raw.trim();
+    const text = raw;
     if (text.startsWith('"') || text.startsWith("'")) {
         const quote = text[0]!;
         let out = "";
         for (let i = 1; i < text.length; i += 1) {
             const ch = text[i]!;
-            if (quote === '"' && ch === "\\" && i + 1 < text.length) {
+            if (ch === "\\" && i + 1 < text.length) {
                 const next = text[i + 1]!;
-                out += next === "n" ? "\n" : next === "t" ? "\t" : next === "r" ? "\r" : next;
-                i += 1;
+                if (next === quote) {
+                    out += next;
+                    i += 2;
+                    continue;
+                }
+                if (quote === '"') {
+                    if (next === "n") out += "\n";
+                    else if (next === "t") out += "\t";
+                    else if (next === "r") out += "\r";
+                    else if (next === "\\" || next === '"') out += next;
+                    else out += `\\${next}`;
+                } else {
+                    out += `\\${next}`;
+                }
+                i += 2;
                 continue;
             }
             if (ch === quote) return { ok: true, value: out };
@@ -154,8 +167,19 @@ function parseEnvAssignmentValue(raw: string): { ok: true; value: string } | { o
         }
         return { ok: false, reason: "The existing value has an unterminated quote." };
     }
-    const comment = /\s+#/.exec(text);
-    return { ok: true, value: (comment ? text.slice(0, comment.index) : text).trim() };
+    // Compose cuts an unquoted value at the literal " #" comment marker and
+    // trims trailing whitespace.
+    const comment = text.indexOf(" #");
+    return { ok: true, value: (comment === -1 ? text : text.slice(0, comment)).trim() };
+}
+
+/** Start of the whitespace+comment suffix on an unquoted value, or -1. */
+function unquotedCommentStart(raw: string): number {
+    const cut = raw.indexOf(" #");
+    if (cut === -1) return -1;
+    let start = cut;
+    while (start > 0 && /[ \t\f\v\r\u00a0]/.test(raw[start - 1]!)) start -= 1;
+    return start;
 }
 
 function replaceEnvValue(raw: string, digest: string): { ok: true; value: string } | { ok: false; reason: string } {
@@ -164,7 +188,7 @@ function replaceEnvValue(raw: string, digest: string): { ok: true; value: string
         let i = 1;
         for (; i < raw.length; i += 1) {
             const ch = raw[i]!;
-            if (quote === '"' && ch === "\\" && i + 1 < raw.length) {
+            if (ch === "\\" && i + 1 < raw.length) {
                 i += 1;
                 continue;
             }
@@ -173,11 +197,8 @@ function replaceEnvValue(raw: string, digest: string): { ok: true; value: string
         if (i >= raw.length) return { ok: false, reason: "The existing value has an unterminated quote." };
         return { ok: true, value: `${quote}${digest}${quote}${raw.slice(i + 1)}` };
     }
-    const comment = /\s+#/.exec(raw);
-    if (comment) {
-        const suffix = raw.slice(comment.index);
-        return { ok: true, value: `${digest}${suffix}` };
-    }
+    const comment = unquotedCommentStart(raw);
+    if (comment !== -1) return { ok: true, value: `${digest}${raw.slice(comment)}` };
     // Preserve trailing horizontal whitespace exactly as written.
     const trailing = /[ \t]+$/.exec(raw);
     if (trailing) return { ok: true, value: `${digest}${trailing[0]}` };
@@ -200,14 +221,28 @@ interface EnvAssignmentSpan {
 
 class EnvScanError extends Error {}
 
+interface EnvScanResult {
+    assignments: EnvAssignmentSpan[];
+    /** Keys declared on a bare line (Compose inherits them from the environment). */
+    bareKeys: Set<string>;
+}
+
 /**
- * Scan `.env` assignments with physical-line offsets. A quoted value that
- * spans lines is consumed as one assignment, so a line inside a certificate,
- * key or text block is never mistaken for a variable. An unterminated quoted
- * value anywhere makes the whole file unusable rather than guessed at.
+ * Scan `.env` statements with physical-line offsets, following the Compose
+ * `.env` syntax where it affects statement boundaries: keys may contain
+ * `. - [ ]` and digits, `=` and `:` are both accepted separators, and quoted
+ * values may span lines with `\` escaping the next character (including an
+ * apostrophe inside single quotes). A quoted value that spans lines is
+ * consumed as one statement, so a line inside a certificate, key or text
+ * block is never mistaken for a variable.
+ *
+ * The scanner refuses a file it cannot interpret with certainty: an
+ * unterminated quote, or non-comment content after a closing quote on the same
+ * line (which Compose would parse as another statement).
  */
-function scanEnvAssignments(source: string): EnvAssignmentSpan[] {
+function scanEnv(source: string): EnvScanResult {
     const assignments: EnvAssignmentSpan[] = [];
+    const bareKeys = new Set<string>();
     let pos = 0;
     while (pos < source.length) {
         const newline = source.indexOf("\n", pos);
@@ -216,8 +251,10 @@ function scanEnvAssignments(source: string): EnvAssignmentSpan[] {
         let contentEnd = lineBreakAt;
         if (contentEnd > pos && source[contentEnd - 1] === "\r") contentEnd -= 1;
         const line = source.slice(pos, contentEnd);
-        const match = /^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*/.exec(line);
+        const match = /^[ \t]*(?:export[ \t]+)?([A-Za-z0-9_.\-\[\]]+)[ \t]*[=:][ \t]*/.exec(line);
         if (!match) {
+            const bare = /^[ \t]*(?:export[ \t]+)?([A-Za-z0-9_.\-\[\]]+)[ \t]*$/.exec(line);
+            if (bare) bareKeys.add(bare[1]!);
             pos = nextPos;
             continue;
         }
@@ -229,46 +266,52 @@ function scanEnvAssignments(source: string): EnvAssignmentSpan[] {
             let closed = false;
             while (i < source.length) {
                 const ch = source[i]!;
+                if (ch === "\\" && i + 1 < source.length) {
+                    i += 2;
+                    continue;
+                }
                 if (ch === first) {
                     closed = true;
                     break;
-                }
-                if (first === '"' && ch === "\\" && i + 1 < source.length) {
-                    i += 2;
-                    continue;
                 }
                 i += 1;
             }
             if (!closed) throw new EnvScanError("The .env file has an unterminated quoted value.");
             const valueEnd = i + 1;
+            const closingNewline = source.indexOf("\n", valueEnd);
+            const closingLineBreak = closingNewline === -1 ? source.length : closingNewline;
+            const closingContentEnd =
+                closingLineBreak > 0 && source[closingLineBreak - 1] === "\r" ? closingLineBreak - 1 : closingLineBreak;
+            const trailing = source.slice(valueEnd, closingContentEnd);
+            if (trailing.length > 0 && !/^[ \t]*(?:#.*)?$/.test(trailing)) {
+                throw new EnvScanError("The .env file has content after a quoted value that this scanner cannot interpret safely.");
+            }
             const multiline = valueEnd > contentEnd;
             assignments.push({ key, lineStart: pos, valueStart, valueEnd, lineEnd: contentEnd, multiline });
-            if (multiline) {
-                const closeNewline = source.indexOf("\n", valueEnd);
-                pos = closeNewline === -1 ? source.length : closeNewline + 1;
-            } else {
-                pos = nextPos;
-            }
+            pos = closingNewline === -1 ? source.length : closingNewline + 1;
             continue;
         }
         assignments.push({ key, lineStart: pos, valueStart, valueEnd: contentEnd, lineEnd: contentEnd, multiline: false });
         pos = nextPos;
     }
-    return assignments;
+    return { assignments, bareKeys };
 }
 
 export type EnvDigestRead = { ok: true; value: string | null } | { ok: false; reason: string };
 
-/** Read one variable from raw `.env` text; duplicate assignments are refused. */
+/** Read one variable from raw `.env` text; duplicate declarations are refused. */
 export function readEnvValue(source: string, key: string): EnvDigestRead {
     if (!isDigestEnvKey(key)) return { ok: false, reason: "The environment variable name is not valid." };
-    let assignments: EnvAssignmentSpan[];
+    let scan: EnvScanResult;
     try {
-        assignments = scanEnvAssignments(source);
+        scan = scanEnv(source);
     } catch (error) {
         return { ok: false, reason: error instanceof Error ? error.message : "The .env file could not be scanned." };
     }
-    const matches = assignments.filter((entry) => entry.key === key);
+    if (scan.bareKeys.has(key)) {
+        return { ok: false, reason: `${key} is declared without a value and cannot be read safely.` };
+    }
+    const matches = scan.assignments.filter((entry) => entry.key === key);
     if (matches.length === 0) return { ok: true, value: null };
     if (matches.length > 1) return { ok: false, reason: `${key} is defined more than once in .env.` };
     const assignment = matches[0]!;
@@ -288,13 +331,16 @@ export type EnvDigestPromotion = { ok: true; source: string; previous: string | 
 export function promoteEnvDigest(source: string, key: string, digest: string): EnvDigestPromotion {
     if (!isDigestEnvKey(key)) return { ok: false, reason: "The environment variable name is not valid." };
     if (!isImageDigest(digest)) return { ok: false, reason: "The digest must be one full lowercase sha256 digest." };
-    let assignments: EnvAssignmentSpan[];
+    let scan: EnvScanResult;
     try {
-        assignments = scanEnvAssignments(source);
+        scan = scanEnv(source);
     } catch (error) {
         return { ok: false, reason: error instanceof Error ? error.message : "The .env file could not be scanned." };
     }
-    const matches = assignments.filter((entry) => entry.key === key);
+    if (scan.bareKeys.has(key)) {
+        return { ok: false, reason: `${key} is declared without a value and cannot be promoted safely.` };
+    }
+    const matches = scan.assignments.filter((entry) => entry.key === key);
     if (matches.length > 1) return { ok: false, reason: `${key} is defined more than once in .env.` };
     if (matches.length === 0) {
         const line = `${key}=${digest}`;

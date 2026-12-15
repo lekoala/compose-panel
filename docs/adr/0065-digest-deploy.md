@@ -53,11 +53,15 @@ services:
 
 - Promotion sets one variable in the raw `.env` by replacing only its value
   range, preserving every other byte: other lines, comments, quote style,
-  `export` prefix, trailing spaces and comment, and mixed line endings. A
-  quoted value spanning lines is consumed as one assignment so its internal
-  lines are never mistaken for variables; an unterminated quote anywhere or a
-  multiline value on the target variable is refused rather than guessed at. A
-  duplicate definition is refused instead of guessing which one Compose uses.
+  `export` prefix, trailing spaces and comment, and mixed line endings. The
+  scanner follows the Compose statement syntax that affects boundaries: `=` or
+  `:` separators, keys with dots, dashes, digits or brackets, and quoted values
+  spanning lines with `\` escaping the next character for both quote styles
+  (including an apostrophe inside single quotes). A quoted block is consumed as
+  one statement so its internal lines are never mistaken for variables. A bare
+  target key, a duplicate definition, an unterminated quote, non-comment content
+  after a closing quote on the same line, or a multiline value on the target
+  variable is refused rather than guessed at.
 - Before the write becomes durable, the promoted value must be validated with
   `docker compose config` and the effective service image must be verified as
   exactly `${repository}@${digest}`. Declaring `digest-env` in a label while

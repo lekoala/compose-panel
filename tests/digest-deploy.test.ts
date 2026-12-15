@@ -226,6 +226,44 @@ describe("digest promotion in .env", () => {
         expect(promoted.ok && promoted.source).toBe(`TEXT="line one\nline two"\nAPP_DIGEST=${DIGEST_B}\n`);
     });
 
+    test("handles escaped apostrophes, colon separators and bracket keys without corrupting quoted blocks", () => {
+        for (const source of [
+            `TEXT='it\\'s\nAPP_DIGEST=inside\nend'\n`,
+            `TEXT: 'start\nAPP_DIGEST=inside\nend'\n`,
+            `FOO.BAR[1]="a\nAPP_DIGEST=inside\nb"\n`,
+        ]) {
+            expect(readEnvValue(source, "APP_DIGEST")).toEqual({ ok: true, value: null });
+            expect(promoteEnvDigest(source, "APP_DIGEST", DIGEST_B)).toEqual({
+                ok: true,
+                source: `${source}APP_DIGEST=${DIGEST_B}\n`,
+                previous: null,
+                changed: true,
+            });
+        }
+    });
+
+    test("replaces a colon-separated declaration and refuses a bare inherited one", () => {
+        expect(readEnvValue("APP_DIGEST: old\n", "APP_DIGEST")).toEqual({ ok: true, value: "old" });
+        expect(promoteEnvDigest(`APP_DIGEST: ${DIGEST_A}\n`, "APP_DIGEST", DIGEST_B)).toEqual({
+            ok: true,
+            source: `APP_DIGEST: ${DIGEST_B}\n`,
+            previous: DIGEST_A,
+            changed: true,
+        });
+        expect(readEnvValue("APP_DIGEST\n", "APP_DIGEST").ok).toBe(false);
+        expect(promoteEnvDigest("APP_DIGEST\n", "APP_DIGEST", DIGEST_B).ok).toBe(false);
+    });
+
+    test("refuses content after a quoted value that Compose could parse as another statement", () => {
+        expect(promoteEnvDigest(`TEXT='x' APP_DIGEST=${DIGEST_A}\n`, "APP_DIGEST", DIGEST_B).ok).toBe(false);
+        expect(promoteEnvDigest(`TEXT='x' # comment\n`, "APP_DIGEST", DIGEST_B)).toEqual({
+            ok: true,
+            source: `TEXT='x' # comment\nAPP_DIGEST=${DIGEST_B}\n`,
+            previous: null,
+            changed: true,
+        });
+    });
+
     test("preserves mixed line endings and trailing spaces byte for byte outside the value", () => {
         const source = `A=1\r\nAPP_DIGEST=${DIGEST_A}   \r\nB=2\nC=3`;
         const promoted = promoteEnvDigest(source, "APP_DIGEST", DIGEST_B);
