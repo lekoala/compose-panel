@@ -212,6 +212,12 @@ function bytesText(bytes: number | null): string {
     return bytes === null ? "unknown" : formatBytes(bytes);
 }
 
+/** Short, display-only form of an immutable image ID; the full ID stays in the form value. */
+function shortId(id: string | null): string {
+    if (!id) return "unknown";
+    return id.replace(/^sha256:/, "").slice(0, 12);
+}
+
 function imageRows(images: ImageStorageReport): string {
     if (images.images.length === 0) return emptyRow(4, "No local images.");
     return images.images
@@ -219,11 +225,11 @@ function imageRows(images: ImageStorageReport): string {
             const refs = entry.references.join(", ") || "<none>";
             const selectable = entry.state === "reclaimable" && entry.id !== null;
             const box = selectable
-                ? `<input type="checkbox" name="image" value="${escapeHtml(entry.id!)}" checked aria-label="Select ${escapeHtml(refs)}">`
+                ? `<input type="checkbox" name="image" value="${escapeHtml(entry.id!)}" checked aria-label="Select ${escapeHtml(refs)} (${escapeHtml(shortId(entry.id))})">`
                 : "";
             return (
                 `<tr><td>${box}</td>` +
-                `<td><code>${escapeHtml(refs)}</code></td>` +
+                `<td><code>${escapeHtml(refs)}</code><div class="muted">ID <code>${escapeHtml(shortId(entry.id))}</code></div></td>` +
                 `<td class="num">${escapeHtml(bytesText(entry.uniqueBytes))}</td>` +
                 `<td>${escapeHtml(IMAGE_STATE_LABELS[entry.state])}</td></tr>`
             );
@@ -285,15 +291,19 @@ function estimateBlock(view: MaintenancePreviewView | null, csrf: string, runnin
 }
 
 export interface ServerImageReview {
-    ids: string[];
-    references: string[];
+    items: { id: string; references: string[] }[];
     bytes: number | null;
 }
 
 function imageReviewBlock(review: ServerImageReview, csrf: string): string {
-    const count = review.ids.length;
+    const count = review.items.length;
     const size = review.bytes === null ? "cumulative size unknown" : `${formatBytes(review.bytes)} cumulative image size`;
-    const refs = [...new Set(review.references)].map((ref) => `<li><code>${escapeHtml(ref)}</code></li>`).join("");
+    const refs = review.items
+        .map((item) => {
+            const references = [...new Set(item.references)].join(", ") || "<none>";
+            return `<li><code>${escapeHtml(references)}</code> <span class="muted">ID <code>${escapeHtml(shortId(item.id))}</code></span></li>`;
+        })
+        .join("");
     const plural = count === 1 ? "image" : "images";
     return (
         `<section class="card" id="image-review"><h2>Confirm image removal</h2>` +
@@ -305,7 +315,7 @@ function imageReviewBlock(review: ServerImageReview, csrf: string): string {
         `<ul>${refs}</ul>` +
         `<form method="post" action="/server/images/remove" class="form inline-form">` +
         `<input type="hidden" name="csrf" value="${escapeHtml(csrf)}">` +
-        review.ids.map((id) => `<input type="hidden" name="image" value="${escapeHtml(id)}">`).join("") +
+        review.items.map((item) => `<input type="hidden" name="image" value="${escapeHtml(item.id)}">`).join("") +
         `<input type="hidden" name="confirm" value="1">` +
         `<button type="submit" class="btn btn-danger" data-busy-label="Starting…">Remove ${count} ${plural}</button>` +
         `</form>` +

@@ -1116,12 +1116,11 @@ export function createApp(options: AppOptions): App {
             }
             bytes += entry.uniqueBytes;
         }
-        const references = selected.flatMap((entry) => entry.references);
-        return await renderServer(csrf, request, {
-            ids: selected.map((entry) => entry.id!),
-            references: references.length > 0 ? references : selected.map((entry) => entry.id ?? "unknown"),
-            bytes,
-        });
+        const items = selected.map((entry) => ({
+            id: entry.id!,
+            references: entry.references.length > 0 ? entry.references : ["<none>"],
+        }));
+        return await renderServer(csrf, request, { items, bytes });
     }
 
     /**

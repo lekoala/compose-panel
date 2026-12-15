@@ -113,7 +113,12 @@ let work = "";
 const emptyCommand: CommandResult = { code: 0, stdout: "[]", stderr: "", timedOut: false, truncated: false };
 const emptyFactsProvider = {
     serviceImageFacts: async () => new Map(),
-    inspectImages: async () => emptyCommand,
+    inspectImages: async () => ({
+        ...emptyCommand,
+        code: 1,
+        stdout: "",
+        stderr: "Error response from daemon: No such image: compose-panel:rollback",
+    }),
 } as unknown as ComposeProvider;
 
 function createMaintenance(): HostMaintenance {
@@ -170,6 +175,10 @@ suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064)", 
     const containers: string[] = [];
     const volumes: string[] = [];
     const danglingImages: string[] = [];
+    const extraImageIds: string[] = [];
+    const parentTag = `${PREFIX}-parent:1`;
+    const childTag = `${PREFIX}-child:1`;
+    let parentId = "";
 
     beforeAll(async () => {
         await assertLabDaemon();
@@ -177,9 +186,21 @@ suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064)", 
         containerdStore = (await dockerOk(["info", "--format", "{{.Driver}}"])).trim() === "overlayfs";
         work = await mkdtemp(join(tmpdir(), "cp-maint-"));
 
-        // Old unreferenced tagged image: the one `unused-images` must remove.
+        // Old unreferenced tagged image: eligible for explicit removal.
         await buildBackdatedImage(`${PREFIX}-old:1`, "alpine:3.20", join(work, "old"), "fixture=old");
         images.push(`${PREFIX}-old:1`);
+
+        // Untagged parent with one child image: removing the child must not
+        // prune the parent as an extra implicit deletion (--no-prune).
+        await buildBackdatedImage(parentTag, "alpine:3.20", join(work, "parent"), "fixture=parent");
+        const rawParentId = (await dockerOk(["image", "inspect", "-f", "{{.Id}}", parentTag])).trim();
+        await buildBackdatedImage(childTag, parentTag, join(work, "child"), "fixture=child");
+        await docker(["rmi", parentTag]);
+        if (/^sha256:[0-9a-f]{64}$/.test(rawParentId) && (await docker(["image", "inspect", rawParentId])).code === 0) {
+            parentId = rawParentId;
+            extraImageIds.push(parentId);
+        }
+        images.push(childTag);
 
         // Recent unreferenced image: never eligible, whatever the scope.
         // A commit gets its own creation timestamp; a `FROM <base>` build can
@@ -237,6 +258,9 @@ suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064)", 
         for (const id of danglingImages) {
             await docker(["rmi", "-f", id]);
         }
+        for (const id of extraImageIds) {
+            await docker(["rmi", "-f", id]);
+        }
         for (const volume of volumes) {
             await docker(["volume", "rm", "-f", volume]);
         }
@@ -281,6 +305,21 @@ suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064)", 
         // The tagged image rebuilt above and the fresh image are never selected.
         expect(await imageExists(`${PREFIX}-dangl:1`)).toBe(true);
         expect(await imageExists(`${PREFIX}-new:1`)).toBe(true);
+    });
+
+    test("removing a child leaves its untagged parent image in place", async () => {
+        // Some image stores do not keep a distinct parent image; nothing to
+        // assert there. When they do, --no-prune is what keeps it alive.
+        if (!parentId) return;
+        const childId = (await dockerOk(["image", "inspect", "-f", "{{.Id}}", childTag])).trim();
+        const maintenance = await removeImages([childId]);
+        const item = maintenance.lastImageRemoval()!.items[0]!;
+        if (containerdStore) {
+            expect(item.outcome).toBe("skipped");
+        } else {
+            expect(item.outcome).toBe("removed");
+        }
+        expect((await docker(["image", "inspect", parentId])).code).toBe(0);
     });
 
     test("a referenced image is skipped, and containers, volumes and remaining images stay intact", async () => {

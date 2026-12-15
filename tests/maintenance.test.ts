@@ -386,8 +386,8 @@ describe("explicit image removal", () => {
         expect(view.selectedCount).toBe(2);
         await waitFor(() => maintenance.lastImageRemoval()?.status !== "running");
         expect(calls).toEqual([
-            ["image", "rm", ID_A],
-            ["image", "rm", ID_B],
+            ["image", "rm", "--no-prune", ID_A],
+            ["image", "rm", "--no-prune", ID_B],
         ]);
         expect(finished).toHaveLength(1);
         expect(finished[0]!.status).toBe("succeeded");
@@ -433,7 +433,7 @@ describe("explicit image removal", () => {
         maintenance.startImageRemoval([ID_A, ID_B]);
         await waitFor(() => maintenance.lastImageRemoval()?.status !== "running");
         const view = maintenance.lastImageRemoval()!;
-        expect(calls.map((args) => args[2])).toEqual([ID_A]);
+        expect(calls.map((args) => args[3])).toEqual([ID_A]);
         expect(view.items[0]!.outcome).toBe("removed");
         // Second image is recent on the fresh read: skipped rather than rm'd,
         // which proves the revalidation is per image.
@@ -445,7 +445,7 @@ describe("explicit image removal", () => {
         const { maintenance } = manager(
             async (args) => {
                 calls.push(args);
-                return args[2] === ID_A ? { ...ok(), code: 1 } : ok();
+                return args[3] === ID_A ? { ...ok(), code: 1 } : ok();
             },
             new StackLocks(),
             1024,
@@ -511,6 +511,33 @@ describe("explicit image removal", () => {
         await waitFor(() => maintenance.lastImageRemoval()?.status !== "running");
         expect(calls).toEqual([]);
         expect(maintenance.lastImageRemoval()!.items[0]!.outcome).toBe("skipped");
+    });
+
+    test("enforces one global time budget across the selected images", async () => {
+        const calls: string[][] = [];
+        const maintenance = new HostMaintenance(
+            new StackLocks(),
+            async (args) => {
+                calls.push(args);
+                return ok();
+            },
+            {
+                timeoutMs: 30,
+                maxBytes: 1024,
+                previewTimeoutMs: 1000,
+                previewTtlMs: 60_000,
+                loadImageStorage: async () => {
+                    await Bun.sleep(60);
+                    return storage([row({ id: ID_A }), row({ id: ID_B })]);
+                },
+            },
+        );
+        maintenance.startImageRemoval([ID_A, ID_B]);
+        await waitFor(() => maintenance.lastImageRemoval()?.status !== "running");
+        const view = maintenance.lastImageRemoval()!;
+        expect(calls).toEqual([]);
+        expect(view.status).toBe("unknown");
+        expect(view.items.map((item) => item.outcome)).toEqual(["unknown", "unknown"]);
     });
 
     test("refuses an empty, oversized or malformed selection synchronously", () => {

@@ -4130,7 +4130,10 @@ function serverProvider(): ComposeProvider {
             stdout: JSON.stringify([{ Name: "demo", Status: "running(5)", ConfigFiles: join(root, "demo", "compose.yaml") }]),
         }),
         serviceImageFacts: async () => new Map(),
-        inspectImages: async () => empty,
+        inspectImages: async (refs: string[]) =>
+            refs.includes("compose-panel:rollback")
+                ? { ...empty, code: 1, stdout: "", stderr: "Error response from daemon: No such image: compose-panel:rollback" }
+                : empty,
     } as unknown as ComposeProvider;
 }
 
@@ -4700,6 +4703,7 @@ describe("Docker maintenance (ADR 0040)", () => {
         expect(page).toContain('action="/server/images/review"');
         expect(page).toContain(`value="${OLD_ID}"`);
         expect(page).toContain("app:1.7.9");
+        expect(page).toContain("aaaaaaaaaaaa");
         expect(page).toContain("Reclaimable");
         expect(page).toContain("Used");
         // The used image has no checkbox.
@@ -4711,15 +4715,16 @@ describe("Docker maintenance (ADR 0040)", () => {
         expect(reviewHtml).toContain('action="/server/images/remove"');
         expect(reviewHtml).toContain(`name="image" value="${OLD_ID}"`);
         expect(reviewHtml).toContain("app:1.7.9");
+        expect(reviewHtml).toContain("aaaaaaaaaaaa");
         expect(calls.some((args) => args[0] === "image" && args[1] === "rm")).toBe(false);
 
         const removed = await postImage(app, session, "/server/images/remove", { csrf, image: OLD_ID, confirm: "1" });
         expect(removed.status).toBe(303);
         expect(removed.headers.get("location")).toBe("/server?estimate=1#maintenance");
         await until(() => app.maintenance.lastImageRemoval()?.status !== "running");
-        expect(calls).toContainEqual(["image", "rm", OLD_ID]);
+        expect(calls).toContainEqual(["image", "rm", "--no-prune", OLD_ID]);
         expect(calls.some((args) => args.includes("--force") || args.includes("-f"))).toBe(false);
-        expect(calls.some((args) => args[2] === USED_ID)).toBe(false);
+        expect(calls.some((args) => args[3] === USED_ID)).toBe(false);
         const view = app.maintenance.lastImageRemoval()!;
         expect(view.status).toBe("succeeded");
         expect(view.items[0]!.outcome).toBe("removed");

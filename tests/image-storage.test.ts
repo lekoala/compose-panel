@@ -6,11 +6,13 @@ import type { ComposeProvider } from "../src/compose-provider.ts";
 import type { CommandResult } from "../src/docker.ts";
 import {
     classifyImages,
+    loadImageStorage,
     parseStorageListing,
     readDesiredImageIds,
     StorageListingParseError,
     type ImageListingRow,
 } from "../src/image-storage.ts";
+import { ROLLBACK_TAG } from "../src/self-update.ts";
 
 const NOW = Date.parse("2026-12-11T12:00:00Z");
 const OLD = "2026-11-01 10:00:00 +0100 CET";
@@ -147,6 +149,27 @@ describe("image classification", () => {
         const report = classifyImages([row({ repository: "<none>", tag: "<none>" })], { now: NOW, desiredIds: new Set() });
         expect(report.images[0]!.references).toEqual(["<none>:<none>"]);
     });
+
+    test("an inspected protected ID wins over a different first tag in the listing", () => {
+        const report = classifyImages([row({ id: ID("1"), repository: "app", tag: "v1" })], {
+            now: NOW,
+            desiredIds: new Set(),
+            protectedIds: new Set([ID("1")]),
+        });
+        expect(report.images[0]!.state).toBe("protected");
+        expect(report.reclaimableIds).toEqual([]);
+    });
+
+    test("an incomplete protected set makes otherwise-eligible images Unknown", () => {
+        const report = classifyImages([row({ id: ID("1") })], {
+            now: NOW,
+            desiredIds: new Set(),
+            protectedIds: new Set(),
+            protectedComplete: false,
+        });
+        expect(report.images[0]!.state).toBe("unknown");
+        expect(report.reclaimableIds).toEqual([]);
+    });
 });
 
 describe("declared image resolution", () => {
@@ -213,5 +236,66 @@ describe("declared image resolution", () => {
         await withStack(async (root) => {
             expect((await readDesiredImageIds(root, failingInspect)).complete).toBe(false);
         });
+    });
+
+    test("an inspect that returns no entry for a declared reference is incomplete, not success", async () => {
+        const provider = fakeProvider({
+            serviceImageFacts: async () => new Map([["web", { image: "app:latest", build: false }]]),
+            inspectImages: async () => ok("[]"),
+        });
+        await withStack(async (root) => {
+            expect(await readDesiredImageIds(root, provider)).toEqual({ ids: new Set(), complete: false });
+        });
+    });
+
+    test("a stack the panel cannot analyze makes the declared set incomplete instead of being skipped", async () => {
+        const root = await mkdtemp(join(tmpdir(), "compose-panel-ambiguous-"));
+        await mkdir(join(root, "app"));
+        await writeFile(join(root, "app", "compose.yaml"), "services:\n  web:\n    image: app:latest\n");
+        await writeFile(join(root, "app", "compose.override.yaml"), "services:\n  web:\n    environment:\n      A: b\n");
+        try {
+            const provider = fakeProvider({ serviceImageFacts: async () => new Map() });
+            expect(await readDesiredImageIds(root, provider)).toEqual({ ids: new Set(), complete: false });
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    test("loads rollback protection from image inspect rather than relying on the first tag", async () => {
+        const root = await mkdtemp(join(tmpdir(), "compose-panel-storage-"));
+        const rollbackId = ID("1");
+        const runner = async (): Promise<CommandResult> => ok(listing([image({ ID: rollbackId, Repository: "app", Tag: "v1" })]));
+        const provider = fakeProvider({
+            serviceImageFacts: async () => new Map(),
+            inspectImages: async (refs) => {
+                expect(refs).toEqual([ROLLBACK_TAG]);
+                return ok(JSON.stringify([{ Id: rollbackId }]));
+            },
+        });
+        try {
+            const result = await loadImageStorage({ runner, provider, stacksRoot: root, timeoutMs: 1000, maxBytes: 1024 }, NOW);
+            expect(result.failure).toBeNull();
+            expect(result.images.images[0]!.state).toBe("protected");
+            expect(result.images.reclaimableIds).toEqual([]);
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    test("an unresolved rollback tag blocks reclamation instead of guessing", async () => {
+        const root = await mkdtemp(join(tmpdir(), "compose-panel-storage-"));
+        const runner = async (): Promise<CommandResult> => ok(listing([image({ ID: ID("1"), Repository: "app", Tag: "v1" })]));
+        const provider = fakeProvider({
+            serviceImageFacts: async () => new Map(),
+            inspectImages: async () => ok("[]"),
+        });
+        try {
+            const result = await loadImageStorage({ runner, provider, stacksRoot: root, timeoutMs: 1000, maxBytes: 1024 }, NOW);
+            expect(result.failure).toBeNull();
+            expect(result.images.images[0]!.state).toBe("unknown");
+            expect(result.images.reclaimableIds).toEqual([]);
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
     });
 });

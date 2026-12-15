@@ -301,13 +301,33 @@ export class HostMaintenance {
 
     private async executeImageRemoval(view: ImageRemovalView, ids: string[], release: () => void): Promise<void> {
         let keepLock = false;
+        const deadline = view.startedAt + this.options.timeoutMs;
+        const markBudgetExhausted = (fromIndex: number) => {
+            for (const remainingId of ids.slice(fromIndex)) {
+                view.items.push({
+                    id: remainingId,
+                    references: [],
+                    outcome: "unknown",
+                    detail: "The time budget for this image removal run was reached before this image was processed.",
+                });
+            }
+            view.status = "unknown";
+        };
         try {
-            for (const requestedId of ids) {
+            for (const [index, requestedId] of ids.entries()) {
+                if (Date.now() >= deadline) {
+                    markBudgetExhausted(index);
+                    break;
+                }
                 let fresh: ImageStorageResult | null;
                 try {
                     fresh = await this.options.loadImageStorage(this.runner, Date.now());
                 } catch {
                     fresh = null;
+                }
+                if (Date.now() >= deadline) {
+                    markBudgetExhausted(index);
+                    break;
                 }
                 if (!fresh || fresh.failure !== null || !fresh.images.desiredComplete) {
                     view.items.push({
@@ -338,8 +358,8 @@ export class HostMaintenance {
                     });
                     continue;
                 }
-                const result = await this.runner(["image", "rm", entry.id], {
-                    timeoutMs: this.options.timeoutMs,
+                const result = await this.runner(["image", "rm", "--no-prune", entry.id], {
+                    timeoutMs: Math.max(1, Math.min(this.options.timeoutMs, deadline - Date.now())),
                     maxBytes: this.options.maxBytes,
                 });
                 if (result.terminationUnconfirmed) {

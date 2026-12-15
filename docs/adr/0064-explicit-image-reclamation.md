@@ -50,20 +50,36 @@ image size, never as reclaimed space.
 are resolved from each stack's effective configuration (`compose config`) then
 to local IDs with `docker image inspect`; a missing local image is not an error,
 an unreadable configuration or unexpected inspect failure marks the whole set
-incomplete. The read is on demand, cached for the disk-usage TTL and dropped
-when a storage operation finishes.
+incomplete. A folder the panel cannot analyze (Compose override file, several
+primary files, linked Compose file or symlinked stack folder) is detected and
+makes the set incomplete instead of being skipped like `listStacks()` does; an
+inspect that returns no entry for a declared reference is incomplete too, not a
+successful empty answer.
+
+The listing shows only the first tag of an image, so the rollback protection is
+not inferred from it: the panel resolves `compose-panel:rollback` with
+`docker image inspect` and protects that immutable ID. An unresolved rollback
+tag makes the protected set incomplete, and an incomplete protected set makes
+every otherwise-eligible image Unknown. The read is on demand, cached for the
+disk-usage TTL and dropped when a storage operation finishes.
 
 ### Review, then remove exact IDs
 
-- The Server page lists local images with their state and size. Reclaimable
-  images are preselected; **Review removal** submits their ids to a confirmation
-  step that reclassifies them and shows the exact references and cumulative
-  size. Nothing is removed by the preview or the review.
+- The Server page lists local images with their state, size and short immutable
+  ID (two untagged images are never collapsed to one `<none>:<none>` entry).
+  Reclaimable images are preselected; **Review removal** submits their ids to a
+  confirmation step that reclassifies them and shows each exact reference, its
+  short ID and the cumulative size. Nothing is removed by the preview or the
+  review.
 - The confirmation posts the selected IDs to a removal run under the existing
-  engine lock. Immediately before each `docker image rm <id>`, the panel reads
-  and classifies again; a requested ID that is no longer Reclaimable, missing or
+  engine lock. One run has a single global time budget (`maintenanceTimeoutMs`);
+  reaching it stops the loop and marks the remaining selected images Unknown.
+  Immediately before each `docker image rm --no-prune <id>`, the panel reads and
+  classifies again; a requested ID that is no longer Reclaimable, missing or
   from an incomplete classification is skipped without a Docker call. The ID
   passed to Docker comes from the fresh listing, not from the request.
+- `--no-prune` is mandatory: without it Docker also removes untagged parent
+  images that were neither selected nor classified.
 - No `--force`, no shell, no arbitrary image reference. A Docker refusal (for
   example an image carrying multiple tags) is a per-image **Refused** result and
   the run continues. A timeout or unconfirmed exit is **Unknown**, stops the

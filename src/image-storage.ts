@@ -1,10 +1,12 @@
+import { readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { ComposeProvider } from "./compose-provider.ts";
 import { composeEnvironment, type DockerRunner } from "./docker.ts";
 import { readFileSafe } from "./fs-safe.ts";
 import { parseHumanBytes } from "./insights.ts";
 import { MAINTENANCE_MIN_AGE_HOURS, MAINTENANCE_PREVIEW_ARGV, parseDockerTime, type ScopeEstimate } from "./maintenance.ts";
-import { ENV_FILENAME, listStacks, locateComposeFile } from "./stacks.ts";
+import { ROLLBACK_TAG } from "./self-update.ts";
+import { COMPOSE_ANY_FILES, ENV_FILENAME, isStackName, locateComposeFile } from "./stacks.ts";
 
 /**
  * Local image classification and safe reclamation (ADR 0064).
@@ -21,8 +23,6 @@ export type ImageStorageState = "used" | "desired" | "protected" | "reclaimable"
 export const IMAGE_STORAGE_STATES: ImageStorageState[] = ["used", "desired", "protected", "reclaimable", "recent", "unknown"];
 
 const MIN_AGE_MS = MAINTENANCE_MIN_AGE_HOURS * 3600 * 1000;
-/** Named tags kept for an identified rollback. The panel tags its own image (ADR 0018). */
-const PROTECTED_TAGS: { repository: string; tag: string }[] = [{ repository: "compose-panel", tag: "rollback" }];
 /** Bound on declared references resolved with one `image inspect` each. */
 const MAX_DESIRED_REFS = 128;
 const MAX_ENV_BYTES = 1024 * 1024;
@@ -124,7 +124,7 @@ function addCount(count: ImageStorageCount, bytes: number | null): void {
 }
 
 function isProtected(repository: string, tag: string): boolean {
-    return PROTECTED_TAGS.some((entry) => entry.repository === repository && entry.tag === tag);
+    return `${repository}:${tag}` === ROLLBACK_TAG;
 }
 
 export interface StorageListing {
@@ -169,7 +169,14 @@ export function parseStorageListing(stdout: string, now: number): StorageListing
  */
 export function classifyImages(
     rows: ImageListingRow[],
-    options: { now: number; desiredIds: ReadonlySet<string> | null },
+    options: {
+        now: number;
+        desiredIds: ReadonlySet<string> | null;
+        /** Authoritative IDs resolved by `image inspect` (not just the listing's first tag). */
+        protectedIds?: ReadonlySet<string>;
+        /** False when the protected-image set could not be resolved completely. */
+        protectedComplete?: boolean;
+    },
 ): ImageStorageReport {
     const summary: Record<ImageStorageState, ImageStorageCount> = {
         used: emptyCount(),
@@ -190,12 +197,14 @@ export function classifyImages(
     const images: ImageStorageEntry[] = [];
     const reclaimableIds: string[] = [];
     const desiredComplete = options.desiredIds !== null;
+    const protectedIds = options.protectedIds ?? new Set<string>();
+    const protectedComplete = options.protectedComplete ?? true;
     for (const group of groups.values()) {
         const id = group[0]!.id;
         const references = [...new Set(group.map((row) => displayReference(row.repository, row.tag)))];
         const used = group.some((row) => row.containers > 0);
         const desired = id !== null && options.desiredIds !== null && options.desiredIds.has(id);
-        const protectedImage = group.some((row) => isProtected(row.repository, row.tag));
+        const protectedImage = (id !== null && protectedIds.has(id)) || group.some((row) => isProtected(row.repository, row.tag));
         const createdAt = group.find((row) => row.createdAt !== null)?.createdAt ?? null;
         const uniqueBytes = group.find((row) => row.uniqueBytes !== null)?.uniqueBytes ?? null;
         let state: ImageStorageState;
@@ -203,7 +212,7 @@ export function classifyImages(
         else if (desired) state = "desired";
         else if (protectedImage) state = "protected";
         else if (!old(createdAt, options.now)) state = createdAt === null ? "unknown" : "recent";
-        else if (id === null || !desiredComplete) state = "unknown";
+        else if (id === null || !desiredComplete || !protectedComplete) state = "unknown";
         else state = "reclaimable";
         addCount(summary[state], uniqueBytes);
         if (state === "reclaimable" && id !== null) reclaimableIds.push(id);
@@ -234,16 +243,36 @@ export interface DesiredImageRead {
 export async function readDesiredImageIds(root: string, provider: ComposeProvider): Promise<DesiredImageRead> {
     const ids = new Set<string>();
     let complete = true;
-    let stacks;
+    let entries;
     try {
-        stacks = await listStacks(root);
+        entries = await readdir(root, { withFileTypes: true });
     } catch {
         return { ids, complete: false };
     }
     const refs = new Set<string>();
-    for (const stack of stacks) {
+    for (const entry of entries) {
+        if (!isStackName(entry.name)) continue;
+        // A symlinked folder with a stack-like name cannot be inspected safely:
+        // mark the whole declared set incomplete instead of ignoring it.
+        if (entry.isSymbolicLink()) {
+            complete = false;
+            continue;
+        }
+        if (!entry.isDirectory()) continue;
+        let contents;
         try {
-            const located = await locateComposeFile(root, stack.name);
+            contents = await readdir(join(root, entry.name), { withFileTypes: true });
+        } catch {
+            complete = false;
+            continue;
+        }
+        // A folder without any Compose-looking file is not a stack. A folder
+        // with one that the panel cannot analyze (override file, several
+        // primary files, linked Compose file) is detected and makes the set
+        // incomplete instead of being silently skipped like listStacks does.
+        if (!contents.some((item) => (COMPOSE_ANY_FILES as readonly string[]).includes(item.name))) continue;
+        try {
+            const located = await locateComposeFile(root, entry.name);
             const cwd = dirname(located.path);
             const env = await readFileSafe(join(cwd, ENV_FILENAME), MAX_ENV_BYTES);
             const facts = await provider.serviceImageFacts({
@@ -283,24 +312,54 @@ export async function readDesiredImageIds(root: string, provider: ComposeProvide
                 complete = false;
                 continue;
             }
-            if (!Array.isArray(parsed)) {
+            // One inspected ref must yield exactly one local image. An empty
+            // array means the provider filtered out the reference, not success.
+            if (!Array.isArray(parsed) || parsed.length !== 1) {
                 complete = false;
                 continue;
             }
-            for (const entry of parsed) {
-                if (typeof entry !== "object" || entry === null) {
-                    complete = false;
-                    continue;
-                }
-                const value = (entry as Record<string, unknown>).Id;
-                if (typeof value === "string" && /^sha256:[0-9a-f]{12,64}$/.test(value)) ids.add(value);
-                else complete = false;
+            const entry = parsed[0];
+            if (typeof entry !== "object" || entry === null) {
+                complete = false;
+                continue;
             }
+            const value = (entry as Record<string, unknown>).Id;
+            if (typeof value === "string" && /^sha256:[0-9a-f]{12,64}$/.test(value)) ids.add(value);
+            else complete = false;
         } catch {
             complete = false;
         }
     }
     return { ids, complete };
+}
+
+async function readProtectedImageIds(provider: ComposeProvider): Promise<{ ids: Set<string>; complete: boolean }> {
+    const ids = new Set<string>();
+    try {
+        const result = await provider.inspectImages([ROLLBACK_TAG]);
+        if (result.timedOut || result.truncated) return { ids, complete: false };
+        if (result.code !== 0) {
+            if (/no such image/i.test(result.stderr)) return { ids, complete: true };
+            return { ids, complete: false };
+        }
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(result.stdout);
+        } catch {
+            return { ids, complete: false };
+        }
+        if (!Array.isArray(parsed) || parsed.length !== 1) return { ids, complete: false };
+        const entry = parsed[0];
+        if (typeof entry !== "object" || entry === null) return { ids, complete: false };
+        const value = (entry as Record<string, unknown>).Id;
+        if (typeof value === "string" && /^sha256:[0-9a-f]{12,64}$/.test(value)) {
+            ids.add(value);
+            return { ids, complete: true };
+        }
+        return { ids, complete: false };
+    } catch {
+        return { ids, complete: false };
+    }
 }
 
 export interface ImageStorageDependencies {
@@ -342,5 +401,18 @@ export async function loadImageStorage(deps: ImageStorageDependencies, now: numb
     } catch {
         desiredIds = null;
     }
-    return { buildCache: listing.buildCache, images: classifyImages(listing.rows, { now, desiredIds }), failure: null };
+    let protectedIds = new Set<string>();
+    let protectedComplete = true;
+    try {
+        const protectedRead = await readProtectedImageIds(deps.provider);
+        protectedIds = protectedRead.ids;
+        protectedComplete = protectedRead.complete;
+    } catch {
+        protectedComplete = false;
+    }
+    return {
+        buildCache: listing.buildCache,
+        images: classifyImages(listing.rows, { now, desiredIds, protectedIds, protectedComplete }),
+        failure: null,
+    };
 }
