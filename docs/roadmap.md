@@ -106,14 +106,21 @@ Nothing below is scheduled or promised. Each item changes a documented guarantee
   [validation/rollout-proxy-exploration-2026-12-15.md](validation/rollout-proxy-exploration-2026-12-15.md).
   No product code changes before that result.
 - **Compose override files.** Stacks with `compose.override.yaml`, or several primary files, are refused today. Supporting them means editing and validating several files as one project (see ADR 0004).
+- **Digest-pinned deployment for ordinary stacks (in progress).** The accepted
+  contract in [ADR 0065](adr/0065-digest-deploy.md) declares the repository and
+  digest variable per service, promotes the exact digest in `.env` and recreates
+  only that service; the first slice (declaration parsing and `.env` promotion)
+  is implemented. The deployment operation, rollback point, panel-owned state
+  and stack-scoped CI trigger follow on the same contract. A lost response or
+  client timeout must not trigger a second deployment; a crash leaves a
+  documented intermediate state reconciled through **recreate pending**, with
+  no durable queue or automatic recovery.
 - **Trigger rollout from CI (later, not accepted).** A narrowly scoped machine
   trigger could reuse the existing rollout implementation, stack lock and audit
-  log. It needs its own ADR because a non-browser API and technical credentials
-  change the current access model. Define stack/service permissions, credential
-  revocation, duplicate-trigger handling and bounded status observation before
-  implementation. A lost response or client timeout must not trigger an automatic
-  second rollout; a panel crash still leaves the outcome unknown, with no durable
-  queue or automatic recovery.
+  log once digest deployment exists. It remains separate from reproducible
+  digest deployment and still needs its own ADR for stack/service permissions,
+  credential revocation, duplicate-trigger handling and bounded status
+  observation.
 
 ## Managed sites and Git deployment
 Opt-in and default-off (`COMPOSE_PANEL_MANAGED_SITES_ENABLED`). The pilot
