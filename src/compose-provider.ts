@@ -142,7 +142,7 @@ export interface ComposeProvider {
      * given by reference or ID. References that do not look like an image
      * reference or ID are dropped, never passed to the CLI.
      */
-    inspectImages(refs: string[]): Promise<CommandResult>;
+    inspectImages(refs: string[], options?: { timeoutMs?: number }): Promise<CommandResult>;
     /**
      * Read-only: what the effective configuration declares per service, as an
      * allow-listed projection (`image`, `build`), for the remote image check
@@ -156,6 +156,7 @@ export interface ComposeProvider {
         composeFile: string;
         cwd: string;
         envFile?: string;
+        timeoutMs?: number;
     }): Promise<Map<string, ServiceImageFact> | null>;
     /**
      * Read-only: the managed-site profile projection of `config --format json`
@@ -337,17 +338,20 @@ class DockerComposeProvider implements ComposeProvider {
     private readProject(
         input: { project?: string; composeFile: string; cwd: string; envFile?: string },
         command: string[],
+        timeoutMs?: number,
     ): Promise<CommandResult> {
         const args = ["compose"];
         if (input.project) args.push("-p", input.project);
         if (input.envFile) args.push("--env-file", input.envFile);
         args.push("--project-directory", input.cwd, "-f", input.composeFile, ...command);
-        return this.runner(args, {
+        const options: { cwd: string; env?: Record<string, string>; timeoutMs?: number } = {
             cwd: input.cwd,
             // An absent verified file must not become an implicit .env read.
             // Explicit operator COMPOSE_ENV_FILES remains supported (ADR 0008).
             env: input.envFile ? undefined : { ...composeEnvironment(), COMPOSE_DISABLE_ENV_FILE: "true" },
-        });
+        };
+        if (timeoutMs !== undefined) options.timeoutMs = timeoutMs;
+        return this.runner(args, options);
     }
 
     async runningContainerIds(input: {
@@ -412,11 +416,14 @@ class DockerComposeProvider implements ComposeProvider {
         return parseServiceRolloutFacts(result.stdout);
     }
 
-    inspectImages(refs: string[]): Promise<CommandResult> {
+    inspectImages(refs: string[], options: { timeoutMs?: number } = {}): Promise<CommandResult> {
         const safe = [...new Set(refs)].filter(isImageReference);
         if (safe.length === 0) return Promise.resolve({ code: 0, stdout: "[]", stderr: "", timedOut: false, truncated: false });
         // `--` ends option parsing: a reference can never be read as a flag.
-        return this.runner(["image", "inspect", "--", ...safe]);
+        return this.runner(
+            ["image", "inspect", "--", ...safe],
+            options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : undefined,
+        );
     }
 
     inspectContainers(names: string[]): Promise<CommandResult> {
@@ -461,9 +468,10 @@ class DockerComposeProvider implements ComposeProvider {
         composeFile: string;
         cwd: string;
         envFile?: string;
+        timeoutMs?: number;
     }): Promise<Map<string, ServiceImageFact> | null> {
         if (!this.caps.operations.config) return null;
-        const result = await this.readProject(input, ["config", "--format", "json"]);
+        const result = await this.readProject(input, ["config", "--format", "json"], input.timeoutMs);
         // stderr may echo interpolated values: it is never read.
         if (result.code !== 0 || result.timedOut || result.truncated) return null;
         return parseServiceImageFacts(result.stdout);

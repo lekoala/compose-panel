@@ -14,6 +14,14 @@ const MAX_COMPOSE_BYTES = 1024 * 1024;
 export const ENV_FILENAME = ".env";
 const STACK_NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 
+/** File names that make a folder look like a Compose stack to this panel. */
+export const COMPOSE_ANY_FILES = [...COMPOSE_FILES, ...OVERRIDE_FILES] as const;
+
+/** Whether a folder name is one the panel may manage as a stack. */
+export function isStackName(name: string): boolean {
+    return STACK_NAME.test(name);
+}
+
 export class StackError extends Error {
     readonly status: number;
     constructor(message: string, status = 400) {
