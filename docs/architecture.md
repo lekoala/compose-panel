@@ -57,9 +57,23 @@ and shared HTTP helpers and formatting in `src/web/`. `src/app.ts` keeps the
 single `fetch` dispatcher and the guard order. Host validation comes first,
 with an exemption for the liveness probe. Public assets, login and the opt-in
 machine routes are dispatched before the browser session gate. Browser routes
-follow that gate. Routers (Hono, h3 or
+follow that gate. Browser form POSTs behind the session share one
+`guardedForm()` prologue (same-origin, bounded body, CSRF, session liveness);
+`tests/route-guards.test.ts` pins its order and the answer to every refused
+request for every route. Routers (Hono, h3 or
 `Bun.serve({ routes })`) stay deferred until route declaration or per-route
 guarding becomes a recurring difficulty.
+
+Safe HTML composition lives in `src/framework/`, an internal dependency-free
+folder. `h` is a tagged template that escapes every interpolated value unless
+it is a `SafeHtml` value, and a `SafeHtml` value carries the stylesheet and
+script assets its rendering depends on: composing a view and collecting its
+assets is one operation, with no mutable collector. `styleLinks` and
+`scriptTags` emit those assets; `documentHtml` renders the content first,
+places styles in the head and scripts at the end of the body. The tag is named
+`h`, not `html`, because Bun's formatter rewrites the markup inside `html`
+templates. `tests/framework-autonomy.test.ts` keeps the folder copyable as-is:
+its files may import only each other.
 
 A dynamic region has exactly one renderer. The Server stats, stacks, attention
 and exited tables are produced by the same functions on the first load and by

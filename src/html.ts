@@ -28,32 +28,17 @@ import { isExplorerHref } from "./database.ts";
 import type { StackRecipe } from "./recipes.ts";
 import { isValidDomain } from "./caddy.ts";
 import { formatBytes } from "./web/format.ts";
+import { mergeAssets, scriptAsset, styleAsset, type Asset } from "./framework/assets.ts";
+import { escapeHtml, h, raw, scriptTags, styleLinks, type SafeHtml } from "./framework/html.ts";
 import packageJson from "../package.json";
 import buildInfo from "./build-info.json";
+
+export { escapeHtml };
 
 const BUILD_REVISION =
     typeof buildInfo.revision === "string" && /^[a-f0-9]{7,64}$/i.test(buildInfo.revision) ? buildInfo.revision.slice(0, 12) : null;
 const VERSION =
     buildInfo.version === "dev" ? `${packageJson.version}-dev${BUILD_REVISION ? ` + ${BUILD_REVISION}` : ""}` : packageJson.version;
-
-export function escapeHtml(value: string): string {
-    return value.replace(/[&<>"']/g, (char) => {
-        switch (char) {
-            case "&":
-                return "&amp;";
-            case "<":
-                return "&lt;";
-            case ">":
-                return "&gt;";
-            case '"':
-                return "&quot;";
-            case "'":
-                return "&#39;";
-            default:
-                return char;
-        }
-    });
-}
 
 /**
  * A small ⓘ for secondary details, kept out of the page until asked for.
@@ -63,17 +48,22 @@ export function escapeHtml(value: string): string {
  */
 export function infoTip(text: string, label = "More information"): string {
     const id = `info-${crypto.randomUUID()}`;
-    return `<span class="info"><button type="button" popovertarget="${id}" aria-label="${escapeHtml(label)}">i</button><span id="${id}" class="info-body" popover>${escapeHtml(text)}</span></span>`;
+    return h`<span class="info"><button type="button" popovertarget="${id}" aria-label="${label}">i</button><span id="${id}" class="info-body" popover>${text}</span></span>`
+        .markup;
 }
 
 export type NoteKind = "info" | "success" | "warn" | "error";
 
+function noteView(kind: NoteKind, text: string, options: { title?: string; id?: string } = {}): SafeHtml {
+    const role = kind === "error" ? h` role="alert"` : "";
+    const id = options.id ? h` id="${options.id}"` : "";
+    const title = options.title ? h`<strong>${options.title}</strong> ` : "";
+    return h`<div class="note note-${kind}"${id}${role}>${title}${text}</div>`;
+}
+
 /** A message box. `text` is escaped; it is never interpreted as markup. */
 export function note(kind: NoteKind, text: string, options: { title?: string; id?: string } = {}): string {
-    const role = kind === "error" ? ` role="alert"` : "";
-    const id = options.id ? ` id="${escapeHtml(options.id)}"` : "";
-    const title = options.title ? `<strong>${escapeHtml(options.title)}</strong> ` : "";
-    return `<div class="note note-${kind}"${id}${role}>${title}${escapeHtml(text)}</div>`;
+    return noteView(kind, text, options).markup;
 }
 
 /** The primary sections of the panel, in navigation order. */
@@ -134,24 +124,26 @@ const NAV_SECTIONS: readonly [NavSection, string, string][] = [
  * state, counter or badge here.
  */
 export function renderSidebar(nav: NavigationOptions): string {
-    const sections = NAV_SECTIONS.map(([key, href, label]) => {
-        const current = key === nav.section ? ` aria-current="page"` : "";
-        return `<a href="${href}"${current}>${escapeHtml(label)}</a>`;
-    }).join("");
+    return sidebarView(nav).markup;
+}
+
+function sidebarView(nav: NavigationOptions): SafeHtml {
+    const sections = h`${NAV_SECTIONS.map(([key, href, label]) => {
+        const current = key === nav.section ? h` aria-current="page"` : "";
+        return h`<a href="${href}"${current}>${label}</a>`;
+    })}`;
     const hasStacks = nav.stacks.length > 0;
-    const items = nav.stacks
-        .map((name) => {
-            const current = name === nav.stack;
-            return `<li${current ? ` class="is-current"` : ""}><a href="/stacks/${encodeURIComponent(name)}"${current ? ` aria-current="page"` : ""}>${escapeHtml(name)}</a></li>`;
-        })
-        .join("");
+    const items = h`${nav.stacks.map((name) => {
+        const current = name === nav.stack;
+        return h`<li${current ? h` class="is-current"` : ""}><a href="/stacks/${encodeURIComponent(name)}"${current ? h` aria-current="page"` : ""}>${name}</a></li>`;
+    })}`;
     const search = hasStacks
-        ? `<input type="search" class="nav-search" id="nav-search" placeholder="Filter stacks" aria-label="Filter stacks" autocomplete="off" spellcheck="false" data-nav-search>`
+        ? h`<input type="search" class="nav-search" id="nav-search" placeholder="Filter stacks" aria-label="Filter stacks" autocomplete="off" spellcheck="false" data-nav-search>`
         : "";
     const list = hasStacks
-        ? `<ul class="nav-list" id="nav-list">${items}</ul><p class="nav-empty muted" id="nav-empty" hidden>No stack matches.</p>`
-        : `<p class="nav-empty muted">No stacks yet.</p>`;
-    return `<details class="sidebar">
+        ? h`<ul class="nav-list" id="nav-list">${items}</ul><p class="nav-empty muted" id="nav-empty" hidden>No stack matches.</p>`
+        : h`<p class="nav-empty muted">No stacks yet.</p>`;
+    return h`<details class="sidebar">
 <summary class="sidebar-summary">Navigation</summary>
 <div class="sidebar-body">
 <nav class="nav-sections" aria-label="Sections">${sections}</nav>
@@ -160,25 +152,33 @@ export function renderSidebar(nav: NavigationOptions): string {
 </details>`;
 }
 
-export function documentHtml(title: string, body: string, options: DocumentOptions = {}): string {
-    // 'body' must contain ONLY trusted markup assembled with escapeHtml().
+/** The panel stylesheet, declared once by the document layout. */
+const LAYOUT_ASSETS: readonly Asset[] = [styleAsset("/styles.css")];
+
+export function documentHtml(title: string, body: string | SafeHtml, options: DocumentOptions = {}): string {
+    // A plain string body is legacy markup already escaped by its producer;
+    // a SafeHtml body also contributes its own assets.
+    const content = typeof body === "string" ? raw(body) : body;
+    const scriptAssets = (options.scripts ?? (options.nav ? ["/app.js"] : [])).map(scriptAsset);
+    const assets = mergeAssets(LAYOUT_ASSETS, scriptAssets, content.assets);
     const logout = options.logoutCsrf
-        ? `<div class="session"><form method="post" action="/logout" class="logout"><input type="hidden" name="csrf" value="${escapeHtml(options.logoutCsrf)}"><button type="submit" class="btn btn-quiet">Sign out</button></form></div>`
+        ? h`<div class="session"><form method="post" action="/logout" class="logout"><input type="hidden" name="csrf" value="${options.logoutCsrf}"><button type="submit" class="btn btn-quiet">Sign out</button></form></div>`
         : "";
-    // Every page with navigation needs app.js (drawer sync, stack filter):
-    // default it here so no page can forget it.
-    const scripts = (options.scripts ?? (options.nav ? ["/app.js"] : []))
-        .map((src) => `<script src="${escapeHtml(src)}" defer></script>`)
-        .join("");
-    const timezone = options.timezone ? ` data-timezone="${escapeHtml(options.timezone)}"` : "";
+    const timezone = options.timezone ? h` data-timezone="${options.timezone}"` : "";
     const refresh =
         options.refreshSeconds && options.refreshSeconds > 0
-            ? `<meta http-equiv="refresh" content="${Math.min(Math.floor(options.refreshSeconds), 60)}">`
+            ? h`<meta http-equiv="refresh" content="${Math.min(Math.floor(options.refreshSeconds), 60)}">`
             : "";
-    const content = options.nav
-        ? `<div class="layout"><aside class="sidebar-wrap">${renderSidebar(options.nav)}</aside><main>${body}</main></div>`
-        : `<main>${body}</main>`;
-    return `<!doctype html>
+    const main = h`<main>${content}</main>`;
+    const shell = h`<div class="shell">
+    <header><a href="/" class="brand"><img src="/brand-mark.svg" alt="" width="20" height="20">Compose Panel</a>${logout}</header>
+    ${options.nav ? h`<div class="layout"><aside class="sidebar-wrap">${sidebarView(options.nav)}</aside>${main}</div>` : main}
+    <footer>Compose Panel ${VERSION}${options.access ? h` · ${options.access}` : ""}</footer>
+  </div>`;
+    const bodyContent = options.bare ? h`<main class="bare">${content}</main>` : shell;
+    // Styles stay in the head; scripts run after the markup is parsed.
+    const scriptBlock = assets.some((asset) => asset.kind !== "style") ? h`\n  ${scriptTags(assets)}` : "";
+    return h`<!doctype html>
 <html lang="en"${timezone}>
 <head>
   <meta charset="utf-8">
@@ -186,49 +186,37 @@ export function documentHtml(title: string, body: string, options: DocumentOptio
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F4F4F2">
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0E0E10">
   ${refresh}
-  <title>${escapeHtml(title)}${options.instanceName ? ` · ${escapeHtml(options.instanceName)}` : ""} · Compose Panel</title>
-  <link rel="stylesheet" href="/styles.css">
+  <title>${title}${options.instanceName ? h` · ${options.instanceName}` : ""} · Compose Panel</title>
+  ${styleLinks(assets)}
   <link id="favicon-svg" rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-  ${scripts}
 </head>
 <body>
-  ${
-      options.bare
-          ? `<main class="bare">${body}</main>`
-          : `<div class="shell">
-    <header><a href="/" class="brand"><img src="/brand-mark.svg" alt="" width="20" height="20">Compose Panel</a>${logout}</header>
-    ${content}
-    <footer>Compose Panel ${escapeHtml(VERSION)}${options.access ? ` · ${escapeHtml(options.access)}` : ""}</footer>
-  </div>`
-  }
+  ${bodyContent}${scriptBlock}
 </body>
-</html>`;
+</html>`.markup;
 }
 
 /** A simple page with a heading, a message and a way back. */
 export function messagePage(title: string, message: string, back: { href: string; label: string }, options: DocumentOptions = {}): string {
-    const content = `<h1>${escapeHtml(title)}</h1><p class="lead">${escapeHtml(message)}</p><p><a href="${escapeHtml(back.href)}">${escapeHtml(back.label)}</a></p>`;
-    return documentHtml(title, options.bare ? `<div class="login card">${content}</div>` : content, options);
+    const content = h`<h1>${title}</h1><p class="lead">${message}</p><p><a href="${back.href}">${back.label}</a></p>`;
+    return documentHtml(title, options.bare ? h`<div class="login card">${content}</div>` : content, options);
 }
 
 export function loginPage(options: { csrf: string; error?: string | null; instanceName?: string }): string {
-    const error = options.error ? note("error", options.error) : "";
-    return documentHtml(
-        "Sign in",
-        `<div class="login card">
+    const error = options.error ? noteView("error", options.error) : "";
+    const body = h`<div class="login card">
 <picture><source media="(prefers-color-scheme: dark)" srcset="/icon-boot-on-dark.svg"><img src="/icon-boot-on-light.svg" alt="" width="64" height="64" class="login-mark"></picture>
 <h1>Compose Panel</h1>
 <p class="muted">Sign in to manage your stacks.</p>${error}
 <form method="post" action="/login" class="form">
-  <input type="hidden" name="csrf" value="${escapeHtml(options.csrf)}">
+  <input type="hidden" name="csrf" value="${options.csrf}">
   <label>Username <input name="user" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus></label>
   <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
   <button type="submit" class="btn btn-primary">Sign in</button>
 </form>
-</div>`,
-        { bare: true, instanceName: options.instanceName },
-    );
+</div>`;
+    return documentHtml("Sign in", body, { bare: true, instanceName: options.instanceName });
 }
 
 export interface EditPageOptions {
