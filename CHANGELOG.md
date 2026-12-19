@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Toolchain: Bun 1.5.0 (image `oven/bun:1.5.0-slim`, CI, release and Pages
+  workflows, `engines.bun >=1.5.0`), `@types/bun` 1.5.0. The base image digest
+  and every pinned `bun-version` move together. The Bun 1.5 breaking changes
+  were reviewed: tests already await async matchers and use no module mocks;
+  `bun check` and `bun fmt --check` pass unchanged.
+- Quality gates: `bun lint` is a release command in Bun 1.5 and now runs in
+  `bun run verify` and CI with the default rules, failing on warnings. The
+  first run's findings (dead assignments, unused imports, an untyped container
+  row, unnecessary escapes) were fixed; type-aware rules stay off because their
+  findings are dominated by interface-required async stubs in tests.
+
 ## 0.8.0
 
 This minor release declares managed websites stable, replaces opaque image

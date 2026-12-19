@@ -8,13 +8,7 @@ import { createContainerInspector, type ContainerInspector } from "../src/contai
 import { createContainerMutator, type ContainerMutator } from "../src/container-mutations.ts";
 import { createDockerRunner, type DockerRunner } from "../src/docker.ts";
 import { parseImageInspect } from "../src/compose-state.ts";
-import {
-    checkRolloutEligibility,
-    parseRolloutDeclaration,
-    parseRolloutInspect,
-    type RolloutDeclaration,
-    type RolloutInspect,
-} from "../src/rollout.ts";
+import { checkRolloutEligibility, parseRolloutDeclaration, parseRolloutInspect, type RolloutInspect } from "../src/rollout.ts";
 import { runRollout, type RolloutDependencies, type RolloutPreparation } from "../src/rollout-run.ts";
 
 // Opt-in, DISPOSABLE-daemon integration check for the native service rollout
@@ -255,7 +249,7 @@ describe.skipIf(!enabled)("native rollout on a disposable lab daemon", () => {
         return { oldContainerId: old!.id, declaration: declaration.value, image: eligibility.image };
     }
 
-    function dependencies(target: { project: string; composeFile: string; cwd: string; envFile: string }): RolloutDependencies {
+    function dependencies(): RolloutDependencies {
         return {
             pull: (value, service, onOutput, timeoutMs) => provider.pullService({ ...value, service, onOutput, timeoutMs }),
             scale: (value, service, onOutput, timeoutMs) => provider.scaleService({ ...value, service, replicas: 2, onOutput, timeoutMs }),
@@ -310,7 +304,7 @@ describe.skipIf(!enabled)("native rollout on a disposable lab daemon", () => {
             await Bun.sleep(1500);
 
             const messages: string[] = [];
-            const outcome = await runRollout(dependencies(target), {
+            const outcome = await runRollout(dependencies(), {
                 target,
                 service: "web",
                 pull: false,
@@ -358,7 +352,7 @@ describe.skipIf(!enabled)("native rollout on a disposable lab daemon", () => {
             const socket = "/lab/docker.sock";
             await writeFile(stack.env, `APP_FAIL=1\nLAB_SOCKET=${socket}\nCLIENT_OUT=${stack.clientDir}\n`);
 
-            const outcome = await runRollout(dependencies(target), {
+            const outcome = await runRollout(dependencies(), {
                 target,
                 service: "web",
                 pull: false,

@@ -362,7 +362,7 @@ export class HostMaintenance {
                         timeoutMs: Math.max(1, Math.min(this.options.timeoutMs, deadline - Date.now())),
                         maxBytes: this.options.maxBytes,
                     });
-                } catch (error) {
+                } catch {
                     view.items.push({
                         id: requestedId,
                         references: entry.references,

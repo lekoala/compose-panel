@@ -46,8 +46,8 @@ const TOOLS: Record<string, string> = {
         inspect) [ "$DOCKER_ERROR" != inspect ] || exit 1
             [ "$1 $2" = 'inspect -f' ] || exit 97
             case "$3" in
-                *project\\\"*) printf '%s' "$LABEL_PROJECT" ;;
-                *service\\\"*) printf '%s' "$LABEL_SERVICE" ;;
+                *project\\"*) printf '%s' "$LABEL_PROJECT" ;;
+                *service\\"*) printf '%s' "$LABEL_SERVICE" ;;
                 *working_dir*) printf '%s' "$LABEL_DIRECTORY" ;;
                 *config_files*) printf '%s' "$LABEL_FILES" ;;
                 *oneoff*) printf '%s' "$LABEL_ONEOFF" ;;

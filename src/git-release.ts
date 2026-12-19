@@ -685,6 +685,7 @@ function commandSucceeded(result: CommandResult): boolean {
 
 /** One bounded, single-line diagnostic for the operation view. */
 function diagnostic(result: CommandResult): string | undefined {
+    // eslint-disable-next-line no-control-regex -- strips control characters from untrusted process output.
     const text = (result.stderr || result.stdout).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ");
     const line = text
         .split(/\r?\n/)

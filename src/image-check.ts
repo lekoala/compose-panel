@@ -179,7 +179,7 @@ export class ImageCheckManager {
         const startedAt = this.now();
         const generation = this.generations.get(input.stack) ?? 0;
         const globalGeneration = this.globalGeneration;
-        let facts: Map<string, ServiceImageFact> | null = null;
+        let facts: Map<string, ServiceImageFact> | null;
         try {
             facts = await this.provider.serviceImageFacts(input.target);
         } catch {
@@ -388,7 +388,7 @@ export class ImageCheckManager {
         if (this.shuttingDown) return false;
         if ((this.generations.get(input.stack) ?? 0) !== input.generation) return false;
         if (this.globalGeneration !== input.globalGeneration) return false;
-        let facts: Map<string, ServiceImageFact> | null = null;
+        let facts: Map<string, ServiceImageFact> | null;
         try {
             facts = await this.provider.serviceImageFacts(input.target);
         } catch {

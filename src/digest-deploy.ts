@@ -286,9 +286,9 @@ function scanEnv(source: string): EnvScanResult {
         let contentEnd = lineBreakAt;
         if (contentEnd > pos && source[contentEnd - 1] === "\r") contentEnd -= 1;
         const line = source.slice(pos, contentEnd);
-        const match = /^[ \t]*(?:export[ \t]+)?([A-Za-z0-9_.\-\[\]]+)[ \t]*[=:][ \t]*/.exec(line);
+        const match = /^[ \t]*(?:export[ \t]+)?([A-Za-z0-9_.\-[\]]+)[ \t]*[=:][ \t]*/.exec(line);
         if (!match) {
-            const bare = /^[ \t]*(?:export[ \t]+)?([A-Za-z0-9_.\-\[\]]+)[ \t]*$/.exec(line);
+            const bare = /^[ \t]*(?:export[ \t]+)?([A-Za-z0-9_.\-[\]]+)[ \t]*$/.exec(line);
             if (bare) bareKeys.add(bare[1]!);
             pos = nextPos;
             continue;

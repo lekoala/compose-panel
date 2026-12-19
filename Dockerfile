@@ -21,7 +21,7 @@ ARG DOCKER_BUILDX_VERSION=0.39.1-1~debian.13~trixie
 # A Bun version bump is manual: change it here, in the base.name label below
 # and in the workflows' `bun-version`, together. Resolve a digest with
 # `docker buildx imagetools inspect oven/bun:<version>-slim`.
-FROM oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643 AS base
+FROM oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS base
 
 FROM base AS deps
 WORKDIR /app
@@ -90,7 +90,7 @@ LABEL org.opencontainers.image.title="Compose Panel" \
     org.opencontainers.image.vendor="LeKoala" \
     org.opencontainers.image.version="${VERSION}" \
     org.opencontainers.image.revision="${REVISION}" \
-    org.opencontainers.image.base.name="docker.io/oven/bun:1.4.5-slim"
+    org.opencontainers.image.base.name="docker.io/oven/bun:1.5.0-slim"
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -fsS "http://127.0.0.1:${PORT:-5081}/health/live" || exit 1
 ENTRYPOINT ["bun", "src/server.ts"]

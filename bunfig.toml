@@ -4,6 +4,12 @@
 printWidth = 140
 tabWidth = 4
 
+# `bun lint` (built into Bun 1.5+). Default recommended rules catch real bugs.
+# Type-aware rules stay off: their require-await and await-thenable findings
+# are dominated by interface-required async stubs in tests.
+[lint]
+typeAware = false
+
 # private/ holds local checkouts and vendored copies (for example
 # private/kiri/tree) whose tests import modules that only exist in that copy.
 # Keep them out of the project suite: `bun test` must only run tests/.

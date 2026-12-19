@@ -145,17 +145,26 @@ interface ContainerState {
     version: string | null;
 }
 
+function asRecord(value: unknown): Record<string, unknown> {
+    return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+}
+
 function parseContainer(stdout: string): ContainerState | null {
     try {
-        const row = (JSON.parse(stdout) as Record<string, any>[])[0];
-        if (!row || typeof row.Id !== "string" || typeof row.Image !== "string") return null;
-        const state = row.State ?? {};
-        const version = row.Config?.Labels?.["org.opencontainers.image.version"];
+        const parsed: unknown = JSON.parse(stdout);
+        if (!Array.isArray(parsed)) return null;
+        const row = asRecord(parsed[0]);
+        if (typeof row.Id !== "string" || typeof row.Image !== "string") return null;
+        const state = asRecord(row.State);
+        const health = asRecord(state.Health);
+        const config = asRecord(row.Config);
+        const labels = asRecord(config.Labels);
+        const version = labels["org.opencontainers.image.version"];
         return {
             id: row.Id,
             image: row.Image,
             status: typeof state.Status === "string" ? state.Status : "",
-            health: typeof state.Health?.Status === "string" ? state.Health.Status : null,
+            health: typeof health.Status === "string" ? health.Status : null,
             startedAt: typeof state.StartedAt === "string" ? state.StartedAt : "",
             version: typeof version === "string" && version.length <= 64 ? version : null,
         };

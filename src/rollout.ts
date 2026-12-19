@@ -181,7 +181,7 @@ export function parseRolloutDeclaration(labels: RolloutLabels): RolloutDeclarati
     if (!settle.ok) return { ok: false, code: "invalid-declaration", reason: settle.reason };
 
     const rawDrainFile = labels.drainFile?.trim() ?? "";
-    let drainFile: string | null = rawDrainFile === "" ? null : rawDrainFile;
+    const drainFile: string | null = rawDrainFile === "" ? null : rawDrainFile;
     if (drainFile !== null) {
         if (drainFile.length > MAX_DRAIN_PATH || containsControlCharacters(drainFile) || !isSafeContainerPath(drainFile)) {
             return {

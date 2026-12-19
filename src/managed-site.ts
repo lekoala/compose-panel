@@ -297,6 +297,7 @@ const SITE_ID = /^[a-z0-9][a-z0-9-]{2,63}$/;
 const COMPOSE_PROJECT = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const GENERATION = /^[a-z0-9][a-z0-9.-]{0,31}$/;
 const RELEASE_ID = /^[0-9a-f]{40}$/;
+// eslint-disable-next-line no-control-regex -- detects control characters in manifest fields.
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const JSON_MAX_DEPTH = 16;
 

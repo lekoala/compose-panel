@@ -23,7 +23,7 @@ NAME="compose-panel-lab-$$"
 
 if [ ! -x "$BUN" ]; then
     echo "Bun not found at $BUN. Install it first:" >&2
-    echo '  curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.5"' >&2
+    echo '  curl -fsSL https://bun.sh/install | bash -s "bun-v1.5.0"' >&2
     exit 1
 fi
 

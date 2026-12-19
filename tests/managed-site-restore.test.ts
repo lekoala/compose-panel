@@ -10,12 +10,7 @@ import {
     managedSiteBackupDir,
     managedSiteBackupAttemptPath,
 } from "../src/managed-site-backup.ts";
-import {
-    MANAGED_SITE_RESTORE_DIR,
-    managedSiteRestoreDir,
-    parseRestoreSnapshotManifest,
-    runManagedSiteRestore,
-} from "../src/managed-site-restore.ts";
+import { managedSiteRestoreDir, parseRestoreSnapshotManifest, runManagedSiteRestore } from "../src/managed-site-restore.ts";
 
 const SNAPSHOT = "a".repeat(64);
 const SITE = "acme-shop";

@@ -240,7 +240,6 @@ async function verifyRestoreTree(
     const expected = new Map(snapshot.inventory.map((entry) => [entry.path, entry]));
     const found = new Set<string>();
     let entries = 0;
-    let bytes = 0;
     const walk = async (absolute: string, relative: string): Promise<RestoreTreeCheck | { ok: false; reason: string }> => {
         let info: Stats;
         try {
@@ -268,7 +267,6 @@ async function verifyRestoreTree(
         if (!hashed || hashed.sha256 !== expectedEntry.sha256)
             return { ok: false, reason: `The restored file "${relative}" does not match its recorded hash.` };
         found.add(relative);
-        bytes += info.size;
         return { ok: true, files: 1, bytes: info.size };
     };
     const treeRoot = `${root}/backup/files`;

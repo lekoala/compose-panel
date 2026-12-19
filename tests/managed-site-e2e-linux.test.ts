@@ -86,7 +86,7 @@ async function git(args: string[], cwd: string): Promise<string> {
 
 async function waitForRevision(probe: ManagedSiteProbe, expected: string, deadlineMs = 60_000, probePort = port): Promise<void> {
     const deadline = Date.now() + deadlineMs;
-    let last: string | null = null;
+    let last: string | null;
     for (;;) {
         const answer = await probe(probePort);
         last = answer ? parseProbeAnswer(answer.status, answer.body) : null;
@@ -665,7 +665,6 @@ describe.skipIf(process.platform !== "linux" || !enabled || !shared || !labConta
             ...(labOuterContext ? { labOuterContext } : {}),
             attemptId: "dbe2e00001",
         };
-        let dbId = "";
 
         try {
             // One disposable PHP image with the MySQL PDO driver. The base image
@@ -685,7 +684,7 @@ describe.skipIf(process.platform !== "linux" || !enabled || !shared || !labConta
             );
             await dockerOk(["network", "create", dbNetwork]);
             await dockerOk(["compose", "-p", dbProject, "-f", dbComposeFile, "up", "-d", "--quiet-pull"], dbDir);
-            dbId = await dockerOk(["compose", "-p", dbProject, "-f", dbComposeFile, "ps", "-q", "db"], dbDir);
+            const dbId = await dockerOk(["compose", "-p", dbProject, "-f", dbComposeFile, "ps", "-q", "db"], dbDir);
             await waitForDatabase(dbId);
             await dockerOk([
                 "exec",

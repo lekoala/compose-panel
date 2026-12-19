@@ -136,8 +136,8 @@ describe.skipIf(process.platform !== "linux")("setup-caddy.sh file steps", () =>
     test("only this checkout's single-file, non-oneoff Compose identity is accepted", async () => {
         await fakeDocker(`eval "values=($VALUES)"
 case "$3" in
-    *project\\\"*) printf '%s' "\${values[0]}" ;;
-    *service\\\"*) printf '%s' "\${values[1]}" ;;
+    *project\\"*) printf '%s' "\${values[0]}" ;;
+    *service\\"*) printf '%s' "\${values[1]}" ;;
     *working_dir*) printf '%s' "\${values[2]}" ;;
     *config_files*) printf '%s' "\${values[3]}" ;;
     *oneoff*) printf '%s' "\${values[4]}" ;;

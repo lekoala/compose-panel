@@ -3,14 +3,15 @@
   "version": "0.8.0",
   "private": true,
   "type": "module",
-  "engines": { "bun": ">=1.4.5" },
+  "engines": { "bun": ">=1.5.0" },
   "scripts": {
     "dev": "bun --watch src/server.ts",
     "start": "bun src/server.ts",
     "test": "bun test",
     "typecheck": "bun check",
+    "lint": "bun lint --max-warnings 0",
     "docker:build": "docker build -t compose-panel:local .",
-    "verify": "bun test && bun check && bun fmt --check",
+    "verify": "bun test && bun check && bun fmt --check && bun run lint",
     "test:wsl": "wsl -- bash scripts/test-wsl.sh",
     "test:proxy:wsl": "wsl -- bash scripts/proxy-e2e/run.sh",
     "test:caddy:wsl": "wsl -- bash scripts/caddy-e2e.sh",
@@ -25,6 +26,6 @@
   },
   "dependencies": {},
   "devDependencies": {
-    "@types/bun": "^1.4.5"
+    "@types/bun": "^1.5.0"
   }
 }

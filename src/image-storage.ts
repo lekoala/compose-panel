@@ -455,7 +455,7 @@ export async function loadImageStorage(deps: ImageStorageDependencies, now: numb
     }
     if (expired(budget)) return failure("slow");
     let protectedIds = new Set<string>();
-    let protectedComplete = true;
+    let protectedComplete: boolean;
     try {
         const protectedRead = await readProtectedImageIds(deps.provider, budget);
         protectedIds = protectedRead.ids;

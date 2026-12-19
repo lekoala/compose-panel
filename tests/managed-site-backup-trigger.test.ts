@@ -20,7 +20,6 @@ import {
     parseManagedSiteBackupTriggerState,
     readManagedSiteBackupTriggerState,
     updateManagedSiteBackupTriggerState,
-    writeManagedSiteBackupTriggerState,
     type ManagedSiteBackupTriggerState,
 } from "../src/managed-site-backup-trigger.ts";
 

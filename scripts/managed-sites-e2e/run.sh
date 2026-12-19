@@ -19,7 +19,7 @@ PORT="${COMPOSE_PANEL_E2E_PORT:-18432}"
 
 if [ ! -x "$BUN" ]; then
     echo "Bun not found at $BUN. Install it first:" >&2
-    echo '  curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.5"' >&2
+    echo '  curl -fsSL https://bun.sh/install | bash -s "bun-v1.5.0"' >&2
     exit 1
 fi
 if ! command -v git >/dev/null 2>&1; then

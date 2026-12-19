@@ -40,9 +40,9 @@ Read `README.md`, `docs/product.md`, `docs/architecture.md`, `docs/security.md`,
 - Assemble HTML only from trusted markup; escape every dynamic value with `escapeHtml()`.
 
 ## Quality gates
-`bun run test`, `bun run typecheck` (`bun check` builtin, no `tsc` dependency) and `bun fmt --check` (builtin Prettier-compatible formatter for TS/JS, configured in `bunfig.toml` and `.prettierignore`; run `bun fmt` before committing). For Docker-related code, add an isolated Linux integration test and document manual verification before calling the PR done. No live Docker deployment in unattended CI.
+`bun run test`, `bun run typecheck` (`bun check` builtin, no `tsc` dependency), `bun fmt --check` (builtin Prettier-compatible formatter for TS/JS, configured in `bunfig.toml` and `.prettierignore`; run `bun fmt` before committing) and `bun run lint` (builtin linter with the default recommended rules, failing on warnings). For Docker-related code, add an isolated Linux integration test and document manual verification before calling the PR done. No live Docker deployment in unattended CI.
 
-`bun lint` is not a gate yet: Bun 1.4.5 has no stable lint command, and CI must not depend on a canary build. When it ships stable, add a `[lint]` section to `bunfig.toml` (with `typeAware = true` if the cost stays acceptable), fix the findings, add `bun lint` to `verify` and the CI workflow, then update this section. In the meantime, treat lint findings as evidence, not as a gate: fix the real defects they reveal (dead imports, floating promises, a `finally` that replaces the original error) and ignore purely stylistic noise.
+`bun lint` became a release command in Bun 1.5, so it is now a gate. Its configuration stays in the `[lint]` section of `bunfig.toml`. Type-aware rules are off because their first run reported hundreds of `require-await` and `await-thenable` findings dominated by interface-required async stubs in tests, which is not an acceptable signal-to-noise cost; re-evaluate if that changes. Fix the defects lint reports instead of disabling rules. Use a line-level `eslint-disable` comment with a reason only for deliberate exceptions, such as control characters in a sanitizing regex.
 
 ## PR report template
 Summary; changed files; behavior; failure and rollback behavior; tests run; dependency delta; security considerations; known limitations.

@@ -370,7 +370,7 @@ describe("explicit image removal", () => {
 
     test("removes each selected ID after fresh revalidation, without --force", async () => {
         const calls: string[][] = [];
-        let current = storage([row({ id: ID_A }), row({ id: ID_B, repository: "other" })]);
+        const current = storage([row({ id: ID_A }), row({ id: ID_B, repository: "other" })]);
         const finished: ImageRemovalView[] = [];
         const { maintenance, locks } = manager(
             async (args) => {

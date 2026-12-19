@@ -360,9 +360,6 @@ export async function runManagedSiteDeploy(deps: ManagedSiteDeployDependencies):
         baselineRelease: string;
         runtimeDir: string;
     } | null = null;
-    /** The runtime container created by the activation, for the rollback check. */
-    let activatedRuntimeId: string | null = null;
-
     const record = (outcome: ManagedSiteDeployAttempt["outcome"]): ManagedSiteDeployAttempt => ({
         version: 1,
         siteId: state.siteId!,
@@ -659,7 +656,8 @@ export async function runManagedSiteDeploy(deps: ManagedSiteDeployDependencies):
         ) {
             return startAfterPointerChange("The runtime container identity or image did not match after recreation.");
         }
-        activatedRuntimeId = runtimeAfter.containerId;
+        /** The runtime container created by the activation, for the rollback check. */
+        const activatedRuntimeId = runtimeAfter.containerId;
 
         // ---- start the gateway and confirm its identity ----
         state.phase = "start";
@@ -719,7 +717,7 @@ export async function runManagedSiteDeploy(deps: ManagedSiteDeployDependencies):
             return startAfterPointerChange("The rollback could not recreate the runtime.");
         }
         const runtimeBack = await serviceIdentity(deps, target, manifest.services.runtime);
-        const previousRuntimeId = activatedRuntimeId ?? runtime.containerId;
+        const previousRuntimeId = activatedRuntimeId;
         if (
             !runtimeBack ||
             runtimeBack.containerId === previousRuntimeId ||
