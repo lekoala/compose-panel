@@ -35,6 +35,13 @@ const STACK = "demo";
 const BODY_LIMIT = 16 * 1024;
 const PRINT = process.env.CHARACTERIZE === "print";
 
+/**
+ * This matrix is observed on Linux. On win32, `/new-site` and
+ * `/new-site/preview` throw their 501 "requires a Linux host" error before
+ * reaching the guards, so those two rows are skipped there; every other row
+ * stays enabled.
+ */
+
 /** Every POST route behind the browser session gate, as dispatched by `src/app.ts`. */
 const POST_ROUTES = [
     "/logout",
@@ -391,7 +398,8 @@ describe("browser POST route guards", () => {
     }
 
     for (const route of POST_ROUTES) {
-        test(`${route} refuses each defective post without side effects`, async () => {
+        const refusedBeforeGuardsOnWindows = process.platform === "win32" && (route === "/new-site/preview" || route === "/new-site");
+        test.skipIf(refusedBeforeGuardsOnWindows)(`${route} refuses each defective post without side effects`, async () => {
             const { observed, traces } = await observe(route);
             expect(traces).toEqual({});
             expect(observed).toEqual(expectedFor(route));
