@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import {
     documentHtml,
-    escapeHtml,
     healthSummaryBadge,
     htmlResponse,
     logsPanel,
@@ -14,6 +13,7 @@ import {
     infoTip,
 } from "../src/html.ts";
 import { usageBar } from "../src/features/server/views.ts";
+import { escapeHtml, h } from "../src/framework/html.ts";
 import { buildExplorerUrl } from "../src/database.ts";
 import type { ComposeService } from "../src/compose-state.ts";
 import type { OperationView } from "../src/operations.ts";
@@ -38,18 +38,20 @@ function operation(overrides: Partial<OperationView>): OperationView {
 test("operationPanel uses its own label for a script named like an Object property", () => {
     // `constructor`/`toString` resolve to inherited `OPERATION_LABELS` members;
     // escaping that function used to throw and break every page showing it.
-    const html = operationPanel(operation({ action: "constructor", label: "Self test", source: "backend", script: "constructor" }));
+    const html = operationPanel(operation({ action: "constructor", label: "Self test", source: "backend", script: "constructor" })).markup;
     expect(html).toContain("Self test");
     expect(html).not.toContain("function");
 });
 
 test("operationPanel keeps the friendly Compose action label", () => {
-    expect(operationPanel(operation({ action: "pull-up", label: "pull-up" }))).toContain("Pull + up");
+    expect(operationPanel(operation({ action: "pull-up", label: "pull-up" })).markup).toContain("Pull + up");
 });
 
 test("operationPanel shows an application action's own label, not the Compose name", () => {
     // A script named `start` must not collide with the Compose "Start" action.
-    const html = operationPanel(operation({ action: "start", label: "Start application worker", source: "backend", script: "start" }));
+    const html = operationPanel(
+        operation({ action: "start", label: "Start application worker", source: "backend", script: "start" }),
+    ).markup;
     expect(html).toContain("Start application worker");
     expect(html).not.toContain("Last action: Start<");
 });
@@ -59,8 +61,8 @@ function service(name: string, health: string | null): ComposeService {
 }
 
 test("info tips bind distinct native popovers and escape content and labels", () => {
-    const first = infoTip('<img src=x onerror="alert(1)">', '" autofocus onfocus="alert(1)');
-    const second = infoTip("Other details");
+    const first = infoTip('<img src=x onerror="alert(1)">', '" autofocus onfocus="alert(1)').markup;
+    const second = infoTip("Other details").markup;
     const target = /popovertarget="([^"]+)"/.exec(first)![1];
     expect(first).toContain(`id="${target}" class="info-body" popover`);
     expect(first).toContain('type="button"');
@@ -73,46 +75,46 @@ test("info tips bind distinct native popovers and escape content and labels", ()
 test("escapes file content in HTML", () => {
     const value = `<script>alert("x")</script> & 'quotes'`;
     expect(escapeHtml(value)).toBe("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &#39;quotes&#39;");
-    expect(documentHtml(value, `<pre>${escapeHtml(value)}</pre>`)).not.toContain("<script>");
+    expect(documentHtml(value, h`<pre>${value}</pre>`).markup).not.toContain("<script>");
 });
 
 test("disables caching and active scripts", () => {
-    const response = htmlResponse(documentHtml("Test", "<h1>OK</h1>"));
+    const response = htmlResponse(documentHtml("Test", h`<h1>OK</h1>`));
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     expect(response.headers.get("Content-Security-Policy")).toContain("default-src 'none'");
 });
 
 test("exposes the display time zone on the document, escaped", () => {
-    expect(documentHtml("Test", "<h1>OK</h1>")).not.toContain("data-timezone");
-    const html = documentHtml("Test", "<h1>OK</h1>", { timezone: "Europe/Brussels" });
+    expect(documentHtml("Test", h`<h1>OK</h1>`).markup).not.toContain("data-timezone");
+    const html = documentHtml("Test", h`<h1>OK</h1>`, { timezone: "Europe/Brussels" }).markup;
     expect(html).toContain('<html lang="en" data-timezone="Europe/Brussels">');
 });
 
 test("shows health as a badge beside the run state, only for services with a check", () => {
-    const html = servicesSection([service("app", "healthy"), service("cache", null)], "running");
+    const html = servicesSection([service("app", "healthy"), service("cache", null)], "running").markup;
     expect(html.match(/<th[\s>]/g)).toHaveLength(3);
     expect(html.match(/state-done/g)).toHaveLength(1);
-    expect(servicesSection([service("app", null)], "running")).not.toContain("state-done");
+    expect(servicesSection([service("app", null)], "running").markup).not.toContain("state-done");
 });
 
 test("shortens a bare image ID and keeps the full ID as a tooltip", () => {
     const id = `sha256:${"ab".repeat(32)}`;
-    const html = servicesSection([{ ...service("init", null), image: id }], "running");
+    const html = servicesSection([{ ...service("init", null), image: id }], "running").markup;
     expect(html).toContain(`<code title="${id}">${"ab".repeat(6)}</code>`);
 });
 
 test("keeps health apart from run state and flags unhealthy services", () => {
     const services = [service("app", "unhealthy"), service("cache", "starting")];
-    const html = servicesSection(services, "running");
+    const html = servicesSection(services, "running").markup;
     expect(html).toContain("state-failed");
     expect(html).toContain("state-stopped");
-    const badge = healthSummaryBadge(services);
+    const badge = healthSummaryBadge(services).markup;
     expect(badge).toMatch(/<span class="state state-failed">[^<]*1[^<]*<\/span>/);
-    expect(healthSummaryBadge([service("app", "healthy")])).toBe("");
+    expect(healthSummaryBadge([service("app", "healthy")]).markup).toBe("");
 });
 
 test("sidebar lists the sections and the stacks, marking the current ones", () => {
-    const html = renderSidebar({ stacks: ["alpha", "beta"], section: "stacks", stack: "beta" });
+    const html = renderSidebar({ stacks: ["alpha", "beta"], section: "stacks", stack: "beta" }).markup;
     expect(html).toContain('<a href="/" aria-current="page">');
     expect(html).toContain('<a href="/containers">');
     expect(html).toContain('<a href="/stacks/alpha">');
@@ -120,22 +122,22 @@ test("sidebar lists the sections and the stacks, marking the current ones", () =
 });
 
 test("sidebar escapes stack names and never emits other markup", () => {
-    const html = renderSidebar({ stacks: ["<script>alert(1)</script>"], section: "stacks" });
+    const html = renderSidebar({ stacks: ["<script>alert(1)</script>"], section: "stacks" }).markup;
     expect(html).not.toContain("<script>");
     expect(html).toContain("&lt;script&gt;");
 });
 
 test("the document renders the sidebar only when navigation is supplied", () => {
-    const withNav = documentHtml("Test", "<h1>OK</h1>", { nav: { stacks: ["alpha"], section: "stacks" } });
+    const withNav = documentHtml("Test", h`<h1>OK</h1>`, { nav: { stacks: ["alpha"], section: "stacks" } }).markup;
     expect(withNav).toContain('<nav class="nav-sections"');
     expect(withNav).toContain('id="nav-list"');
 
-    const withoutNav = documentHtml("Test", "<h1>OK</h1>");
+    const withoutNav = documentHtml("Test", h`<h1>OK</h1>`).markup;
     expect(withoutNav).not.toContain("nav-sections");
 });
 
 test("logs panel exposes the snapshot link and the follow stream", () => {
-    const html = logsPanel("demo", 200, "Europe/Brussels");
+    const html = logsPanel("demo", 200, "Europe/Brussels").markup;
     expect(html).toContain('data-logs-snapshot="/stacks/demo/logs"');
     expect(html).toContain('data-logs-stream="/stacks/demo/logs/events"');
     expect(html).toContain('id="logs-follow"');
@@ -143,7 +145,7 @@ test("logs panel exposes the snapshot link and the follow stream", () => {
 });
 
 test("logs panel offers server-known services and line counts without trusting them", () => {
-    const html = logsPanel("demo", 200, "", ["web", "db", "web", "<b>evil</b>"]);
+    const html = logsPanel("demo", 200, "", ["web", "db", "web", "<b>evil</b>"]).markup;
     expect(html).toContain('id="logs-service"');
     expect(html).toContain('name="service"');
     expect(html).toContain('value=""');
@@ -156,31 +158,31 @@ test("logs panel offers server-known services and line counts without trusting t
 });
 
 test("usage bars are clamped, decorative, and absent when the value is unknown", () => {
-    expect(usageBar(null)).toBe("");
-    expect(usageBar(Number.NaN)).toBe("");
-    const quarter = usageBar(0.25);
+    expect(usageBar(null).markup).toBe("");
+    expect(usageBar(Number.NaN).markup).toBe("");
+    const quarter = usageBar(0.25).markup;
     expect(quarter).toContain('<rect class="bar-fill" width="25"');
     expect(quarter).toContain('aria-hidden="true"');
     // No inline style: the CSP forbids it, the width is an SVG attribute.
     expect(quarter).not.toContain("style=");
-    expect(usageBar(1.7)).toContain('<rect class="bar-fill" width="100"');
-    expect(usageBar(-1)).toContain('<rect class="bar-fill" width="0"');
-    expect(usageBar(0.95)).toContain('class="bar bar-high"');
-    expect(usageBar(0.5)).not.toContain("bar-high");
+    expect(usageBar(1.7).markup).toContain('<rect class="bar-fill" width="100"');
+    expect(usageBar(-1).markup).toContain('<rect class="bar-fill" width="0"');
+    expect(usageBar(0.95).markup).toContain('class="bar bar-high"');
+    expect(usageBar(0.5).markup).not.toContain("bar-high");
 });
 
 test("database section is absent without a valid explorer link", () => {
-    expect(databaseSection(null)).toBe("");
+    expect(databaseSection(null).markup).toBe("");
 });
 
 test("database section reports an invalid declaration as a warning without a link", () => {
-    const html = databaseSection(null, "x-compose-panel.database.query must be a mapping of scalar values.");
+    const html = databaseSection(null, "x-compose-panel.database.query must be a mapping of scalar values.").markup;
     expect(html).toContain('class="note note-warn"');
     expect(html).not.toContain("<a ");
 });
 
 test("database section escapes the warning message", () => {
-    const html = databaseSection(null, '<script>alert("x")</script>');
+    const html = databaseSection(null, '<script>alert("x")</script>').markup;
     expect(html).not.toContain("<script>");
     expect(html).toContain("&lt;script&gt;");
 });
@@ -192,7 +194,7 @@ test("database section renders a long but valid explorer link", () => {
     const url = buildExplorerUrl("https://db.example.com", query);
     expect(url).not.toBeNull();
     expect(url!.length).toBeGreaterThan(512);
-    const html = databaseSection({ url: url!, label: null, query });
+    const html = databaseSection({ url: url!, label: null, query }).markup;
     expect(html).toContain('<a class="btn" href=');
     expect(html).toContain('rel="noopener noreferrer"');
 });
@@ -202,7 +204,7 @@ test("database section links to the explorer in a new tab without opener access"
         url: "https://db.example.com/?connection=seed%3Ashop-staging",
         label: "LibreDB",
         query: { connection: "seed:shop-staging" },
-    });
+    }).markup;
     expect(html).toContain('class="card database"');
     expect(html).toContain('<a class="btn" href="https://db.example.com/?connection=seed%3Ashop-staging"');
     expect(html).toContain('target="_blank"');
@@ -212,12 +214,12 @@ test("database section links to the explorer in a new tab without opener access"
 });
 
 test("database section escapes the label and query values and refuses a non-http link", () => {
-    const escaped = databaseSection({ url: "https://db.example.com/", label: '<script>"', query: { db: "<b>x</b>" } });
+    const escaped = databaseSection({ url: "https://db.example.com/", label: '<script>"', query: { db: "<b>x</b>" } }).markup;
     expect(escaped).not.toContain("<script>");
     expect(escaped).toContain("&lt;script&gt;");
     expect(escaped).not.toContain("<b>x</b>");
     expect(escaped).toContain("&lt;b&gt;x&lt;/b&gt;");
-    const bad = databaseSection({ url: "javascript:alert(1)", label: null, query: { db: "shop" } });
+    const bad = databaseSection({ url: "javascript:alert(1)", label: null, query: { db: "shop" } }).markup;
     expect(bad).not.toContain("javascript:");
     expect(bad).not.toContain("<a ");
 });
@@ -233,7 +235,7 @@ test("domains section renders a preview form with service suggestions", () => {
         socketReady: false,
         preview: { domain: "", service: "", port: "", file: null, error: null, hasInput: false },
         confirmDetach: null,
-    });
+    }).markup;
     expect(html).toContain('class="card domains"');
     expect(html).toContain('method="get"');
     expect(html).toContain('name="caddyDomain"');
@@ -255,7 +257,7 @@ test("domains section suggests only eligible published host ports", () => {
         socketReady: true,
         preview: { domain: "", service: "", port: "", file: null, error: null, hasInput: false },
         confirmDetach: null,
-    });
+    }).markup;
     expect(html).toContain('list="caddy-ports"');
     expect(html).toContain('<option value="3080"');
     expect(html).not.toContain('<option value="5433"');
@@ -274,7 +276,7 @@ test("domains section shares fields between POST attach and a token-free GET pre
         socketReady: true,
         preview: { domain: "app.example.com", service: "web", port: "8080", file: null, error: null, hasInput: true },
         confirmDetach: null,
-    });
+    }).markup;
     expect(html.match(/<form\b/g)).toHaveLength(1);
     expect(html.match(/<input\b/g)).toHaveLength(3);
     expect(html).toContain('method="post" action="/stacks/web/domains/attach"');
@@ -303,7 +305,7 @@ test("domains section escapes the generated file instead of interpreting it", ()
         socketReady: false,
         preview: { domain: "app.example.com", service: "web", port: "8080", file, error: null, hasInput: true },
         confirmDetach: null,
-    });
+    }).markup;
     expect(html).toContain("<pre");
     expect(html).not.toContain("<b>web</b>");
     expect(html).toContain("&lt;b&gt;web&lt;/b&gt;");
@@ -320,7 +322,7 @@ test("domains section reports invalid input as a warning and stays read-only for
         socketReady: false,
         preview: { domain: "", service: "", port: "", file: null, error: "This domain is not valid.", hasInput: true },
         confirmDetach: null,
-    });
+    }).markup;
     expect(invalid).toContain('class="note note-warn"');
     expect(invalid).not.toContain("<pre");
     const external = domainsSection({
@@ -333,7 +335,7 @@ test("domains section reports invalid input as a warning and stays read-only for
         socketReady: true,
         preview: { domain: "", service: "", port: "", file: null, error: null, hasInput: false },
         confirmDetach: null,
-    });
+    }).markup;
     expect(external).not.toContain("<form");
     expect(external).not.toContain('name="caddyDomain"');
 });
@@ -349,7 +351,7 @@ test("domains section lists attached domains with an application link and a deta
         socketReady: true,
         preview: { domain: "", service: "", port: "", file: null, error: null, hasInput: false },
         confirmDetach: null,
-    });
+    }).markup;
     expect(html).toContain('href="https://app.example.com"');
     expect(html).toContain('rel="noopener noreferrer"');
     expect(html).toContain('action="/stacks/web/domains/detach"');
@@ -365,7 +367,7 @@ test("domains section lists attached domains with an application link and a deta
         socketReady: true,
         preview: { domain: "", service: "", port: "", file: null, error: null, hasInput: false },
         confirmDetach: "app.example.com",
-    });
+    }).markup;
     expect(confirming).toContain("Confirm detach");
     expect(confirming).toContain('name="confirm" value="1"');
 });
@@ -381,7 +383,7 @@ test("domains section escapes attached values and reports an unreadable status",
         socketReady: true,
         preview: { domain: "", service: "", port: "", file: null, error: null, hasInput: false },
         confirmDetach: null,
-    });
+    }).markup;
     expect(html).not.toContain("<b>web</b>");
     expect(html).toContain("&lt;b&gt;web&lt;/b&gt;");
     expect(html).toContain('class="note note-warn"');
@@ -393,7 +395,7 @@ test("servicesSection offers a Rollout link only for a declared running service"
         { name: "worker", state: "stopped", health: null, exitCode: 0, container: "demo-worker-1", image: "app:1" },
     ];
     const actions = { name: "demo", csrf: "csrf-token", busy: false };
-    const html = servicesSection(services, "running", {}, actions, [], ["web", "worker"]);
+    const html = servicesSection(services, "running", {}, actions, [], ["web", "worker"]).markup;
     expect(html).toContain("/stacks/demo/rollout?service=web");
     expect(html).not.toContain("/stacks/demo/rollout?service=worker");
 });
@@ -402,7 +404,7 @@ test("servicesSection adds no Rollout link when the service is not declared", ()
     const services: ComposeService[] = [
         { name: "web", state: "running", health: "healthy", exitCode: null, container: "demo-web-1", image: "app:1" },
     ];
-    const html = servicesSection(services, "running", {}, { name: "demo", csrf: "csrf-token", busy: false }, [], []);
+    const html = servicesSection(services, "running", {}, { name: "demo", csrf: "csrf-token", busy: false }, [], []).markup;
     expect(html).not.toContain("/stacks/demo/rollout");
 });
 
@@ -432,7 +434,7 @@ test("rolloutPage renders a plain confirmation form with the declared parameters
             },
         ],
         busy: false,
-    });
+    }).markup;
     expect(html).toContain('action="/stacks/demo/rollout"');
     expect(html).toContain('name="csrf" value="csrf-token"');
     expect(html).toContain('name="service" value="web"');
@@ -458,7 +460,7 @@ test("rolloutPage shows a refusal and no form when the service is not eligible",
                 declaration: null,
             },
         ],
-    });
+    }).markup;
     expect(html).toContain("A published port cannot be duplicated.");
     expect(html).not.toContain('action="/stacks/demo/rollout"');
 });
@@ -488,25 +490,25 @@ test("rolloutPage escapes service and image values", () => {
                 },
             },
         ],
-    });
+    }).markup;
     expect(html).not.toContain("<script>");
     expect(html).not.toContain("<img src=x>");
     expect(html).toContain("&lt;script&gt;");
 });
 
 test("operationPanel labels an intervention explicitly", () => {
-    const html = operationPanel(operation({ status: "intervention" }));
+    const html = operationPanel(operation({ status: "intervention" })).markup;
     expect(html).toContain("Intervention required");
 });
 
 test("documentHtml shows the instance name in the tab title and escapes it", () => {
-    const unnamed = documentHtml("Stacks", "");
+    const unnamed = documentHtml("Stacks", h``).markup;
     expect(unnamed).toContain("<title>Stacks · Compose Panel</title>");
 
-    const named = documentHtml("Stacks", "", { instanceName: "oracle-ampere" });
+    const named = documentHtml("Stacks", h``, { instanceName: "oracle-ampere" }).markup;
     expect(named).toMatch(/<title>[^<]*oracle-ampere[^<]*<\/title>/);
 
-    const escaped = documentHtml("Stacks", "", { instanceName: "<oracle&co>" });
+    const escaped = documentHtml("Stacks", h``, { instanceName: "<oracle&co>" }).markup;
     expect(escaped).toContain("&lt;oracle&amp;co&gt;");
     expect(escaped).not.toContain("<oracle&co>");
 });

@@ -64,7 +64,7 @@ describe("loadImageUpdates", () => {
         const app = updates.app!;
         expect(app.from.version).toBe("1.27.1");
         expect(app.to.version).toBe("1.27.2");
-        expect(updateText(app)).toBe("1.27.1 → 1.27.2");
+        expect(updateText(app).markup).toBe("1.27.1 → 1.27.2");
         expect(app.link).toEqual({ href: "https://github.com/nginxinc/docker-nginx/releases", label: "Release notes" });
     });
 
@@ -96,14 +96,14 @@ describe("loadImageUpdates", () => {
                 ...base,
                 from: { version: null, created: "2026-09-01", digest: null },
                 to: { version: null, created: "2026-10-05", digest: null },
-            }),
+            }).markup,
         ).toBe("built 2026-09-01 → built 2026-10-05");
         expect(
             updateText({
                 ...base,
                 from: { version: "7", created: null, digest: "sha256:aaaaaaaaaaaa" },
                 to: { version: "7", created: null, digest: "sha256:bbbbbbbbbbbb" },
-            }),
+            }).markup,
         ).toBe("7 (sha256:aaaaaaaaaaaa) → 7 (sha256:bbbbbbbbbbbb)");
     });
 
@@ -114,7 +114,7 @@ describe("loadImageUpdates", () => {
                 ...base,
                 from: { version: "<img src=x>", created: null, digest: null },
                 to: { version: "2", created: null, digest: null },
-            }),
+            }).markup,
         ).toBe("&lt;img src=x&gt; → 2");
     });
 });
@@ -154,7 +154,7 @@ describe("rendering", () => {
                 to: { version: '2"><script>x</script>', created: null, digest: null },
                 link: { href: 'https://example.com/?a="><script>', label: "Source" },
             },
-        });
+        }).markup;
         expect(html).toContain("state-update");
         expect(html).not.toContain("<script>");
         expect(html).not.toContain("<b>1</b>");
@@ -178,13 +178,15 @@ describe("rendering", () => {
         };
         const check = { view, running: false, enabled: true, mutationRunning: false };
         // Same reference, including Docker Hub's implicit normalization.
-        expect(servicesSection([service("app", "docker.io/library/nginx:1.27")], "running", {}, undefined, [], [], check)).toContain(
+        expect(servicesSection([service("app", "docker.io/library/nginx:1.27")], "running", {}, undefined, [], [], check).markup).toContain(
             'data-remote="up-to-date"',
         );
         // The container still runs another reference: no verdict for that row.
-        expect(servicesSection([service("app", "nginx:1.25")], "running", {}, undefined, [], [], check)).not.toContain("data-remote=");
+        expect(servicesSection([service("app", "nginx:1.25")], "running", {}, undefined, [], [], check).markup).not.toContain(
+            "data-remote=",
+        );
         // A bare image ID (tag lost) is not the verified reference either.
-        expect(servicesSection([service("app", OLD)], "running", {}, undefined, [], [], check)).not.toContain("data-remote=");
+        expect(servicesSection([service("app", OLD)], "running", {}, undefined, [], [], check).markup).not.toContain("data-remote=");
     });
 
     test("Up to date is never shown next to Update ready", () => {
@@ -213,7 +215,7 @@ describe("rendering", () => {
             to: { version: "1.27.2", created: null, digest: null },
             link: null,
         };
-        const html = servicesSection([service("app", "nginx:1.27")], "running", { app: localUpdate }, undefined, [], [], check);
+        const html = servicesSection([service("app", "nginx:1.27")], "running", { app: localUpdate }, undefined, [], [], check).markup;
         // The three states do not agree: the actionable verdict stays Update ready.
         expect(html).toContain("Update ready");
         expect(html).toContain('data-remote="same-as-local"');
