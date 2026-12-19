@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { mergeAssets, moduleAsset, scriptAsset, styleAsset } from "../src/framework/assets.ts";
-import { escapeHtml, h, isSafeHtml, raw, scriptTags, styleLinks, withAssets } from "../src/framework/html.ts";
+import { EMPTY, escapeHtml, h, isSafeHtml, raw, scriptTags, styleLinks, withAssets } from "../src/framework/html.ts";
 
 describe("escapeHtml", () => {
     test("escapes the five HTML special characters", () => {
@@ -80,6 +80,23 @@ describe("SafeHtml boundary", () => {
         expect(leaf.assets).toEqual([styleAsset("/widget.css"), moduleAsset("/widget.js")]);
         // The original value is not mutated.
         expect(base.assets).toEqual([styleAsset("/widget.css")]);
+    });
+
+    test("accidental string coercion throws instead of rendering [object Object]", () => {
+        const view = h`<p>ok</p>`;
+        expect(() => `${view}`).toThrow(TypeError);
+        expect(() => String(view)).toThrow(TypeError);
+        expect(() => `${view}`).toThrow(/SafeHtml/);
+        // The trap is not enumerable and does not leak into the value's shape.
+        expect(Object.keys(view)).not.toContain("toString");
+        // Interpolating it in an h template still works.
+        expect(h`<div>${view}</div>`.markup).toBe("<div><p>ok</p></div>");
+    });
+
+    test("EMPTY is a SafeHtml value with no markup and no assets", () => {
+        expect(EMPTY.markup).toBe("");
+        expect(EMPTY.assets).toEqual([]);
+        expect(isSafeHtml(EMPTY)).toBe(true);
     });
 });
 

@@ -26,7 +26,12 @@ export function isSafeHtml(value: unknown): value is SafeHtml {
     return typeof value === "object" && value !== null && SAFE_HTML in value;
 }
 
-/** Escapes the five characters that are special in HTML text and quoted attributes. */
+/**
+ * Escapes the five characters that are special in HTML text and quoted
+ * attributes. It is not context-aware: it does not validate URL schemes
+ * (`javascript:` in href/src), unquoted attribute values, or content placed
+ * inside `<script>` or `<style>`.
+ */
 export function escapeHtml(value: string): string {
     return value.replace(/[&<>"']/g, (char) => {
         switch (char) {
@@ -47,20 +52,41 @@ export function escapeHtml(value: string): string {
 }
 
 /**
+ * Builds a SafeHtml value. The toString trap turns an accidental coercion — a
+ * plain `${view}` template literal, string concatenation, String(view) — into
+ * a thrown TypeError instead of a silent "[object Object]" in the page.
+ */
+function safeHtml(markup: string, assets: readonly Asset[]): SafeHtml {
+    const value: SafeHtml = { [SAFE_HTML]: true, markup, assets };
+    Object.defineProperty(value, "toString", {
+        value(): string {
+            throw new TypeError(
+                "SafeHtml cannot be converted to a string: use .markup at the response boundary or interpolate it in an h template",
+            );
+        },
+        enumerable: false,
+    });
+    return value;
+}
+
+/**
  * Wraps markup that is already trusted (a static string, or the output of a
  * legacy renderer). Never pass user input or a value that was not escaped.
  */
 export function raw(markup: string, assets: readonly Asset[] = []): SafeHtml {
-    return { [SAFE_HTML]: true, markup, assets: mergeAssets(assets) };
+    return safeHtml(markup, mergeAssets(assets));
 }
+
+/** An empty SafeHtml fragment, for "render nothing" branches. */
+export const EMPTY: SafeHtml = raw("");
 
 /**
  * Attaches asset dependencies to a rendered fragment. Leaf components use
- * this; any enclosing `html` template that interpolates the result merges its
+ * this; any enclosing `h` template that interpolates the result merges its
  * assets.
  */
 export function withAssets(content: SafeHtml, assets: readonly Asset[]): SafeHtml {
-    return { [SAFE_HTML]: true, markup: content.markup, assets: mergeAssets(content.assets, assets) };
+    return safeHtml(content.markup, mergeAssets(content.assets, assets));
 }
 
 export type HtmlValue = SafeHtml | string | number | null | undefined | false | readonly HtmlValue[];
@@ -79,7 +105,7 @@ export function h(strings: TemplateStringsArray, ...values: readonly HtmlValue[]
         markup += renderValue(values[index], lists);
         markup += strings[index + 1] ?? "";
     }
-    return { [SAFE_HTML]: true, markup, assets: mergeAssets(...lists) };
+    return safeHtml(markup, mergeAssets(...lists));
 }
 
 function renderValue(value: HtmlValue, lists: (readonly Asset[])[]): string {
