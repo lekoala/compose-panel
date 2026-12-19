@@ -104,6 +104,21 @@ Convention, independent of the formatter: whitespace-sensitive elements
 (`<pre>`, `<textarea>`) take their content from one interpolated value
 (`<pre>${value}</pre>`), never from literal text inside the template.
 
+`h` and `escapeHtml` are not context-aware: they escape text and quoted
+attribute values, not URL schemes, unquoted attributes or the content of
+`<script>` and `<style>`. Callers keep validating URLs before interpolating
+them into `href`/`src` (for example `metadataUrl`, `isExplorerHref`,
+`isValidDomain`), keep every attribute quoted, and never interpolate values
+inside `<script>` or `<style>`. The panel's CSP (`script-src 'self'`, no
+inline styles) backs this up.
+
+A `SafeHtml` value throws on accidental string coercion (`${view}` in an
+untagged template, `String(view)`, concatenation) instead of rendering
+`[object Object]`. Use `.markup` only at the response or JSON boundary
+(`htmlResponse`, the Live refresh payload), and interpolate the value in an
+`h` template everywhere else. `tests/route-guards.test.ts` renders every
+authenticated GET page and checks that no `[object Object]` reaches it.
+
 A dynamic region has exactly one renderer. The Server stats, stacks, attention
 and exited tables are produced by the same functions on the first load and by
 `GET /server/stats`; the endpoint returns the escaped row fragments and the
