@@ -89,6 +89,35 @@ describe("validateForm", () => {
         expect(() => validateForm(asyncSchema, draft())).toThrow(TypeError);
     });
 
+    test("observes a rejecting asynchronous schema before refusing it", async () => {
+        // A rejected Promise left without a handler crashes the process with an
+        // unhandled rejection, so observe it in a fresh runtime.
+        const source = new URL("../src/framework/forms.ts", import.meta.url).href;
+        const script = `
+            import { validateForm } from ${JSON.stringify(source)};
+            const schema = {
+                "~standard": {
+                    version: 1,
+                    vendor: "test",
+                    validate: async () => {
+                        throw new Error("late failure");
+                    },
+                },
+            };
+            let caught = false;
+            try {
+                validateForm(schema, { name: "acme" });
+            } catch (error) {
+                caught = error instanceof TypeError;
+            }
+            if (!caught) process.exit(2);
+            await Bun.sleep(50);
+        `;
+        const child = Bun.spawn([process.execPath, "-e", script], { stdout: "ignore", stderr: "pipe" });
+        const stderr = await new Response(child.stderr).text();
+        expect({ code: await child.exited, stderr }).toEqual({ code: 0, stderr: "" });
+    });
+
     test("reads Standard Schema path segments written as { key }", () => {
         const segmentSchema: StandardSchemaV1<ReturnType<typeof draft>, { name: string }> = {
             "~standard": {

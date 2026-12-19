@@ -156,7 +156,12 @@ export function validateForm<Values extends object, Output>(
     values: Values,
 ): ValidationResult<Values, Output> {
     const result = schema["~standard"].validate(values);
-    if (result instanceof Promise) throw new TypeError("validateForm only supports synchronous schemas");
+    if (result instanceof Promise) {
+        // Observe a rejection before refusing the schema, so a failing async
+        // validator does not surface as an unhandled rejection.
+        void result.catch(() => {});
+        throw new TypeError("validateForm only supports synchronous schemas");
+    }
     if (result.issues !== undefined) {
         return { ok: false, form: formState(values, normalizeIssues(result.issues), { submitted: true }) };
     }
