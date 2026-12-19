@@ -141,19 +141,17 @@ const FEATURE_DISABLED: Partial<Observed> = {
 };
 
 /**
- * Deviations from DEFAULT_EXPECTED, as observed. Notable ones:
- * - `/logout` reads the body before checking the origin, so an oversized
- *   foreign post gets 413 where every other route answers 403;
- * - routes whose POST branch is only taken for POST (edit, rollout, actions)
- *   fall through to the GET section on PUT, which advertises `Allow: GET`
- *   although the route accepts POST.
+ * Per-route deviations from DEFAULT_EXPECTED: the control status, the routes
+ * that serve both GET and POST and therefore advertise `Allow: GET, POST`,
+ * and the feature-gated routes that answer 404 before any guard (see
+ * FEATURE_DISABLED).
  */
 const EXPECTED: Record<PostRoute, Partial<Observed> & { control: number }> = {
-    "/logout": { control: 303, "foreign-origin+oversized": 413 },
+    "/logout": { control: 303 },
     "/new-site/preview": { control: 400 },
     "/new-site": { control: 400, "allow-on-put": "GET, POST" },
     "/new-stack": { control: 400, "allow-on-put": "GET, POST" },
-    "/stacks/demo/edit": { control: 409, "allow-on-put": "GET" },
+    "/stacks/demo/edit": { control: 409, "allow-on-put": "GET, POST" },
     "/stacks/demo/backups/purge": { control: 303 },
     "/stacks/demo/regenerate": { control: 409 },
     "/stacks/demo/baseline": { control: 409 },
@@ -166,8 +164,8 @@ const EXPECTED: Record<PostRoute, Partial<Observed> & { control: number }> = {
     "/stacks/demo/deploy": { control: 409 },
     "/stacks/demo/operations": { control: 400 },
     "/stacks/demo/image-check": { control: 503 },
-    "/stacks/demo/rollout": { ...FEATURE_DISABLED, control: 404, "allow-on-put": "GET" },
-    "/stacks/demo/actions": { control: 404, "allow-on-put": "GET" },
+    "/stacks/demo/rollout": { ...FEATURE_DISABLED, control: 404, "allow-on-put": "GET, POST" },
+    "/stacks/demo/actions": { control: 404, "allow-on-put": "GET, POST" },
     "/stacks/demo/domains/attach": { ...FEATURE_DISABLED, control: 404 },
     "/stacks/demo/domains/detach": { ...FEATURE_DISABLED, control: 404 },
     "/about/check": { control: 409 },
@@ -415,7 +413,7 @@ const FEATURES_ENABLED: Overrides = (root) => ({
 });
 
 const EXPECTED_FEATURES_ENABLED: Partial<Record<PostRoute, Partial<Observed>>> = {
-    "/stacks/demo/rollout": { control: 503, "allow-on-put": "GET" },
+    "/stacks/demo/rollout": { control: 503, "allow-on-put": "GET, POST" },
     "/stacks/demo/domains/attach": { control: 400 },
     "/stacks/demo/domains/detach": { control: 400 },
 };

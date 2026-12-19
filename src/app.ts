@@ -5667,11 +5667,8 @@ export function createApp(options: AppOptions): App {
 
         if (url.pathname === "/logout") {
             if (method !== "POST") return methodNotAllowed("POST");
-            const form = await readForm(request);
-            if (form === null) return plain("Payload too large", 413);
-            if (!isAllowedOrigin(request, config) || !safeEqual(form.get("csrf") ?? "", session.csrf)) {
-                return staleForm(session.csrf);
-            }
+            const guard = await guardedForm(request, session, { back: "/" });
+            if (!guard.ok) return guard.response;
             sessions.destroy(session.id);
             closeSessionStreams(session.id);
             await recordAudit({ event: "logout", result: "success", actor: clientKey(request, config) });
@@ -5705,7 +5702,8 @@ export function createApp(options: AppOptions): App {
             return methodNotAllowed("GET, POST");
         }
         const editMatch = /^\/stacks\/([^/]+)\/edit$/.exec(url.pathname);
-        if (editMatch && method === "POST") {
+        if (editMatch && method !== "GET" && method !== "HEAD") {
+            if (method !== "POST") return methodNotAllowed("GET, POST");
             try {
                 return await handleSave(request, decodeName(editMatch[1]!), session);
             } catch (error) {
@@ -5821,7 +5819,8 @@ export function createApp(options: AppOptions): App {
             }
         }
         const rolloutMatch = /^\/stacks\/([^/]+)\/rollout$/.exec(url.pathname);
-        if (rolloutMatch && method === "POST") {
+        if (rolloutMatch && method !== "GET" && method !== "HEAD") {
+            if (method !== "POST") return methodNotAllowed("GET, POST");
             try {
                 return await handleRolloutStart(request, decodeName(rolloutMatch[1]!), session);
             } catch (error) {
@@ -5829,7 +5828,8 @@ export function createApp(options: AppOptions): App {
             }
         }
         const toolboxMatch = /^\/stacks\/([^/]+)\/actions$/.exec(url.pathname);
-        if (toolboxMatch && method === "POST") {
+        if (toolboxMatch && method !== "GET" && method !== "HEAD") {
+            if (method !== "POST") return methodNotAllowed("GET, POST");
             try {
                 return await handleToolboxAction(request, decodeName(toolboxMatch[1]!), session);
             } catch (error) {
