@@ -5533,6 +5533,59 @@ describe.skipIf(process.platform === "win32")("managed-site creation flow", () =
         await app.beginShutdown(100);
     });
 
+    test("shows a parser error next to its field on create and preview", async () => {
+        const dir = await emptyRoot();
+        const calls: string[] = [];
+        const app = makeApp({}, undefined, siteProvider(calls), undefined, dir, inspector());
+        const session = await login(app);
+        const csrf = await csrfOf(app, session);
+        for (const path of ["/new-site/preview", "/new-site"]) {
+            const response = await post(app, session, path, { csrf, ...fields({ port: "40999" }) });
+            expect(response.status).toBe(400);
+            const html = await response.text();
+            // The summary links to the field and repeats the inline error text.
+            const summary = /<div class="note note-error" role="alert"><a href="#port">([^<]+)<\/a><\/div>/.exec(html);
+            const inline = /<p class="field-error" id="port-error">([^<]+)<\/p>/.exec(html);
+            expect(summary?.[1]).toBeTruthy();
+            expect(inline?.[1]).toBe(summary?.[1]);
+            expect(html).toContain(
+                'value="40999" min="41000" max="41999" step="1" inputmode="numeric" required aria-invalid="true" aria-describedby="port-error"',
+            );
+            expect(html.match(/aria-invalid/g)?.length).toBe(1);
+        }
+        expect(await Bun.file(join(dir, "acme-shop", "compose.yaml")).exists()).toBe(false);
+        expect(calls).toEqual([]);
+        await app.beginShutdown(100);
+    });
+
+    test("keeps build errors at the form level", async () => {
+        const dir = await emptyRoot();
+        const calls: string[] = [];
+        const app = makeApp({}, undefined, siteProvider(calls), undefined, dir, inspector());
+        const session = await login(app);
+        const csrf = await csrfOf(app, session);
+        const badUrl = await post(app, session, "/new-site", {
+            csrf,
+            ...fields({ gitUrl: "http://github.com/acme/shop.git" }),
+        });
+        expect(badUrl.status).toBe(400);
+        const urlHtml = await badUrl.text();
+        expect(urlHtml).toMatch(/<div class="note note-error" role="alert">[^<]+<\/div>/);
+        expect(urlHtml).toContain('value="http://github.com/acme/shop.git"');
+        expect(urlHtml).not.toContain("aria-invalid");
+        expect(urlHtml).not.toContain("field-error");
+
+        const pair = await post(app, session, "/new-site/preview", { csrf, ...fields({ databaseEngine: "mysql" }) });
+        expect(pair.status).toBe(400);
+        const pairHtml = await pair.text();
+        expect(pairHtml).toMatch(/<div class="note note-error" role="alert">[^<]+<\/div>/);
+        expect(pairHtml).toContain('<option value="mysql" selected>');
+        expect(pairHtml).not.toContain("aria-invalid");
+        expect(pairHtml).not.toContain("field-error");
+        expect(await Bun.file(join(dir, "acme-shop", "compose.yaml")).exists()).toBe(false);
+        await app.beginShutdown(100);
+    });
+
     test("creates one managed site, reserves its port and refuses a second claim", async () => {
         const dir = await emptyRoot();
         const calls: string[] = [];

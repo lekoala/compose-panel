@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
     documentHtml,
     healthSummaryBadge,
@@ -11,9 +11,11 @@ import {
     domainsSection,
     rolloutPage,
     infoTip,
+    newSitePage,
 } from "../src/html.ts";
 import { usageBar } from "../src/features/server/views.ts";
 import { escapeHtml, h } from "../src/framework/html.ts";
+import { formState } from "../src/framework/forms.ts";
 import { buildExplorerUrl } from "../src/database.ts";
 import type { ComposeService } from "../src/compose-state.ts";
 import type { OperationView } from "../src/operations.ts";
@@ -511,4 +513,71 @@ test("documentHtml shows the instance name in the tab title and escapes it", () 
     const escaped = documentHtml("Stacks", h``, { instanceName: "<oracle&co>" }).markup;
     expect(escaped).toContain("&lt;oracle&amp;co&gt;");
     expect(escaped).not.toContain("<oracle&co>");
+});
+
+describe("newSitePage form errors", () => {
+    const channels = [{ id: "php-8.3", label: "PHP 8.3", image: "example/php:8.3" }];
+    const values = {
+        name: "Acme",
+        siteId: "",
+        project: "",
+        port: "40999",
+        channel: "",
+        gitUrl: "https://github.com/acme/shop.git",
+        gitRef: "refs/heads/main",
+        paths: "shared/uploads",
+        databaseEngine: "",
+        databaseNetwork: "",
+        composer: true,
+    };
+    const page = (issues: Parameters<typeof formState>[1]) =>
+        newSitePage({
+            csrf: "token",
+            root: "/srv/stacks",
+            channels,
+            form: formState(values, issues, { submitted: true }),
+        }).markup;
+
+    test("shows a field error next to its input and links to it from the summary", () => {
+        const markup = page([{ message: "Bad port.", field: "port" }]);
+        expect(markup).toContain('<div class="note note-error" role="alert"><a href="#port">Bad port.</a></div>');
+        expect(markup).toContain(
+            '<input type="number" id="port" name="port" value="40999" min="41000" max="41999" step="1" inputmode="numeric" required aria-invalid="true" aria-describedby="port-error">',
+        );
+        expect(markup).toContain('<p class="field-error" id="port-error">Bad port.</p>');
+        expect(markup.match(/aria-invalid/g)?.length).toBe(1);
+        // Raw submitted values are preserved on redisplay.
+        expect(markup).toContain('value="Acme"');
+        expect(markup).toContain(
+            '<textarea id="paths" name="paths" rows="4" spellcheck="false" autocapitalize="none">shared/uploads</textarea>',
+        );
+        expect(markup).toContain('<input type="checkbox" name="composer" value="on" checked>');
+    });
+
+    test("keeps form-level errors at the top without field markup", () => {
+        const markup = page([{ message: "Both fields are needed." }]);
+        expect(markup).toContain('<div class="note note-error" role="alert">Both fields are needed.</div>');
+        expect(markup).not.toContain("aria-invalid");
+        expect(markup).not.toContain("field-error");
+    });
+
+    test("renders a clean form without error markup on first display", () => {
+        const markup = newSitePage({
+            csrf: "token",
+            root: "/srv/stacks",
+            channels,
+            form: formState({ ...values, name: "", port: "", composer: false }),
+        }).markup;
+        expect(markup).not.toContain("note-error");
+        expect(markup).not.toContain("aria-invalid");
+        expect(markup).not.toContain("field-error");
+        expect(markup).toContain('<input type="text" id="name" name="name" value=""');
+        expect(markup).toContain('<option value="php-8.3">PHP 8.3 (example/php:8.3)</option>');
+    });
+
+    test("escapes the error message in the summary and next to the field", () => {
+        const markup = page([{ message: '<script>alert("x")</script>', field: "name" }]);
+        expect(markup).not.toContain("<script>alert");
+        expect(markup).toContain("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;");
+    });
 });
