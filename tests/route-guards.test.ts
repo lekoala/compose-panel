@@ -474,3 +474,33 @@ describe("browser GET route session gate", () => {
         expect(f.dockerCalls()).toBe(0);
     });
 });
+
+/**
+ * Rendering smoke test: every authenticated GET page must render without
+ * coercing a SafeHtml view to a string. The SafeHtml toString trap throws on
+ * accidental coercion, and this catches any "[object Object]" that could still
+ * reach a page through a JSON or fragment boundary.
+ */
+describe("authenticated GET pages render", () => {
+    for (const [label, overrides] of [
+        ["default features", undefined],
+        ["rollout and Caddy enabled", FEATURES_ENABLED],
+    ] as const) {
+        test(`every browser GET page renders without [object Object] (${label})`, async () => {
+            const f = await fixture(overrides);
+            // Event streams stay open; /server/stats is the one 401-gated GET
+            // route that answers a complete JSON payload.
+            for (const path of [...GET_ROUTES, "/server/stats"]) {
+                const response = await f.app.fetch(new Request(`${ORIGIN}${path}`, { headers: { cookie: `cp_session=${f.session}` } }));
+                const text = await response.text();
+                // A thrown toString trap surfaces as the dispatcher's 500 error
+                // page; a route whose Docker call is unavailable may answer 503.
+                expect({ path, internal: response.status === 500, object: text.includes("[object Object]") }).toEqual({
+                    path,
+                    internal: false,
+                    object: false,
+                });
+            }
+        }, 30_000);
+    }
+});
