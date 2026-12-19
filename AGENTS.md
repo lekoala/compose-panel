@@ -26,7 +26,9 @@ Read `README.md`, `docs/product.md`, `docs/architecture.md`, `docs/security.md`,
 ## Working style
 - HTML first, progressive enhancement. Core navigation and operations must remain usable without JavaScript. Prefer native browser capabilities and server-rendered HTML; use vanilla JavaScript to enhance interactions where useful, without requiring identical no-JS functionality.
 - Language: code, comments, identifiers, tests, UI strings and documentation in English.
-- Make one vertical, testable change per PR. Explain why every new dependency is necessary.
+- Make one coherent, testable change per PR. A mechanical migration may land in
+  one PR, but keep security-sensitive changes in their own PR. Explain why every
+  new dependency is necessary.
 - No speculative abstractions, event buses or plugin systems.
 - Add regression tests for every nontrivial bug or security issue.
 - Do not test user-facing copy with unit tests. Displayed wording is not a behavior contract and must stay free to be edited; the code is the source of truth. Tests must assert behavior, not exact UI strings.

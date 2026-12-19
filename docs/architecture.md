@@ -57,9 +57,67 @@ and shared HTTP helpers and formatting in `src/web/`. `src/app.ts` keeps the
 single `fetch` dispatcher and the guard order. Host validation comes first,
 with an exemption for the liveness probe. Public assets, login and the opt-in
 machine routes are dispatched before the browser session gate. Browser routes
-follow that gate. Routers (Hono, h3 or
+follow that gate. Browser form POSTs behind the session share one
+`guardedForm()` prologue (same-origin, bounded body, CSRF, session liveness);
+`tests/route-guards.test.ts` pins its order and the answer to every refused
+request for every route. Routers (Hono, h3 or
 `Bun.serve({ routes })`) stay deferred until route declaration or per-route
 guarding becomes a recurring difficulty.
+
+### Safe HTML templates and the formatter
+
+Safe HTML composition lives in `src/framework/`, an internal dependency-free
+folder. `h` is a tagged template that escapes every interpolated value unless
+it is a `SafeHtml` value, and a `SafeHtml` value carries the stylesheet and
+script assets its rendering depends on: composing a view and collecting its
+assets is one operation, with no mutable collector. `styleLinks` and
+`scriptTags` emit those assets; `documentHtml` renders the content first,
+places styles in the head and scripts at the end of the body.
+`tests/framework-autonomy.test.ts` keeps the folder copyable as-is: its files
+may import only each other.
+
+The tag is named `h`, not `html`: Bun 1.5's formatter (`bun fmt`, a required
+gate) treats a tagged template named `html` as embedded HTML and rewrites its
+contents, which changes the emitted markup. Observed rewrites:
+
+- re-indents and reflows tags and attributes onto several lines, and turns
+  void elements into self-closing tags (`<meta ... />`, `<img ... />`);
+- inserts a space where an interpolation follows an attribute:
+  `<a href="${href}"${current}>` becomes `<a href="/" ${current}>`, leaving a
+  double or trailing space when `current` is empty;
+- breaks inline elements across lines (`<strong>${title}</strong> <span>...`
+  becomes two lines); in normal flow the browser collapses that whitespace to
+  the same single space, but the bytes change;
+- adds a newline right after a long single-line `<pre>` (the HTML parser drops
+  only that first newline) and may reflow literal whitespace-sensitive
+  content.
+
+Untagged template literals and `h` templates are left byte-exact. A short
+single-line `html` template can survive by luck, but anything longer than
+`printWidth` or multiline is rewritten, so do not rely on it. A
+`// prettier-ignore` comment on the preceding line disables the embedded
+formatting for one `html` template, at the cost of a comment that is easy to
+forget. The emitted markup is pinned byte-for-byte by
+`tests/framework-html.test.ts`.
+
+Convention, independent of the formatter: whitespace-sensitive elements
+(`<pre>`, `<textarea>`) take their content from one interpolated value
+(`<pre>${value}</pre>`), never from literal text inside the template.
+
+`h` and `escapeHtml` are not context-aware: they escape text and quoted
+attribute values, not URL schemes, unquoted attributes or the content of
+`<script>` and `<style>`. Callers keep validating URLs before interpolating
+them into `href`/`src` (for example `metadataUrl`, `isExplorerHref`,
+`isValidDomain`), keep every attribute quoted, and never interpolate values
+inside `<script>` or `<style>`. The panel's CSP (`script-src 'self'`, no
+inline styles) backs this up.
+
+A `SafeHtml` value throws on accidental string coercion (`${view}` in an
+untagged template, `String(view)`, concatenation) instead of rendering
+`[object Object]`. Use `.markup` only at the response or JSON boundary
+(`htmlResponse`, the Live refresh payload), and interpolate the value in an
+`h` template everywhere else. `tests/route-guards.test.ts` renders every
+authenticated GET page and checks that no `[object Object]` reaches it.
 
 A dynamic region has exactly one renderer. The Server stats, stacks, attention
 and exited tables are produced by the same functions on the first load and by

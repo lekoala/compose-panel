@@ -1,5 +1,4 @@
 import {
-    escapeHtml,
     documentHtml,
     editPage,
     healthSummaryBadge,
@@ -37,6 +36,7 @@ import {
     type NewSiteDraft,
 } from "./html.ts";
 import { serverLiveView, serverPage, type ServerImageReview } from "./features/server/views.ts";
+import { EMPTY, h, type SafeHtml } from "./framework/html.ts";
 import { SelfUpdateError, SelfUpdater, isImageId } from "./self-update.ts";
 import { managedBy } from "./deployment.ts";
 import { createStack, StackCreationPartialError, type CreateStackRequest } from "./create-stack.ts";
@@ -893,19 +893,15 @@ export function createApp(options: AppOptions): App {
         // classification, so the home page makes a single discovery call.
         const discovery = await loadProjects(provider);
         const { stacks, dockerNote } = await loadStackStates(stacksRoot, provider, discovery);
-        const intro = `<p class="lead">Stacks in <code>${escapeHtml(stacksRoot)}</code></p>`;
-        let content: string;
+        const intro = h`<p class="lead">Stacks in <code>${stacksRoot}</code></p>`;
+        let content: SafeHtml;
         if (stacks.length === 0) {
-            content =
-                `<section class="card empty"><h2>No stacks found</h2>` +
-                `<p><a href="/new-stack">Create a stack</a>, or add a folder in <code>${escapeHtml(stacksRoot)}</code> with a <code>compose.yaml</code> and reload this page.</p>` +
-                `<p class="muted">Folder names may use lowercase letters, digits, <code>-</code> and <code>_</code>.</p>` +
-                `<p class="muted">The panel never takes ownership of your stacks: the Compose files stay where they are, and every stack can still be managed with the <code>docker compose</code> CLI.</p></section>`;
+            content = h`<section class="card empty"><h2>No stacks found</h2><p><a href="/new-stack">Create a stack</a>, or add a folder in <code>${stacksRoot}</code> with a <code>compose.yaml</code> and reload this page.</p><p class="muted">Folder names may use lowercase letters, digits, <code>-</code> and <code>_</code>.</p><p class="muted">The panel never takes ownership of your stacks: the Compose files stay where they are, and every stack can still be managed with the <code>docker compose</code> CLI.</p></section>`;
         } else {
             const counts = new Map<string, number>();
             for (const stack of stacks) counts.set(stack.state, (counts.get(stack.state) ?? 0) + 1);
             // One tile per state present, in a fixed order; colors match the badges.
-            const tiles = (
+            const tiles = h`${(
                 [
                     ["running", "Running"],
                     ["stopped", "Stopped"],
@@ -916,25 +912,15 @@ export function createApp(options: AppOptions): App {
                 .filter(([state]) => counts.has(state))
                 .map(
                     ([state, label]) =>
-                        `<div class="stat stat-${state}"><span class="stat-value">${counts.get(state)}</span><span class="stat-label">${label}</span></div>`,
-                )
-                .join("");
-            const rows = stacks
-                .map((stack) => {
-                    const href = `/stacks/${encodeURIComponent(stack.name)}`;
-                    // The Docker-wide note is shown once above the table, not on every row.
-                    const rowNote = stack.note && stack.note !== dockerNote ? `<div class="hint">${escapeHtml(stack.note)}</div>` : "";
-                    return (
-                        `<tr><td><a href="${href}" class="stack-name">${escapeHtml(stack.name)}</a>${rowNote}</td>` +
-                        `<td>${stateBadge(stack.state)}</td>` +
-                        `<td class="col-optional">${stack.project ? escapeHtml(stack.project) : `<span class="muted">—</span>`}</td>` +
-                        `<td class="col-optional"><code>${escapeHtml(stack.composeFile)}</code></td></tr>`
-                    );
-                })
-                .join("");
-            content =
-                `<div class="stats" aria-label="Stacks by status">${tiles}</div>` +
-                `<div class="table-wrap"><table class="table"><thead><tr><th>Stack</th><th>Status</th><th class="col-optional">Compose project</th><th class="col-optional">File</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+                        h`<div class="stat stat-${state}"><span class="stat-value">${counts.get(state)}</span><span class="stat-label">${label}</span></div>`,
+                )}`;
+            const rows = h`${stacks.map((stack) => {
+                const href = `/stacks/${encodeURIComponent(stack.name)}`;
+                // The Docker-wide note is shown once above the table, not on every row.
+                const rowNote = stack.note && stack.note !== dockerNote ? h`<div class="hint">${stack.note}</div>` : "";
+                return h`<tr><td><a href="${href}" class="stack-name">${stack.name}</a>${rowNote}</td><td>${stateBadge(stack.state)}</td><td class="col-optional">${stack.project ? stack.project : h`<span class="muted">—</span>`}</td><td class="col-optional"><code>${stack.composeFile}</code></td></tr>`;
+            })}`;
+            content = h`<div class="stats" aria-label="Stacks by status">${tiles}</div><div class="table-wrap"><table class="table"><thead><tr><th>Stack</th><th>Status</th><th class="col-optional">Compose project</th><th class="col-optional">File</th></tr></thead><tbody>${rows}</tbody></table></div>`;
         }
         const warning = dockerNote ? note("warn", dockerNote) : "";
         const { containers, note: containerNote } = await loadContainers(
@@ -944,12 +930,9 @@ export function createApp(options: AppOptions): App {
             config.hostStacksPathAliases,
             discovery,
         );
+        const body = h`<div class="page-head"><h1>Stacks</h1><div class="actions"><a href="/new-site" class="btn">New site</a><a href="/new-stack" class="btn btn-primary">New stack</a></div></div>${intro}${warning}${content}${otherContainersSection(containers, "running", containerNote)}`;
         return htmlResponse(
-            documentHtml(
-                "Stacks",
-                `<div class="page-head"><h1>Stacks</h1><div class="actions"><a href="/new-site" class="btn">New site</a><a href="/new-stack" class="btn btn-primary">New stack</a></div></div>${intro}${warning}${content}${otherContainersSection(containers, "running", containerNote)}`,
-                { ...pageChrome(csrf), nav: { stacks: stacks.map((stack) => stack.name), section: "stacks" } },
-            ),
+            documentHtml("Stacks", body, { ...pageChrome(csrf), nav: { stacks: stacks.map((stack) => stack.name), section: "stacks" } }),
         );
     }
 
@@ -1269,16 +1252,16 @@ export function createApp(options: AppOptions): App {
      * its generated Compose file (ADR 0059): `null` means "managed site, no
      * link declared", while `undefined` falls back to the Compose extension.
      */
-    function databaseExplorerSection(composeSource: string, declared?: DatabaseExplorer | null): string {
-        if (!config.databaseExplorerUrl) return "";
+    function databaseExplorerSection(composeSource: string, declared?: DatabaseExplorer | null): SafeHtml {
+        if (!config.databaseExplorerUrl) return EMPTY;
         if (declared !== undefined) {
-            if (!declared) return "";
+            if (!declared) return EMPTY;
             const url = buildExplorerUrl(config.databaseExplorerUrl, declared.query);
             return databaseSection({ url, label: declared.label, query: declared.query });
         }
         const parsed = parseDatabaseExplorer(composeSource);
         if (!parsed.ok) return databaseSection(null, parsed.error);
-        if (!parsed.value) return "";
+        if (!parsed.value) return EMPTY;
         const url = buildExplorerUrl(config.databaseExplorerUrl, parsed.value.query);
         return databaseSection({ url, label: parsed.value.label, query: parsed.value.query });
     }
@@ -1297,8 +1280,8 @@ export function createApp(options: AppOptions): App {
         owner: string | null,
         query: URLSearchParams | null,
         confirmDetach: string | null,
-    ): Promise<string> {
-        if (!config.caddyEnabled) return "";
+    ): Promise<SafeHtml> {
+        if (!config.caddyEnabled) return EMPTY;
         const domain = (query?.get("caddyDomain") ?? query?.get("domain") ?? "").slice(0, 253);
         const service = (query?.get("caddyService") ?? query?.get("service") ?? "").slice(0, 64);
         const portText = (query?.get("caddyPort") ?? query?.get("port") ?? "").slice(0, 5);
@@ -1421,70 +1404,58 @@ export function createApp(options: AppOptions): App {
         // is not one exact id is ignored rather than reflected.
         const requestedSnapshot = query?.get("snapshot")?.trim().toLowerCase() ?? "";
         const restoreSnapshot = isManagedSiteSnapshotId(requestedSnapshot) ? requestedSnapshot : null;
-        const project = status.project ? `<span>Compose project <code>${escapeHtml(status.project)}</code></span>` : "";
+        const project = status.project ? h`<span>Compose project <code>${status.project}</code></span>` : "";
+        const body = h`<p class="crumbs"><a href="/">← All stacks</a></p><div class="page-head"><h1>${stack.name}</h1><span class="row-actions">${status.rolloutDeclared && status.rolloutDeclared.length > 0 ? h`<a href="${href}/rollout" class="btn">Rollout</a>` : ""}<a href="${href}/actions" class="btn">App actions</a><a href="${href}/edit" class="btn">Edit files</a></span></div><p class="meta">${stateBadge(status.state)}<span><code>${stack.filename}</code></span>${project}${healthSummaryBadge(status.services)}${managedByBadge(owner)}</p>${notice ? note(notice.kind, notice.text) : ""}${status.note ? note("warn", status.note) : ""}${operationControls(
+            stack.name,
+            csrf,
+            {
+                busy: operation?.status === "running",
+                state: status.state,
+                updatesReady: Object.keys(status.updates ?? {}),
+                recreatePending: status.recreatePending,
+                managedBy: owner,
+            },
+        )}${operationPanel(operation, stack.name)}${managedSiteSection(siteCard, stack.name, csrf, operation?.status === "running", restoreSnapshot)}${servicesSection(
+            status.services,
+            status.state,
+            status.updates,
+            { name: stack.name, csrf, busy: operation?.status === "running" },
+            status.recreatePending,
+            status.rolloutDeclared,
+            {
+                view: check,
+                running: imageCheck.isRunning(),
+                // Only a supported stack page offers the check: the route
+                // refuses an unknown, ambiguous or undeployed project.
+                enabled: status.project !== null && (status.state === "running" || status.state === "stopped"),
+                mutationRunning: operation?.status === "running",
+            },
+        )}${databaseExplorerSection(
+            stack.source,
+            // Only a generated site reads the link from its manifest; an
+            // opt-in stack keeps declaring it in its own Compose file.
+            siteCard?.manifest?.owner === "managed" ? (siteCard.manifest.databaseExplorer ?? null) : undefined,
+        )}${await domainsCard(
+            stack.name,
+            status.project,
+            csrf,
+            status.services.map((service) => service.name),
+            owner,
+            query,
+            extras.confirmDetach ?? null,
+        )}${deploymentSection(status.deployed, status.declared, status.state !== "not-created")}${logsPanel(
+            stack.name,
+            config.logTailLines,
+            config.timeZone,
+            status.services.map((service) => service.name),
+        )}<section class="card"><details><summary>${stack.filename}</summary><pre class="output">${stack.source}</pre></details></section>`;
         return htmlResponse(
-            documentHtml(
-                stack.name,
-                `<p class="crumbs"><a href="/">← All stacks</a></p>` +
-                    `<div class="page-head"><h1>${escapeHtml(stack.name)}</h1><span class="row-actions">${status.rolloutDeclared && status.rolloutDeclared.length > 0 ? `<a href="${href}/rollout" class="btn">Rollout</a>` : ""}<a href="${href}/actions" class="btn">App actions</a><a href="${href}/edit" class="btn">Edit files</a></span></div>` +
-                    `<p class="meta">${stateBadge(status.state)}<span><code>${escapeHtml(stack.filename)}</code></span>${project}${healthSummaryBadge(status.services)}${managedByBadge(owner)}</p>` +
-                    (notice ? note(notice.kind, notice.text) : "") +
-                    (status.note ? note("warn", status.note) : "") +
-                    operationControls(stack.name, csrf, {
-                        busy: operation?.status === "running",
-                        state: status.state,
-                        updatesReady: Object.keys(status.updates ?? {}),
-                        recreatePending: status.recreatePending,
-                        managedBy: owner,
-                    }) +
-                    operationPanel(operation, stack.name) +
-                    managedSiteSection(siteCard, stack.name, csrf, operation?.status === "running", restoreSnapshot) +
-                    servicesSection(
-                        status.services,
-                        status.state,
-                        status.updates,
-                        { name: stack.name, csrf, busy: operation?.status === "running" },
-                        status.recreatePending,
-                        status.rolloutDeclared,
-                        {
-                            view: check,
-                            running: imageCheck.isRunning(),
-                            // Only a supported stack page offers the check: the route
-                            // refuses an unknown, ambiguous or undeployed project.
-                            enabled: status.project !== null && (status.state === "running" || status.state === "stopped"),
-                            mutationRunning: operation?.status === "running",
-                        },
-                    ) +
-                    databaseExplorerSection(
-                        stack.source,
-                        // Only a generated site reads the link from its manifest; an
-                        // opt-in stack keeps declaring it in its own Compose file.
-                        siteCard?.manifest?.owner === "managed" ? (siteCard.manifest.databaseExplorer ?? null) : undefined,
-                    ) +
-                    (await domainsCard(
-                        stack.name,
-                        status.project,
-                        csrf,
-                        status.services.map((service) => service.name),
-                        owner,
-                        query,
-                        extras.confirmDetach ?? null,
-                    )) +
-                    deploymentSection(status.deployed, status.declared, status.state !== "not-created") +
-                    logsPanel(
-                        stack.name,
-                        config.logTailLines,
-                        config.timeZone,
-                        status.services.map((service) => service.name),
-                    ) +
-                    `<section class="card"><details><summary>${escapeHtml(stack.filename)}</summary><pre class="output">${escapeHtml(stack.source)}</pre></details></section>`,
-                {
-                    ...pageChrome(csrf),
-                    scripts: ["/app.js"],
-                    nav: await sidebarNav("stacks", stack.name),
-                    refreshSeconds: check?.status === "running" ? 5 : undefined,
-                },
-            ),
+            documentHtml(stack.name, body, {
+                ...pageChrome(csrf),
+                scripts: ["/app.js"],
+                nav: await sidebarNav("stacks", stack.name),
+                refreshSeconds: check?.status === "running" ? 5 : undefined,
+            }),
             statusCode,
         );
     }
@@ -2357,25 +2328,18 @@ export function createApp(options: AppOptions): App {
             options.backupDocker ? { docker: options.backupDocker } : {},
         );
         if (!listed.ok) return refuse(listed.reason, 502);
-        const rows = listed.snapshots
-            .map(
-                (snapshot) =>
-                    `<tr><td>${escapeHtml(snapshot.at)}</td><td><code>${escapeHtml(snapshot.id)}</code></td><td><a class="btn" href="${back}?snapshot=${encodeURIComponent(snapshot.id)}#restore">Choose</a></td></tr>`,
-            )
-            .join("");
+        const rows = h`${listed.snapshots.map(
+            (snapshot) =>
+                h`<tr><td>${snapshot.at}</td><td><code>${snapshot.id}</code></td><td><a class="btn" href="${back}?snapshot=${encodeURIComponent(snapshot.id)}#restore">Choose</a></td></tr>`,
+        )}`;
         const table =
             listed.snapshots.length === 0
                 ? note("info", "The repository holds no snapshot tagged for this site.")
-                : `<div class="table-wrap"><table class="table"><thead><tr><th>Created</th><th>Snapshot id</th><th>Restore</th></tr></thead><tbody>${rows}</tbody></table></div>`;
-        const content =
-            `<p class="crumbs"><a href="${back}">Back to the stack</a></p>` +
-            `<div class="page-head"><h1>Snapshots</h1><span class="row-actions"><a class="btn" href="${back}/backup/snapshots">Refresh</a></span></div>` +
-            `<p class="meta"><span>Site <code>${escapeHtml(manifest.siteId)}</code></span><span>Repository <code>${escapeHtml(manifest.backup.repository)}</code></span><span>${String(listed.snapshots.length)} snapshot(s)</span></p>` +
-            note(
-                "info",
-                "Read-only list of this site's tagged snapshots, newest first. Nothing is extracted or deleted. Choose one to pre-fill the restore form, then submit that form to verify and restore.",
-            ) +
-            table;
+                : h`<div class="table-wrap"><table class="table"><thead><tr><th>Created</th><th>Snapshot id</th><th>Restore</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+        const content = h`<p class="crumbs"><a href="${back}">Back to the stack</a></p><div class="page-head"><h1>Snapshots</h1><span class="row-actions"><a class="btn" href="${back}/backup/snapshots">Refresh</a></span></div><p class="meta"><span>Site <code>${manifest.siteId}</code></span><span>Repository <code>${manifest.backup.repository}</code></span><span>${String(listed.snapshots.length)} snapshot(s)</span></p>${note(
+            "info",
+            "Read-only list of this site's tagged snapshots, newest first. Nothing is extracted or deleted. Choose one to pre-fill the restore form, then submit that form to verify and restore.",
+        )}${table}`;
         return htmlResponse(documentHtml(`Snapshots - ${name}`, content, { ...pageChrome(csrf), nav: await sidebarNav("stacks", name) }));
     }
 
@@ -4951,72 +4915,39 @@ export function createApp(options: AppOptions): App {
         csrf: string,
         busy: boolean,
         restoreSnapshot: string | null,
-    ): string {
+    ): SafeHtml {
         const backup = manifest.backup;
-        if (!backup) return "";
-        const repository = `<p class="meta"><span>Repository <code>${escapeHtml(backup.repository)}</code></span><span>Scope <code>${backup.sql ? `files + ${escapeHtml(backup.sql.database)} (${escapeHtml(backup.sql.engine)})` : "files"}</code></span></p>`;
+        if (!backup) return EMPTY;
+        const repository = h`<p class="meta"><span>Repository <code>${backup.repository}</code></span><span>Scope <code>${backup.sql ? h`files + ${backup.sql.database} (${backup.sql.engine})` : "files"}</code></span></p>`;
         const attempt = card.backup?.attempt;
         if (attempt?.kind === "unreadable") {
-            return (
-                `<h3>Offsite backup</h3>` +
-                repository +
-                note(
-                    "warn",
-                    "A backup marker exists but cannot be read. Inspect the repository and the private backup folder, then acknowledge it.",
-                ) +
-                `<form method="post" action="${href}/backup/acknowledge"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="btn" type="submit"${busy ? " disabled" : ""}>Acknowledge unreadable attempt</button></form>`
-            );
+            return h`<h3>Offsite backup</h3>${repository}${note("warn", "A backup marker exists but cannot be read. Inspect the repository and the private backup folder, then acknowledge it.")}<form method="post" action="${href}/backup/acknowledge"><input type="hidden" name="csrf" value="${csrf}"><button class="btn" type="submit"${busy ? h` disabled` : ""}>Acknowledge unreadable attempt</button></form>`;
         }
         if (attempt?.kind === "pending") {
-            return (
-                `<h3>Offsite backup</h3>` +
-                repository +
-                note(
-                    "warn",
-                    `Backup attempt ${attempt.attempt.attemptId} is ${attempt.attempt.outcome} (${attempt.attempt.phase})${attempt.attempt.reason ? `: ${attempt.attempt.reason}` : ""}. The repository may already hold it; inspect it before acknowledging.`,
-                ) +
-                `<form method="post" action="${href}/backup/acknowledge"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="attempt" value="${escapeHtml(attempt.attempt.attemptId)}"><button class="btn" type="submit"${busy ? " disabled" : ""}>Acknowledge attempt ${escapeHtml(attempt.attempt.attemptId)}</button></form>`
-            );
+            return h`<h3>Offsite backup</h3>${repository}${note("warn", `Backup attempt ${attempt.attempt.attemptId} is ${attempt.attempt.outcome} (${attempt.attempt.phase})${attempt.attempt.reason ? `: ${attempt.attempt.reason}` : ""}. The repository may already hold it; inspect it before acknowledging.`)}<form method="post" action="${href}/backup/acknowledge"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="attempt" value="${attempt.attempt.attemptId}"><button class="btn" type="submit"${busy ? h` disabled` : ""}>Acknowledge attempt ${attempt.attempt.attemptId}</button></form>`;
         }
         const check = card.backup && !card.backup.check.ok ? note("warn", card.backup.check.reason) : "";
         const retention = backup.retention
-            ? `<h3>Retention preview</h3>` +
-              `<p class="meta"><span>Declared policy <code>${escapeHtml(managedSiteBackupRetentionSummary(backup.retention))}</code></span></p>` +
-              `<form method="post" action="${href}/backup/retention"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="btn" type="submit"${busy ? " disabled" : ""}>Preview retention</button></form>` +
-              note(
+            ? h`<h3>Retention preview</h3><p class="meta"><span>Declared policy <code>${managedSiteBackupRetentionSummary(backup.retention)}</code></span></p><form method="post" action="${href}/backup/retention"><input type="hidden" name="csrf" value="${csrf}"><button class="btn" type="submit"${busy ? h` disabled` : ""}>Preview retention</button></form>${note(
                   "info",
                   "Asks the pinned Restic client which snapshots this policy would remove, in dry-run mode. The panel deletes nothing and stores no preview; run the real forget and prune from the maintenance host with the deletion credential, then restic check.",
-              )
+              )}`
             : "";
-        const repositoryCheck =
-            `<h3>Repository check</h3>` +
-            `<form method="post" action="${href}/backup/check"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="btn" type="submit"${busy ? " disabled" : ""}>Check repository</button></form>` +
-            note(
-                "info",
-                "Asks the pinned Restic client to check the repository structure and read a random 32 MiB sample of its data. The panel never repairs, deletes or unlocks; a full restic check --read-data stays on the maintenance host.",
-            );
-        return (
-            `<h3>Offsite backup</h3>` +
-            repository +
-            check +
-            `<form method="post" action="${href}/backup"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="btn" type="submit"${busy ? " disabled" : ""}>Back up now</button></form>` +
-            note(
-                "info",
-                "Copies the declared persistent roots to a private staging tree, dumps only the declared database when one is configured, uploads with a pinned Restic container and verifies the exact snapshot. The panel never reads the credential files.",
-            ) +
-            `<p class="meta"><span><a href="${href}/backup/snapshots">List this site's snapshots</a></span></p>` +
-            `<form method="post" action="${href}/restore" id="restore"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><label>Snapshot id <input type="text" name="snapshot" value="${escapeHtml(restoreSnapshot ?? "")}" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" spellcheck="false" autocapitalize="none" placeholder="64 hexadecimal characters"></label><button class="btn" type="submit"${busy ? " disabled" : ""}>Verify and restore</button></form>` +
-            note(
-                "info",
-                "Restores one exact snapshot into a new private directory and, for a SQL snapshot, imports it into a disposable database with no production credentials, no production network and no published port. The live site is not modified.",
-            ) +
-            repositoryCheck +
-            retention
-        );
+        const repositoryCheck = h`<h3>Repository check</h3><form method="post" action="${href}/backup/check"><input type="hidden" name="csrf" value="${csrf}"><button class="btn" type="submit"${busy ? h` disabled` : ""}>Check repository</button></form>${note(
+            "info",
+            "Asks the pinned Restic client to check the repository structure and read a random 32 MiB sample of its data. The panel never repairs, deletes or unlocks; a full restic check --read-data stays on the maintenance host.",
+        )}`;
+        return h`<h3>Offsite backup</h3>${repository}${check}<form method="post" action="${href}/backup"><input type="hidden" name="csrf" value="${csrf}"><button class="btn" type="submit"${busy ? h` disabled` : ""}>Back up now</button></form>${note(
+            "info",
+            "Copies the declared persistent roots to a private staging tree, dumps only the declared database when one is configured, uploads with a pinned Restic container and verifies the exact snapshot. The panel never reads the credential files.",
+        )}<p class="meta"><span><a href="${href}/backup/snapshots">List this site's snapshots</a></span></p><form method="post" action="${href}/restore" id="restore"><input type="hidden" name="csrf" value="${csrf}"><label>Snapshot id <input type="text" name="snapshot" value="${restoreSnapshot ?? ""}" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" spellcheck="false" autocapitalize="none" placeholder="64 hexadecimal characters"></label><button class="btn" type="submit"${busy ? h` disabled` : ""}>Verify and restore</button></form>${note(
+            "info",
+            "Restores one exact snapshot into a new private directory and, for a SQL snapshot, imports it into a disposable database with no production credentials, no production network and no published port. The live site is not modified.",
+        )}${repositoryCheck}${retention}`;
     }
 
-    function managedSiteCiSection(card: ManagedSiteCard, manifest: ManagedSiteManifest, name: string): string {
-        if (!manifest.ci) return "";
+    function managedSiteCiSection(card: ManagedSiteCard, manifest: ManagedSiteManifest, name: string): SafeHtml {
+        if (!manifest.ci) return EMPTY;
         const endpoint = `/api/managed-sites/${encodeURIComponent(name)}/deploy`;
         const check = card.ci?.check;
         const state = card.ci?.state;
@@ -5030,23 +4961,17 @@ export function createApp(options: AppOptions): App {
             state?.kind === "unreadable"
                 ? note("warn", "The CI attempt record cannot be read; new CI requests are refused until it is fixed.")
                 : last
-                  ? `<p class="meta"><span>Last accepted request <code>${escapeHtml(last.sha)}</code></span><span>${escapeHtml(last.at)}</span><span>${escapeHtml(last.result)}</span></p>`
+                  ? h`<p class="meta"><span>Last accepted request <code>${last.sha}</code></span><span>${last.at}</span><span>${last.result}</span></p>`
                   : note("info", "No CI request has been accepted yet.");
-        return (
-            `<h3>CI deploy</h3>` +
-            `<p class="meta"><span>Endpoint <code>${escapeHtml(endpoint)}</code></span><span>Ref <code>${escapeHtml(manifest.deploy.git.ref)}</code></span></p>` +
-            status +
-            record +
-            note(
-                "info",
-                "CI sends one POST with its bearer token in the Authorization header, the exact tested SHA, this ref, a nonce and a UTC timestamp. Only that SHA is deployed, and only while it is the branch tip. Remove the ci block or the verifier file to revoke.",
-            )
-        );
+        return h`<h3>CI deploy</h3><p class="meta"><span>Endpoint <code>${endpoint}</code></span><span>Ref <code>${manifest.deploy.git.ref}</code></span></p>${status}${record}${note(
+            "info",
+            "CI sends one POST with its bearer token in the Authorization header, the exact tested SHA, this ref, a nonce and a UTC timestamp. Only that SHA is deployed, and only while it is the branch tip. Remove the ci block or the verifier file to revoke.",
+        )}`;
     }
 
-    function managedSiteBackupTriggerSection(card: ManagedSiteCard, manifest: ManagedSiteManifest, name: string): string {
+    function managedSiteBackupTriggerSection(card: ManagedSiteCard, manifest: ManagedSiteManifest, name: string): SafeHtml {
         const trigger = manifest.backup?.trigger;
-        if (!trigger) return "";
+        if (!trigger) return EMPTY;
         const endpoint = `/api/managed-sites/${encodeURIComponent(name)}/backup`;
         const check = card.backupTrigger?.check;
         const state = card.backupTrigger?.state;
@@ -5064,7 +4989,7 @@ export function createApp(options: AppOptions): App {
             state?.kind === "unreadable"
                 ? note("warn", "The backup trigger record cannot be read; machine requests are refused until it is fixed.")
                 : current
-                  ? `<p class="meta"><span>Last attempt <code>${escapeHtml(current.lastAttempt ? `${current.lastAttempt.result} at ${current.lastAttempt.at}` : "none")}</code></span><span>Last good snapshot <code>${escapeHtml(current.lastSuccess ? `${current.lastSuccess.snapshotId} at ${current.lastSuccess.at}` : "none")}</code></span><span>Last verified restore <code>${escapeHtml(current.lastProof ? `${current.lastProof.snapshotId} at ${current.lastProof.at}` : "none")}</code></span></p>`
+                  ? h`<p class="meta"><span>Last attempt <code>${current.lastAttempt ? `${current.lastAttempt.result} at ${current.lastAttempt.at}` : "none"}</code></span><span>Last good snapshot <code>${current.lastSuccess ? `${current.lastSuccess.snapshotId} at ${current.lastSuccess.at}` : "none"}</code></span><span>Last verified restore <code>${current.lastProof ? `${current.lastProof.snapshotId} at ${current.lastProof.at}` : "none"}</code></span></p>`
                   : note("info", "No timer request has been accepted yet.");
         const age = freshness
             ? freshness.overdue
@@ -5079,17 +5004,10 @@ export function createApp(options: AppOptions): App {
                       `The last good backup is inside the declared ${String(trigger.everyHours)}-hour interval (due ${freshness.dueAt ?? "unknown"}).`,
                   )
             : "";
-        return (
-            `<h3>Backup timer</h3>` +
-            `<p class="meta"><span>Endpoint <code>${escapeHtml(endpoint)}</code></span><span>Every <code>${String(trigger.everyHours)} h</code></span></p>` +
-            status +
-            facts +
-            age +
-            note(
-                "info",
-                "An administrator-installed host timer sends one POST with its bearer token, a nonce and a UTC timestamp. The panel runs no scheduler and deletes no snapshot; retention stays an off-panel procedure.",
-            )
-        );
+        return h`<h3>Backup timer</h3><p class="meta"><span>Endpoint <code>${endpoint}</code></span><span>Every <code>${String(trigger.everyHours)} h</code></span></p>${status}${facts}${age}${note(
+            "info",
+            "An administrator-installed host timer sends one POST with its bearer token, a nonce and a UTC timestamp. The panel runs no scheduler and deletes no snapshot; retention stays an off-panel procedure.",
+        )}`;
     }
 
     /**
@@ -5098,7 +5016,7 @@ export function createApp(options: AppOptions): App {
      * disagree or when an attempt is unconfirmed: the panel never repairs by
      * itself, and acknowledging does not choose between the two releases.
      */
-    function managedSiteRecoveryCommands(name: string, manifest: ManagedSiteManifest): string {
+    function managedSiteRecoveryCommands(name: string, manifest: ManagedSiteManifest): SafeHtml {
         const dir = join(stacksRoot, name);
         const compose = `${dir}/compose.yaml`;
         const port = manifest.gateway?.port;
@@ -5109,7 +5027,7 @@ export function createApp(options: AppOptions): App {
             `docker compose -p ${manifest.project} -f ${compose} up -d --no-deps --no-build --pull never --force-recreate ${manifest.services.runtime}`,
             `docker compose -p ${manifest.project} -f ${compose} start ${manifest.services.gateway}`,
         ];
-        return `<details><summary>Recovery commands for this site</summary><pre><code>${escapeHtml(lines.join("\n"))}</code></pre></details>`;
+        return h`<details><summary>Recovery commands for this site</summary><pre><code>${lines.join("\n")}</code></pre></details>`;
     }
 
     function managedSiteSection(
@@ -5118,82 +5036,49 @@ export function createApp(options: AppOptions): App {
         csrf: string,
         busy: boolean,
         restoreSnapshot: string | null,
-    ): string {
-        if (!card) return "";
+    ): SafeHtml {
+        if (!card) return EMPTY;
         const href = `/stacks/${encodeURIComponent(name)}`;
         if (card.pending.kind === "unreadable") {
-            return `<section class="card"><h2>Managed site</h2>${note(
+            return h`<section class="card"><h2>Managed site</h2>${note(
                 "warn",
                 `${MANAGED_SITE_PENDING_MESSAGE} The marker itself could not be read; inspect it on the host before changing anything.`,
             )}</section>`;
         }
         if (card.pending.kind === "pending") {
-            return (
-                `<section class="card"><h2>Managed site</h2>` +
-                note("warn", MANAGED_SITE_PENDING_MESSAGE) +
-                note(
-                    "info",
-                    "Acknowledging only removes the guard: it resumes nothing, recreates nothing and chooses no release. Inspect the pointer, the containers and the probe below, repair from the host if you want the new release or the previous one, then acknowledge.",
-                ) +
-                (card.manifest ? managedSiteRecoveryCommands(name, card.manifest) : "") +
-                `<form method="post" action="${href}/deploy/acknowledge"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="attempt" value="${escapeHtml(card.pending.attempt.attemptId)}"><button class="btn" type="submit">Acknowledge attempt ${escapeHtml(card.pending.attempt.attemptId)}</button></form>` +
-                `</section>`
-            );
+            return h`<section class="card"><h2>Managed site</h2>${note("warn", MANAGED_SITE_PENDING_MESSAGE)}${note(
+                "info",
+                "Acknowledging only removes the guard: it resumes nothing, recreates nothing and chooses no release. Inspect the pointer, the containers and the probe below, repair from the host if you want the new release or the previous one, then acknowledge.",
+            )}${card.manifest ? managedSiteRecoveryCommands(name, card.manifest) : ""}<form method="post" action="${href}/deploy/acknowledge"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="attempt" value="${card.pending.attempt.attemptId}"><button class="btn" type="submit">Acknowledge attempt ${card.pending.attempt.attemptId}</button></form></section>`;
         }
         if (!card.manifest) {
-            return `<section class="card"><h2>Managed site</h2>${note("warn", `The site manifest cannot be used: ${card.reason ?? "unknown reason"}`)}</section>`;
+            return h`<section class="card"><h2>Managed site</h2>${note("warn", `The site manifest cannot be used: ${card.reason ?? "unknown reason"}`)}</section>`;
         }
         const manifest = card.manifest;
         const drift = card.drift ? note("warn", card.drift) : "";
         const incoherent =
             card.serving && card.serving.probe !== card.serving.pointer
-                ? note(
+                ? h`${note(
                       "warn",
                       `The pointer and the served revision disagree: current points at ${card.serving.pointer}, the probe answers ${card.serving.probe ?? "nothing"}. Nothing is resumed or repaired automatically; repair from the host with the commands below, then reload this page.`,
-                  ) + managedSiteRecoveryCommands(name, manifest)
+                  )}${managedSiteRecoveryCommands(name, manifest)}`
                 : "";
         const databaseNote = card.database && !card.database.ok ? note("warn", card.database.reason) : "";
         const regenerate =
             card.drift && manifest.owner === "managed"
-                ? `<form method="post" action="${href}/regenerate"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="btn" type="submit"${busy ? " disabled" : ""}>Regenerate generated files</button></form>`
+                ? h`<form method="post" action="${href}/regenerate"><input type="hidden" name="csrf" value="${csrf}"><button class="btn" type="submit"${busy ? h` disabled` : ""}>Regenerate generated files</button></form>`
                 : "";
-        const meta = `<p class="meta"><span>Site <code>${escapeHtml(manifest.siteId)}</code></span><span>Project <code>${escapeHtml(manifest.project)}</code></span><span>Branch <code>${escapeHtml(manifest.deploy.git.ref)}</code></span>${manifest.gateway ? `<span>Gateway <code>127.0.0.1:${manifest.gateway.port}</code></span>` : ""}${manifest.database ? `<span>Database <code>${escapeHtml(manifest.database.engine)}</code> on <code>${escapeHtml(manifest.database.network)}</code></span>` : ""}${manifest.build ? "<span>Composer <code>installed per release</code></span>" : ""}</p>`;
+        const meta = h`<p class="meta"><span>Site <code>${manifest.siteId}</code></span><span>Project <code>${manifest.project}</code></span><span>Branch <code>${manifest.deploy.git.ref}</code></span>${manifest.gateway ? h`<span>Gateway <code>127.0.0.1:${manifest.gateway.port}</code></span>` : ""}${manifest.database ? h`<span>Database <code>${manifest.database.engine}</code> on <code>${manifest.database.network}</code></span>` : ""}${manifest.build ? h`<span>Composer <code>installed per release</code></span>` : ""}</p>`;
         if (!card.baseline) {
-            return (
-                `<section class="card"><h2>Managed site</h2>` +
-                meta +
-                incoherent +
-                drift +
-                databaseNote +
-                managedSiteBackupSection(card, manifest, href, csrf, busy, restoreSnapshot) +
-                managedSiteBackupTriggerSection(card, manifest, name) +
-                managedSiteCiSection(card, manifest, name) +
-                regenerate +
-                note(
-                    "info",
-                    "No release has been published yet. Publish one baseline from the configured branch before starting the site; a deployment always needs a release to return to.",
-                ) +
-                `<form method="post" action="${href}/baseline"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="btn" type="submit"${busy || card.drift ? " disabled" : ""}>Publish baseline ${escapeHtml(manifest.deploy.git.ref)}</button></form>` +
-                `</section>`
-            );
-        }
-        return (
-            `<section class="card"><h2>Managed site</h2>` +
-            meta +
-            incoherent +
-            drift +
-            databaseNote +
-            managedSiteBackupSection(card, manifest, href, csrf, busy, restoreSnapshot) +
-            managedSiteBackupTriggerSection(card, manifest, name) +
-            managedSiteCiSection(card, manifest, name) +
-            regenerate +
-            `<form method="post" action="${href}/deploy"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="btn" type="submit"${busy || card.drift ? " disabled" : ""}>Deploy ${escapeHtml(manifest.deploy.git.ref)}</button></form>` +
-            note(
+            return h`<section class="card"><h2>Managed site</h2>${meta}${incoherent}${drift}${databaseNote}${managedSiteBackupSection(card, manifest, href, csrf, busy, restoreSnapshot)}${managedSiteBackupTriggerSection(card, manifest, name)}${managedSiteCiSection(card, manifest, name)}${regenerate}${note(
                 "info",
-                "Fetches the configured branch into an immutable release, briefly stops the gateway, switches the pointer atomically and recreates the runtime. A failed revision probe rolls back to the verified baseline.",
-            ) +
-            `</section>`
-        );
+                "No release has been published yet. Publish one baseline from the configured branch before starting the site; a deployment always needs a release to return to.",
+            )}<form method="post" action="${href}/baseline"><input type="hidden" name="csrf" value="${csrf}"><button class="btn" type="submit"${busy || card.drift ? h` disabled` : ""}>Publish baseline ${manifest.deploy.git.ref}</button></form></section>`;
+        }
+        return h`<section class="card"><h2>Managed site</h2>${meta}${incoherent}${drift}${databaseNote}${managedSiteBackupSection(card, manifest, href, csrf, busy, restoreSnapshot)}${managedSiteBackupTriggerSection(card, manifest, name)}${managedSiteCiSection(card, manifest, name)}${regenerate}<form method="post" action="${href}/deploy"><input type="hidden" name="csrf" value="${csrf}"><button class="btn" type="submit"${busy || card.drift ? h` disabled` : ""}>Deploy ${manifest.deploy.git.ref}</button></form>${note(
+            "info",
+            "Fetches the configured branch into an immutable release, briefly stops the gateway, switches the pointer atomically and recreates the runtime. A failed revision probe rolls back to the verified baseline.",
+        )}</section>`;
     }
 
     type RolloutReadinessResult = { ok: true; entries: RolloutReadinessView[] } | { ok: false; reason: string };

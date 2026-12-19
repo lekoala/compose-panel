@@ -28,6 +28,8 @@ import { isExplorerHref } from "./database.ts";
 import type { StackRecipe } from "./recipes.ts";
 import { isValidDomain } from "./caddy.ts";
 import { formatBytes } from "./web/format.ts";
+import { mergeAssets, scriptAsset, styleAsset, type Asset } from "./framework/assets.ts";
+import { EMPTY, h, scriptTags, styleLinks, type SafeHtml } from "./framework/html.ts";
 import packageJson from "../package.json";
 import buildInfo from "./build-info.json";
 
@@ -36,44 +38,25 @@ const BUILD_REVISION =
 const VERSION =
     buildInfo.version === "dev" ? `${packageJson.version}-dev${BUILD_REVISION ? ` + ${BUILD_REVISION}` : ""}` : packageJson.version;
 
-export function escapeHtml(value: string): string {
-    return value.replace(/[&<>"']/g, (char) => {
-        switch (char) {
-            case "&":
-                return "&amp;";
-            case "<":
-                return "&lt;";
-            case ">":
-                return "&gt;";
-            case '"':
-                return "&quot;";
-            case "'":
-                return "&#39;";
-            default:
-                return char;
-        }
-    });
-}
-
 /**
  * A small ⓘ for secondary details, kept out of the page until asked for.
  * Native popover: works without JavaScript, on touch and with the keyboard.
  * The browser's top layer escapes clipping ancestors. app.js enhances placement
  * near the button; without it the browser centers the popover. Text is escaped.
  */
-export function infoTip(text: string, label = "More information"): string {
+export function infoTip(text: string, label = "More information"): SafeHtml {
     const id = `info-${crypto.randomUUID()}`;
-    return `<span class="info"><button type="button" popovertarget="${id}" aria-label="${escapeHtml(label)}">i</button><span id="${id}" class="info-body" popover>${escapeHtml(text)}</span></span>`;
+    return h`<span class="info"><button type="button" popovertarget="${id}" aria-label="${label}">i</button><span id="${id}" class="info-body" popover>${text}</span></span>`;
 }
 
 export type NoteKind = "info" | "success" | "warn" | "error";
 
 /** A message box. `text` is escaped; it is never interpreted as markup. */
-export function note(kind: NoteKind, text: string, options: { title?: string; id?: string } = {}): string {
-    const role = kind === "error" ? ` role="alert"` : "";
-    const id = options.id ? ` id="${escapeHtml(options.id)}"` : "";
-    const title = options.title ? `<strong>${escapeHtml(options.title)}</strong> ` : "";
-    return `<div class="note note-${kind}"${id}${role}>${title}${escapeHtml(text)}</div>`;
+export function note(kind: NoteKind, text: string, options: { title?: string; id?: string } = {}): SafeHtml {
+    const role = kind === "error" ? h` role="alert"` : "";
+    const id = options.id ? h` id="${options.id}"` : "";
+    const title = options.title ? h`<strong>${options.title}</strong> ` : "";
+    return h`<div class="note note-${kind}"${id}${role}>${title}${text}</div>`;
 }
 
 /** The primary sections of the panel, in navigation order. */
@@ -133,25 +116,23 @@ const NAV_SECTIONS: readonly [NavSection, string, string][] = [
  * the local search is progressive enhancement. Only names are shown: no
  * state, counter or badge here.
  */
-export function renderSidebar(nav: NavigationOptions): string {
-    const sections = NAV_SECTIONS.map(([key, href, label]) => {
-        const current = key === nav.section ? ` aria-current="page"` : "";
-        return `<a href="${href}"${current}>${escapeHtml(label)}</a>`;
-    }).join("");
+export function renderSidebar(nav: NavigationOptions): SafeHtml {
+    const sections = h`${NAV_SECTIONS.map(([key, href, label]) => {
+        const current = key === nav.section ? h` aria-current="page"` : "";
+        return h`<a href="${href}"${current}>${label}</a>`;
+    })}`;
     const hasStacks = nav.stacks.length > 0;
-    const items = nav.stacks
-        .map((name) => {
-            const current = name === nav.stack;
-            return `<li${current ? ` class="is-current"` : ""}><a href="/stacks/${encodeURIComponent(name)}"${current ? ` aria-current="page"` : ""}>${escapeHtml(name)}</a></li>`;
-        })
-        .join("");
+    const items = h`${nav.stacks.map((name) => {
+        const current = name === nav.stack;
+        return h`<li${current ? h` class="is-current"` : ""}><a href="/stacks/${encodeURIComponent(name)}"${current ? h` aria-current="page"` : ""}>${name}</a></li>`;
+    })}`;
     const search = hasStacks
-        ? `<input type="search" class="nav-search" id="nav-search" placeholder="Filter stacks" aria-label="Filter stacks" autocomplete="off" spellcheck="false" data-nav-search>`
+        ? h`<input type="search" class="nav-search" id="nav-search" placeholder="Filter stacks" aria-label="Filter stacks" autocomplete="off" spellcheck="false" data-nav-search>`
         : "";
     const list = hasStacks
-        ? `<ul class="nav-list" id="nav-list">${items}</ul><p class="nav-empty muted" id="nav-empty" hidden>No stack matches.</p>`
-        : `<p class="nav-empty muted">No stacks yet.</p>`;
-    return `<details class="sidebar">
+        ? h`<ul class="nav-list" id="nav-list">${items}</ul><p class="nav-empty muted" id="nav-empty" hidden>No stack matches.</p>`
+        : h`<p class="nav-empty muted">No stacks yet.</p>`;
+    return h`<details class="sidebar">
 <summary class="sidebar-summary">Navigation</summary>
 <div class="sidebar-body">
 <nav class="nav-sections" aria-label="Sections">${sections}</nav>
@@ -160,25 +141,30 @@ export function renderSidebar(nav: NavigationOptions): string {
 </details>`;
 }
 
-export function documentHtml(title: string, body: string, options: DocumentOptions = {}): string {
-    // 'body' must contain ONLY trusted markup assembled with escapeHtml().
+/** The panel stylesheet, declared once by the document layout. */
+const LAYOUT_ASSETS: readonly Asset[] = [styleAsset("/styles.css")];
+
+export function documentHtml(title: string, content: SafeHtml, options: DocumentOptions = {}): SafeHtml {
+    const scriptAssets = (options.scripts ?? (options.nav ? ["/app.js"] : [])).map(scriptAsset);
+    const assets = mergeAssets(LAYOUT_ASSETS, scriptAssets, content.assets);
     const logout = options.logoutCsrf
-        ? `<div class="session"><form method="post" action="/logout" class="logout"><input type="hidden" name="csrf" value="${escapeHtml(options.logoutCsrf)}"><button type="submit" class="btn btn-quiet">Sign out</button></form></div>`
+        ? h`<div class="session"><form method="post" action="/logout" class="logout"><input type="hidden" name="csrf" value="${options.logoutCsrf}"><button type="submit" class="btn btn-quiet">Sign out</button></form></div>`
         : "";
-    // Every page with navigation needs app.js (drawer sync, stack filter):
-    // default it here so no page can forget it.
-    const scripts = (options.scripts ?? (options.nav ? ["/app.js"] : []))
-        .map((src) => `<script src="${escapeHtml(src)}" defer></script>`)
-        .join("");
-    const timezone = options.timezone ? ` data-timezone="${escapeHtml(options.timezone)}"` : "";
+    const timezone = options.timezone ? h` data-timezone="${options.timezone}"` : "";
     const refresh =
         options.refreshSeconds && options.refreshSeconds > 0
-            ? `<meta http-equiv="refresh" content="${Math.min(Math.floor(options.refreshSeconds), 60)}">`
+            ? h`<meta http-equiv="refresh" content="${Math.min(Math.floor(options.refreshSeconds), 60)}">`
             : "";
-    const content = options.nav
-        ? `<div class="layout"><aside class="sidebar-wrap">${renderSidebar(options.nav)}</aside><main>${body}</main></div>`
-        : `<main>${body}</main>`;
-    return `<!doctype html>
+    const main = h`<main>${content}</main>`;
+    const shell = h`<div class="shell">
+    <header><a href="/" class="brand"><img src="/brand-mark.svg" alt="" width="20" height="20">Compose Panel</a>${logout}</header>
+    ${options.nav ? h`<div class="layout"><aside class="sidebar-wrap">${renderSidebar(options.nav)}</aside>${main}</div>` : main}
+    <footer>Compose Panel ${VERSION}${options.access ? h` · ${options.access}` : ""}</footer>
+  </div>`;
+    const bodyContent = options.bare ? h`<main class="bare">${content}</main>` : shell;
+    // Styles stay in the head; scripts run after the markup is parsed.
+    const scriptBlock = assets.some((asset) => asset.kind !== "style") ? h`\n  ${scriptTags(assets)}` : "";
+    return h`<!doctype html>
 <html lang="en"${timezone}>
 <head>
   <meta charset="utf-8">
@@ -186,49 +172,42 @@ export function documentHtml(title: string, body: string, options: DocumentOptio
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F4F4F2">
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0E0E10">
   ${refresh}
-  <title>${escapeHtml(title)}${options.instanceName ? ` · ${escapeHtml(options.instanceName)}` : ""} · Compose Panel</title>
-  <link rel="stylesheet" href="/styles.css">
+  <title>${title}${options.instanceName ? h` · ${options.instanceName}` : ""} · Compose Panel</title>
+  ${styleLinks(assets)}
   <link id="favicon-svg" rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-  ${scripts}
 </head>
 <body>
-  ${
-      options.bare
-          ? `<main class="bare">${body}</main>`
-          : `<div class="shell">
-    <header><a href="/" class="brand"><img src="/brand-mark.svg" alt="" width="20" height="20">Compose Panel</a>${logout}</header>
-    ${content}
-    <footer>Compose Panel ${escapeHtml(VERSION)}${options.access ? ` · ${escapeHtml(options.access)}` : ""}</footer>
-  </div>`
-  }
+  ${bodyContent}${scriptBlock}
 </body>
 </html>`;
 }
 
 /** A simple page with a heading, a message and a way back. */
-export function messagePage(title: string, message: string, back: { href: string; label: string }, options: DocumentOptions = {}): string {
-    const content = `<h1>${escapeHtml(title)}</h1><p class="lead">${escapeHtml(message)}</p><p><a href="${escapeHtml(back.href)}">${escapeHtml(back.label)}</a></p>`;
-    return documentHtml(title, options.bare ? `<div class="login card">${content}</div>` : content, options);
+export function messagePage(
+    title: string,
+    message: string,
+    back: { href: string; label: string },
+    options: DocumentOptions = {},
+): SafeHtml {
+    const content = h`<h1>${title}</h1><p class="lead">${message}</p><p><a href="${back.href}">${back.label}</a></p>`;
+    return documentHtml(title, options.bare ? h`<div class="login card">${content}</div>` : content, options);
 }
 
-export function loginPage(options: { csrf: string; error?: string | null; instanceName?: string }): string {
+export function loginPage(options: { csrf: string; error?: string | null; instanceName?: string }): SafeHtml {
     const error = options.error ? note("error", options.error) : "";
-    return documentHtml(
-        "Sign in",
-        `<div class="login card">
+    const body = h`<div class="login card">
 <picture><source media="(prefers-color-scheme: dark)" srcset="/icon-boot-on-dark.svg"><img src="/icon-boot-on-light.svg" alt="" width="64" height="64" class="login-mark"></picture>
 <h1>Compose Panel</h1>
 <p class="muted">Sign in to manage your stacks.</p>${error}
 <form method="post" action="/login" class="form">
-  <input type="hidden" name="csrf" value="${escapeHtml(options.csrf)}">
+  <input type="hidden" name="csrf" value="${options.csrf}">
   <label>Username <input name="user" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus></label>
   <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
   <button type="submit" class="btn btn-primary">Sign in</button>
 </form>
-</div>`,
-        { bare: true, instanceName: options.instanceName },
-    );
+</div>`;
+    return documentHtml("Sign in", body, { bare: true, instanceName: options.instanceName });
 }
 
 export interface EditPageOptions {
@@ -265,49 +244,44 @@ export function createStackPage(options: {
     recipes?: readonly StackRecipe[];
     /** The recipe whose prefill is active, if any. */
     recipe?: StackRecipe | null;
-}): string {
+}): SafeHtml {
     const recipes = options.recipes ?? [];
-    const recipeLinks = recipes
-        .map(
-            (entry) =>
-                `<li><a href="/new-stack?recipe=${encodeURIComponent(entry.id)}">${escapeHtml(entry.label)}</a><span class="muted"> — ${escapeHtml(entry.summary)}</span></li>`,
-        )
-        .join("");
+    const recipeLinks = h`${recipes.map(
+        (entry) =>
+            h`<li><a href="/new-stack?recipe=${encodeURIComponent(entry.id)}">${entry.label}</a><span class="muted"> — ${entry.summary}</span></li>`,
+    )}`;
     const recipesSection =
         recipes.length > 0
-            ? `<section class="card recipes"><h2>Start from a recipe</h2><p class="lead">A recipe only pre-fills this form with a reviewed starting point. After creation the stack is ordinary: you own every line, and the panel applies no special lifecycle to it.</p><ul>${recipeLinks}</ul></section>`
+            ? h`<section class="card recipes"><h2>Start from a recipe</h2><p class="lead">A recipe only pre-fills this form with a reviewed starting point. After creation the stack is ordinary: you own every line, and the panel applies no special lifecycle to it.</p><ul>${recipeLinks}</ul></section>`
             : "";
     const recipeNote = options.recipe ? note("warn", options.recipe.note) : "";
-    const recipeField = options.recipe ? `<input type="hidden" name="recipe" value="${escapeHtml(options.recipe.id)}">` : "";
-    return documentHtml(
-        "New stack",
-        `<p class="crumbs"><a href="/">← All stacks</a></p>
+    const recipeField = options.recipe ? h`<input type="hidden" name="recipe" value="${options.recipe.id}">` : "";
+    const body = h`<p class="crumbs"><a href="/">← All stacks</a></p>
 <h1>New stack</h1>
-<p class="lead">Create a folder under <code>${escapeHtml(options.root)}</code> with your Compose file and optional variables. The files are checked before the stack becomes available. Creating a stack does not pull images or start containers.</p>
+<p class="lead">Create a folder under <code>${options.root}</code> with your Compose file and optional variables. The files are checked before the stack becomes available. Creating a stack does not pull images or start containers.</p>
 ${recipeNote}
 ${recipesSection}
 ${options.error ? note("error", options.error) : ""}
 <form method="post" action="/new-stack" class="form edit-form" data-edit-form>
-  <input type="hidden" name="csrf" value="${escapeHtml(options.csrf)}">
+  <input type="hidden" name="csrf" value="${options.csrf}">
   ${recipeField}
   <label>Stack name <span class="hint">Lowercase letters, digits, hyphens and underscores; up to 63 characters. An existing folder cannot be replaced.</span>
-    <input type="text" name="name" value="${escapeHtml(options.name ?? "")}" pattern="[a-z0-9][a-z0-9_-]{0,62}" maxlength="63" autocapitalize="none" spellcheck="false" required autofocus>
+    <input type="text" name="name" value="${options.name ?? ""}" pattern="[a-z0-9][a-z0-9_-]{0,62}" maxlength="63" autocapitalize="none" spellcheck="false" required autofocus>
   </label>
-  <label>compose.yaml <textarea name="compose" rows="24" spellcheck="false" autocapitalize="none" required data-code>${escapeHtml(options.composeSource ?? "")}</textarea></label>
+  <label>compose.yaml <textarea name="compose" rows="24" spellcheck="false" autocapitalize="none" required data-code>${options.composeSource ?? ""}</textarea></label>
   <label>.env <span class="hint">Optional. Leave empty to create only the Compose file. Do not paste secrets into Compose labels.</span>
-    <textarea name="env" rows="10" spellcheck="false" autocapitalize="none" data-sensitive data-code>${escapeHtml(options.envSource ?? "")}</textarea>
+    <textarea name="env" rows="10" spellcheck="false" autocapitalize="none" data-sensitive data-code>${options.envSource ?? ""}</textarea>
   </label>
   <div class="form-actions"><button type="submit" class="btn btn-primary" data-busy-label="Checking and creating…">Check and create stack</button><a href="/" class="btn">Cancel</a></div>
-</form>`,
-        {
-            logoutCsrf: options.csrf,
-            access: options.access,
-            instanceName: options.instanceName,
-            timezone: options.timezone,
-            nav: options.nav,
-            scripts: ["/app.js"],
-        },
-    );
+</form>`;
+    return documentHtml("New stack", body, {
+        logoutCsrf: options.csrf,
+        access: options.access,
+        instanceName: options.instanceName,
+        timezone: options.timezone,
+        nav: options.nav,
+        scripts: ["/app.js"],
+    });
 }
 
 export interface NewSiteDraft {
@@ -340,52 +314,48 @@ export function newSitePage(options: {
     instanceName?: string;
     timezone?: string;
     nav?: NavigationOptions;
-}): string {
+}): SafeHtml {
     const draft = options.draft ?? {};
-    const channels = options.channels
-        .map(
-            (channel) =>
-                `<option value="${escapeHtml(channel.id)}"${channel.id === draft.channel ? " selected" : ""}>${escapeHtml(channel.label)} (${escapeHtml(channel.image)})</option>`,
-        )
-        .join("");
-    const databaseEngines = [
-        ["mariadb", "MariaDB"],
-        ["mysql", "MySQL"],
-        ["postgresql", "PostgreSQL"],
-    ]
-        .map(([id, label]) => `<option value="${id}"${id === draft.databaseEngine ? " selected" : ""}>${label}</option>`)
-        .join("");
-    return documentHtml(
-        "New managed site",
-        `<p class="crumbs"><a href="/">← All stacks</a></p>
+    const channels = h`${options.channels.map(
+        (channel) =>
+            h`<option value="${channel.id}"${channel.id === draft.channel ? h` selected` : ""}>${channel.label} (${channel.image})</option>`,
+    )}`;
+    const databaseEngines = h`${(
+        [
+            ["mariadb", "MariaDB"],
+            ["mysql", "MySQL"],
+            ["postgresql", "PostgreSQL"],
+        ] as const
+    ).map(([id, label]) => h`<option value="${id}"${id === draft.databaseEngine ? h` selected` : ""}>${label}</option>`)}`;
+    const body = h`<p class="crumbs"><a href="/">← All stacks</a></p>
 <h1>New managed site</h1>
-<p class="lead">Create one PHP site under <code>${escapeHtml(options.root)}</code> from a fixed runtime profile. The panel writes a trusted <code>compose-panel-site.json</code>, a generated Compose file and an approved gateway configuration. It does not fetch code, pull an image or start a container: publish the first release, then start the site.</p>
+<p class="lead">Create one PHP site under <code>${options.root}</code> from a fixed runtime profile. The panel writes a trusted <code>compose-panel-site.json</code>, a generated Compose file and an approved gateway configuration. It does not fetch code, pull an image or start a container: publish the first release, then start the site.</p>
 ${options.error ? note("error", options.error) : ""}
 <form method="post" action="/new-site" class="form">
-  <input type="hidden" name="csrf" value="${escapeHtml(options.csrf)}">
+  <input type="hidden" name="csrf" value="${options.csrf}">
   <label>Folder name <span class="hint">Lowercase letters, digits, hyphens and underscores; up to 63 characters. An existing folder is never replaced.</span>
-    <input type="text" name="name" value="${escapeHtml(draft.name ?? "")}" pattern="[a-z0-9][a-z0-9_-]{0,62}" maxlength="63" autocapitalize="none" spellcheck="false" required autofocus>
+    <input type="text" name="name" value="${draft.name ?? ""}" pattern="[a-z0-9][a-z0-9_-]{0,62}" maxlength="63" autocapitalize="none" spellcheck="false" required autofocus>
   </label>
   <label>Site ID <span class="hint">Opaque and immutable; defaults to the folder name. Changing a domain never moves the site data.</span>
-    <input type="text" name="siteId" value="${escapeHtml(draft.siteId ?? "")}" pattern="[a-z0-9][a-z0-9-]{2,63}" maxlength="64" autocapitalize="none" spellcheck="false">
+    <input type="text" name="siteId" value="${draft.siteId ?? ""}" pattern="[a-z0-9][a-z0-9-]{2,63}" maxlength="64" autocapitalize="none" spellcheck="false">
   </label>
   <label>Compose project <span class="hint">Exact project name; defaults to the folder name. It is never inferred later from the folder.</span>
-    <input type="text" name="project" value="${escapeHtml(draft.project ?? "")}" pattern="[a-z0-9][a-z0-9_-]{0,62}" maxlength="63" autocapitalize="none" spellcheck="false">
+    <input type="text" name="project" value="${draft.project ?? ""}" pattern="[a-z0-9][a-z0-9_-]{0,62}" maxlength="63" autocapitalize="none" spellcheck="false">
   </label>
   <label>Gateway loopback port <span class="hint">Reserved managed-site range 41000-41999. Keep it stable across releases; detach any domain before changing it.</span>
-    <input type="number" name="port" value="${escapeHtml(draft.port ?? "")}" min="41000" max="41999" step="1" inputmode="numeric" required>
+    <input type="number" name="port" value="${draft.port ?? ""}" min="41000" max="41999" step="1" inputmode="numeric" required>
   </label>
   <label>Runtime channel
     <select name="channel" required><option value="">Choose a pinned channel…</option>${channels}</select>
   </label>
   <label>Git URL <span class="hint">Public HTTPS or a private SSH URL. No password or token in the URL.</span>
-    <input type="url" name="gitUrl" value="${escapeHtml(draft.gitUrl ?? "")}" maxlength="2048" autocapitalize="none" spellcheck="false" required>
+    <input type="url" name="gitUrl" value="${draft.gitUrl ?? ""}" maxlength="2048" autocapitalize="none" spellcheck="false" required>
   </label>
   <label>Branch <span class="hint">Fully qualified, for example refs/heads/main. A short name or a wildcard is refused.</span>
-    <input type="text" name="gitRef" value="${escapeHtml(draft.gitRef ?? "refs/heads/main")}" maxlength="255" autocapitalize="none" spellcheck="false" required>
+    <input type="text" name="gitRef" value="${draft.gitRef ?? "refs/heads/main"}" maxlength="255" autocapitalize="none" spellcheck="false" required>
   </label>
   <label>Persistent paths <span class="hint">Optional, one per line. Each path must stay below <code>shared/</code>; it is mounted writable into PHP only.</span>
-    <textarea name="paths" rows="4" spellcheck="false" autocapitalize="none">${escapeHtml(draft.paths ?? "")}</textarea>
+    <textarea name="paths" rows="4" spellcheck="false" autocapitalize="none">${draft.paths ?? ""}</textarea>
   </label>
   <fieldset>
     <legend>Existing database <span class="hint">Optional. The panel joins the declared external network but never connects to the database, stores a credential or runs SQL.</span></legend>
@@ -393,27 +363,26 @@ ${options.error ? note("error", options.error) : ""}
       <select name="databaseEngine"><option value="">No database</option>${databaseEngines}</select>
     </label>
     <label>External network <span class="hint">Exact name of the operator-managed network shared with the database. Leave empty when no database is attached.</span>
-      <input type="text" name="databaseNetwork" value="${escapeHtml(draft.databaseNetwork ?? "")}" maxlength="128" pattern="[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}" autocapitalize="none" spellcheck="false">
+      <input type="text" name="databaseNetwork" value="${draft.databaseNetwork ?? ""}" maxlength="128" pattern="[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}" autocapitalize="none" spellcheck="false">
     </label>
     <p class="hint">Before starting the site, provision <code>site/private/database.env</code> with the application's variables, owned by the panel account and mode <code>0600</code>. The panel checks the file but never reads its values.</p>
   </fieldset>
-  <p><label><input type="checkbox" name="composer" value="on"${draft.composer ? " checked" : ""}> Install Composer dependencies in each release</label></p>
+  <p><label><input type="checkbox" name="composer" value="on"${draft.composer ? h` checked` : ""}> Install Composer dependencies in each release</label></p>
   <p class="hint">Optional. The repository must commit <code>composer.lock</code> and declare <code>config.platform.php</code> for the channel. Dependencies are installed in a disposable container with no scripts, plugins, secrets or Docker socket.</p>
   <div class="form-actions">
     <button type="submit" formaction="/new-site/preview" class="btn">Preview files</button>
     <button type="submit" class="btn btn-primary" data-busy-label="Creating…">Create site</button>
     <a href="/" class="btn">Cancel</a>
   </div>
-</form>`,
-        {
-            logoutCsrf: options.csrf,
-            access: options.access,
-            instanceName: options.instanceName,
-            timezone: options.timezone,
-            nav: options.nav,
-            scripts: ["/app.js"],
-        },
-    );
+</form>`;
+    return documentHtml("New managed site", body, {
+        logoutCsrf: options.csrf,
+        access: options.access,
+        instanceName: options.instanceName,
+        timezone: options.timezone,
+        nav: options.nav,
+        scripts: ["/app.js"],
+    });
 }
 
 export function newSitePreviewPage(options: {
@@ -427,8 +396,8 @@ export function newSitePreviewPage(options: {
     instanceName?: string;
     timezone?: string;
     nav?: NavigationOptions;
-}): string {
-    const hidden = (
+}): SafeHtml {
+    const hidden = h`${(
         [
             ["name", options.draft.name],
             ["siteId", options.draft.siteId],
@@ -441,99 +410,89 @@ export function newSitePreviewPage(options: {
             ["databaseNetwork", options.draft.databaseNetwork],
             ["composer", options.draft.composer ? "on" : ""],
         ] as const
-    )
-        .map(([name, value]) => `<input type="hidden" name="${name}" value="${escapeHtml(value)}">`)
-        .join("");
-    return documentHtml(
-        "Preview managed site",
-        `<p class="crumbs"><a href="/new-site">← New managed site</a></p>
+    ).map(([name, value]) => h`<input type="hidden" name="${name}" value="${value}">`)}`;
+    const body = h`<p class="crumbs"><a href="/new-site">← New managed site</a></p>
 <h1>Preview managed site</h1>
 <p class="lead">Nothing has been written. Check the trusted manifest and the generated files; creating the site writes exactly these bytes and validates the Compose file in its final folder.</p>
 ${note("info", "After creation, publish the first release before starting the site. The gateway is bound to 127.0.0.1 and is not exposed until you attach a domain.")}
-<dl class="meta"><dt>Folder</dt><dd><code>${escapeHtml(options.draft.name)}</code></dd><dt>Site</dt><dd><code>${escapeHtml(options.draft.siteId)}</code></dd><dt>Project</dt><dd><code>${escapeHtml(options.draft.project)}</code></dd><dt>Gateway</dt><dd><code>127.0.0.1:${escapeHtml(options.draft.port)}</code></dd><dt>Database</dt><dd>${options.draft.databaseEngine ? `${escapeHtml(options.draft.databaseEngine)} on <code>${escapeHtml(options.draft.databaseNetwork)}</code>` : "not attached"}</dd><dt>Composer</dt><dd>${options.draft.composer ? "installed in each release" : "not used"}</dd></dl>
+<dl class="meta"><dt>Folder</dt><dd><code>${options.draft.name}</code></dd><dt>Site</dt><dd><code>${options.draft.siteId}</code></dd><dt>Project</dt><dd><code>${options.draft.project}</code></dd><dt>Gateway</dt><dd><code>127.0.0.1:${options.draft.port}</code></dd><dt>Database</dt><dd>${options.draft.databaseEngine ? h`${options.draft.databaseEngine} on <code>${options.draft.databaseNetwork}</code>` : "not attached"}</dd><dt>Composer</dt><dd>${options.draft.composer ? "installed in each release" : "not used"}</dd></dl>
 <h2>compose-panel-site.json</h2>
-<pre class="output">${escapeHtml(options.manifestSource)}</pre>
+<pre class="output">${options.manifestSource}</pre>
 <h2>compose.yaml</h2>
-<pre class="output">${escapeHtml(options.compose)}</pre>
+<pre class="output">${options.compose}</pre>
 <h2>generated/nginx-site.conf</h2>
-<pre class="output">${escapeHtml(options.gateway)}</pre>
+<pre class="output">${options.gateway}</pre>
 <h2>generated/opcache.ini</h2>
-<pre class="output">${escapeHtml(options.opcache)}</pre>
+<pre class="output">${options.opcache}</pre>
 <form method="post" action="/new-site" class="form">
-  <input type="hidden" name="csrf" value="${escapeHtml(options.csrf)}">
+  <input type="hidden" name="csrf" value="${options.csrf}">
   ${hidden}
-  <textarea name="paths" hidden>${escapeHtml(options.draft.paths)}</textarea>
+  <textarea name="paths" hidden>${options.draft.paths}</textarea>
   <div class="form-actions">
     <button type="submit" class="btn btn-primary" data-busy-label="Creating…">Create site</button>
     <a href="/new-site" class="btn">Cancel</a>
   </div>
-</form>`,
-        {
-            logoutCsrf: options.csrf,
-            access: options.access,
-            instanceName: options.instanceName,
-            timezone: options.timezone,
-            nav: options.nav,
-            scripts: ["/app.js"],
-        },
-    );
+</form>`;
+    return documentHtml("Preview managed site", body, {
+        logoutCsrf: options.csrf,
+        access: options.access,
+        instanceName: options.instanceName,
+        timezone: options.timezone,
+        nav: options.nav,
+        scripts: ["/app.js"],
+    });
 }
 
-function backupsSection(name: string, csrf: string, backups: EditPageOptions["backups"]): string {
-    const head = `<section class="card"><h2>Backups</h2>`;
+function backupsSection(name: string, csrf: string, backups: EditPageOptions["backups"]): SafeHtml {
+    const head = h`<section class="card"><h2>Backups</h2>`;
     if (backups === null)
-        return `${head}${note("warn", "The backup folder could not be read, so backups are not listed. Saving still makes a backup or reports why it cannot.")}</section>`;
+        return h`${head}${note("warn", "The backup folder could not be read, so backups are not listed. Saving still makes a backup or reports why it cannot.")}</section>`;
     const policy = `The panel keeps the ${backups.retain} most recent backups of each file and deletes older ones after a save.`;
-    if (backups.count === 0) return `${head}<p class="muted">No backups yet. ${escapeHtml(policy)}</p></section>`;
+    if (backups.count === 0) return h`${head}<p class="muted">No backups yet. ${policy}</p></section>`;
     const files = backups.count === 1 ? "1 backup" : `${backups.count} backups`;
-    return (
-        `${head}<p class="muted">${files} (${escapeHtml(formatBytes(backups.bytes))}) in <code>.compose-panel/backups/${escapeHtml(name)}/</code>. ${escapeHtml(policy)}</p>` +
-        `<details class="confirm"><summary><span class="btn btn-danger">Delete all backups…</span></summary>` +
-        `<div class="confirm-panel">${note("warn", "Previous versions of the Compose file and .env of this stack are deleted for good. The current files are not affected. Click the button above again to cancel.")}` +
-        `<form method="post" action="/stacks/${encodeURIComponent(name)}/backups/purge"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}">` +
-        `<button type="submit" class="btn btn-danger" data-busy-label="Deleting…">Yes, delete ${files}</button></form></div></details></section>`
-    );
+    return h`${head}<p class="muted">${files} (${formatBytes(backups.bytes)}) in <code>.compose-panel/backups/${name}/</code>. ${policy}</p>
+        <details class="confirm"><summary><span class="btn btn-danger">Delete all backups…</span></summary>
+        <div class="confirm-panel">${note("warn", "Previous versions of the Compose file and .env of this stack are deleted for good. The current files are not affected. Click the button above again to cancel.")}
+        <form method="post" action="/stacks/${encodeURIComponent(name)}/backups/purge"><input type="hidden" name="csrf" value="${csrf}">
+        <button type="submit" class="btn btn-danger" data-busy-label="Deleting…">Yes, delete ${files}</button></form></div></details></section>`;
 }
 
-export function editPage(options: EditPageOptions): string {
+export function editPage(options: EditPageOptions): SafeHtml {
     const error = options.error ? note("error", options.error.message, { title: options.error.title }) : "";
     const notice = options.notice ? note(options.notice.kind, options.notice.text) : "";
     const stackHref = `/stacks/${encodeURIComponent(options.name)}`;
     const envHint = options.envExists
         ? "Variables for this stack. Values are secret: they are never logged and are hidden from error messages."
         : "This stack has no .env file. One is created only if you type something here.";
-    return documentHtml(
-        `Edit ${options.name}`,
-        `<p class="crumbs"><a href="${stackHref}">← ${escapeHtml(options.name)}</a></p>
+    const body = h`<p class="crumbs"><a href="${stackHref}">← ${options.name}</a></p>
 <h1>Edit files</h1>
 <p class="lead">Changes are checked with <code>docker compose config</code> before anything is written. If the check fails, nothing changes on disk. Each save keeps a backup of the previous version. Saving does <strong>not</strong> restart anything: use <em>Up</em> on the stack page to apply the changes.</p>
 ${error}${notice}
 <form method="post" action="${stackHref}/edit" class="form edit-form" data-edit-form>
-  <input type="hidden" name="csrf" value="${escapeHtml(options.csrf)}">
-  <input type="hidden" name="composeHash" value="${escapeHtml(options.composeHash)}">
-  <input type="hidden" name="envHash" value="${escapeHtml(options.envHash)}">
+  <input type="hidden" name="csrf" value="${options.csrf}">
+  <input type="hidden" name="composeHash" value="${options.composeHash}">
+  <input type="hidden" name="envHash" value="${options.envHash}">
   <input type="hidden" name="envExists" value="${options.envExists ? "1" : "0"}">
-  <label>${escapeHtml(options.composeFilename)}
-    <textarea name="compose" rows="24" spellcheck="false" autocapitalize="none" required data-code>${escapeHtml(options.composeSource)}</textarea>
+  <label>${options.composeFilename}
+    <textarea name="compose" rows="24" spellcheck="false" autocapitalize="none" required data-code>${options.composeSource}</textarea>
   </label>
-  <label>.env <span class="hint">${escapeHtml(envHint)}</span>
-    <textarea name="env" rows="12" spellcheck="false" autocapitalize="none" data-sensitive data-code>${escapeHtml(options.envSource)}</textarea>
+  <label>.env <span class="hint">${envHint}</span>
+    <textarea name="env" rows="12" spellcheck="false" autocapitalize="none" data-sensitive data-code>${options.envSource}</textarea>
   </label>
   <div class="form-actions">
     <button type="submit" class="btn btn-primary" data-busy-label="Checking and saving…">Check and save</button>
     <a href="${stackHref}" class="btn">Cancel</a>
   </div>
     </form>
-${backupsSection(options.name, options.csrf, options.backups)}`,
-        {
-            logoutCsrf: options.csrf,
-            access: options.access,
-            instanceName: options.instanceName,
-            timezone: options.timezone,
-            scripts: ["/app.js"],
-            nav: options.nav,
-        },
-    );
+${backupsSection(options.name, options.csrf, options.backups)}`;
+    return documentHtml(`Edit ${options.name}`, body, {
+        logoutCsrf: options.csrf,
+        access: options.access,
+        instanceName: options.instanceName,
+        timezone: options.timezone,
+        scripts: ["/app.js"],
+        nav: options.nav,
+    });
 }
 
 const STATE_LABELS: Record<string, string> = {
@@ -544,27 +503,27 @@ const STATE_LABELS: Record<string, string> = {
 };
 
 /** Declared deployment owner: informational, never a trust or permission signal. */
-export function managedByBadge(owner: string | null): string {
-    return owner ? `<span class="state state-managed">Managed by ${escapeHtml(owner)}</span>` : "";
+export function managedByBadge(owner: string | null): SafeHtml {
+    return owner ? h`<span class="state state-managed">Managed by ${owner}</span>` : EMPTY;
 }
 
-export function stateBadge(state: string): string {
-    return `<span class="state state-${escapeHtml(state)}">${escapeHtml(STATE_LABELS[state] ?? state)}</span>`;
+export function stateBadge(state: string): SafeHtml {
+    return h`<span class="state state-${state}">${STATE_LABELS[state] ?? state}</span>`;
 }
 
 /** Badge for a single container as reported by `docker compose ps`. */
-function serviceBadge(service: ComposeService): string {
+function serviceBadge(service: ComposeService): SafeHtml {
     const state = service.state.toLowerCase();
     if (state === "exited") {
         // An init job that exited 0 is finished, not broken. A non-zero code is
         // not necessarily a crash either: `docker stop` itself yields 137/143.
         const done = service.exitCode === 0;
         const label = service.exitCode === null ? "Exited" : `Exited (code ${service.exitCode})`;
-        return `<span class="state ${done ? "state-done" : "state-stopped"}">${escapeHtml(label)}</span>`;
+        return h`<span class="state ${done ? "state-done" : "state-stopped"}">${label}</span>`;
     }
     const cls = state === "running" ? "state-running" : state === "restarting" || state === "dead" ? "state-failed" : "state-stopped";
     const label = state.charAt(0).toUpperCase() + state.slice(1);
-    return `<span class="state ${cls}">${escapeHtml(label)}</span>`;
+    return h`<span class="state ${cls}">${label}</span>`;
 }
 
 const HEALTH_LABELS: Record<string, string> = { healthy: "Healthy", unhealthy: "Unhealthy", starting: "Starting" };
@@ -573,67 +532,61 @@ const HEALTH_LABELS: Record<string, string> = { healthy: "Healthy", unhealthy: "
  * Health is Docker's own check result, a separate badge next to the run-state
  * badge (never merged into it). Nothing is shown without a health check.
  */
-function healthBadge(health: string | null): string {
-    if (!health) return "";
+function healthBadge(health: string | null): SafeHtml {
+    if (!health) return EMPTY;
     const key = health.toLowerCase();
     const cls = key === "healthy" ? "state-done" : key === "unhealthy" ? "state-failed" : "state-stopped";
-    return `<span class="state ${cls}" title="Docker health check">${escapeHtml(HEALTH_LABELS[key] ?? health)}</span>`;
+    return h`<span class="state ${cls}" title="Docker health check">${HEALTH_LABELS[key] ?? health}</span>`;
 }
 
 /**
  * Stack-level health marker, kept apart from the run-state badge: a container
  * can be Running while Docker's health check fails. Empty when nothing is wrong.
  */
-export function healthSummaryBadge(services: ComposeService[]): string {
+export function healthSummaryBadge(services: ComposeService[]): SafeHtml {
     const count = (value: string) => services.filter((service) => (service.health ?? "").toLowerCase() === value).length;
     const unhealthy = count("unhealthy");
-    if (unhealthy > 0) return `<span class="state state-failed">Health: ${unhealthy} unhealthy</span>`;
+    if (unhealthy > 0) return h`<span class="state state-failed">Health: ${unhealthy} unhealthy</span>`;
     const starting = count("starting");
-    if (starting > 0) return `<span class="state state-stopped">Health: ${starting} starting</span>`;
-    return "";
+    if (starting > 0) return h`<span class="state state-stopped">Health: ${starting} starting</span>`;
+    return EMPTY;
 }
 
 function versionText(version: ImageVersion): string {
     return version.version ?? (version.created ? `built ${version.created}` : (version.digest ?? "unknown version"));
 }
 
-export function deploymentSection(deployed: DeployedImage[] = [], declared?: DeclaredMetadata | null, showDeployed = true): string {
-    const link = (value: string): string => {
+export function deploymentSection(deployed: DeployedImage[] = [], declared?: DeclaredMetadata | null, showDeployed = true): SafeHtml {
+    const link = (value: string): SafeHtml => {
         const href = metadataUrl(value);
-        return href
-            ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(value)} ↗</a>`
-            : escapeHtml(value);
+        return href ? h`<a href="${href}" target="_blank" rel="noopener noreferrer">${value} ↗</a>` : h`${value}`;
     };
-    const field = (label: string, value: string | null, url = false): string =>
-        value ? `<dt>${escapeHtml(label)}</dt><dd>${url ? link(value) : `<code>${escapeHtml(value)}</code>`}</dd>` : "";
-    const images = deployed
-        .map(
-            (image) => `<article><h3>${escapeHtml(image.service)} <small>${escapeHtml(image.container)}</small></h3><dl>
+    const field = (label: string, value: string | null, url = false): SafeHtml =>
+        value ? h`<dt>${label}</dt><dd>${url ? link(value) : h`<code>${value}</code>`}</dd>` : EMPTY;
+    const images = h`${deployed.map(
+        (image) => h`<article><h3>${image.service} <small>${image.container}</small></h3><dl>
 ${field("Version", image.version)}${field("Revision", image.revision)}${field("Source", image.source, true)}${field("Image ID", image.imageId)}
-${image.digests.map((digest) => field("Repository digest", digest)).join("")}</dl></article>`,
-        )
-        .join("");
-    const labels = Object.entries(declared ?? {})
-        .map(([service, values]) => {
-            const fields = Object.entries(values)
-                .map(([key, value]) => field(key.slice(6), value, key.endsWith(".url") || key === "stack.source"))
-                .join("");
-            return fields ? `<article><h3>${escapeHtml(service)}</h3><dl>${fields}</dl></article>` : "";
-        })
-        .join("");
-    const declaredBlock = labels
-        ? `<details><summary>Declared Compose metadata</summary><p class="muted">Resolved labels from the current Compose file. These may differ from the deployed containers.</p>${labels}</details>`
-        : "";
-    const warning =
+${image.digests.map((digest) => field("Repository digest", digest))}</dl></article>`,
+    )}`;
+    const labels = h`${Object.entries(declared ?? {}).map(([service, values]) => {
+        const fields = h`${Object.entries(values).map(([key, value]) => field(key.slice(6), value, key.endsWith(".url") || key === "stack.source"))}`;
+        return fields.markup ? h`<article><h3>${service}</h3><dl>${fields}</dl></article>` : "";
+    })}`;
+    const declaredBlock: SafeHtml = labels.markup
+        ? h`<details><summary>Declared Compose metadata</summary><p class="muted">Resolved labels from the current Compose file. These may differ from the deployed containers.</p>${labels}</details>`
+        : EMPTY;
+    const warning: SafeHtml =
         declared === null
             ? note("warn", "Declared Compose metadata could not be read. Check the Compose file, .env and Docker availability.")
-            : "";
-    if (!showDeployed && !declaredBlock && !warning) return "";
+            : EMPTY;
+    if (!showDeployed && !declaredBlock.markup && !warning.markup) return EMPTY;
     const heading = showDeployed ? "Deployed version" : "Deployment metadata";
-    const deployedBlock = showDeployed
-        ? images || `<p class="muted">Deployed image metadata is unavailable. No version is inferred from an image tag.</p>`
-        : "";
-    return `<section class="card deployment"><h2>${heading}</h2>${deployedBlock}${warning}${declaredBlock}</section>`;
+    const deployedBlock: SafeHtml = showDeployed
+        ? images.markup
+            ? images
+            : h`<p class="muted">Deployed image metadata is unavailable. No version is inferred from an image tag.</p>`
+        : EMPTY;
+    return h`<section class="card deployment"><h2>${heading}</h2>${deployedBlock}${warning}${declaredBlock}</section>`;
 }
 
 /**
@@ -647,21 +600,20 @@ ${image.digests.map((digest) => field("Repository digest", digest)).join("")}</d
 export function databaseSection(
     explorer: { url: string; label: string | null; query: Record<string, string> } | null,
     error: string | null = null,
-): string {
+): SafeHtml {
     if (!explorer) {
-        return error ? `<section class="card database"><h2>Database</h2>${note("warn", error)}</section>` : "";
+        return error ? h`<section class="card database"><h2>Database</h2>${note("warn", error)}</section>` : EMPTY;
     }
     const link = isExplorerHref(explorer.url)
-        ? `<p><a class="btn" href="${escapeHtml(explorer.url)}" target="_blank" rel="noopener noreferrer">Explore the database ↗</a></p>`
+        ? h`<p><a class="btn" href="${explorer.url}" target="_blank" rel="noopener noreferrer">Explore the database ↗</a></p>`
         : note("warn", "The configured database explorer URL is not valid, so no link is shown.");
     const context = [
-        explorer.label ? escapeHtml(explorer.label) : "",
-        ...Object.entries(explorer.query).map(([key, value]) => `<code>${escapeHtml(key)}=${escapeHtml(value)}</code>`),
-    ]
-        .filter(Boolean)
-        .join(" · ");
-    const meta = context ? `<p class="meta">${context}</p>` : "";
-    return `<section class="card database"><h2>Database</h2>${meta}${link}</section>`;
+        explorer.label ? h`${explorer.label}` : "",
+        ...Object.entries(explorer.query).map(([key, value]) => h`<code>${key}=${value}</code>`),
+    ].filter((item): item is SafeHtml => item !== "");
+    const meta =
+        context.length > 0 ? h`<p class="meta">${context.flatMap((item, index) => (index === 0 ? [item] : [" · ", item]))}</p>` : "";
+    return h`<section class="card database"><h2>Database</h2>${meta}${link}</section>`;
 }
 
 /** A domain the helper reports as attached to a stack (ADR 0030). */
@@ -711,87 +663,81 @@ export interface DomainsSectionOptions {
  * a read-only card instead of the forms. Every dynamic value is escaped; the
  * domain link is only built for a strictly valid domain.
  */
-export function domainsSection(options: DomainsSectionOptions): string {
+export function domainsSection(options: DomainsSectionOptions): SafeHtml {
     const { stackName, csrf, services, owner, attached, statusError, socketReady, preview, confirmDetach } = options;
     const published = options.published ?? null;
     const href = `/stacks/${encodeURIComponent(stackName)}`;
     const list =
         attached.length === 0
-            ? `<p class="muted">No domains attached.</p>`
-            : `<ul class="domains-list">${attached
-                  .map((site) => {
-                      const open = isValidDomain(site.domain)
-                          ? `<a href="https://${escapeHtml(site.domain)}" target="_blank" rel="noopener noreferrer">${escapeHtml(site.domain)} ↗</a>`
-                          : `<code>${escapeHtml(site.domain)}</code>`;
-                      const detach =
-                          !owner && socketReady
-                              ? confirmDetach === site.domain
-                                  ? `<form method="post" action="${href}/domains/detach" class="form inline-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="domain" value="${escapeHtml(site.domain)}"><input type="hidden" name="confirm" value="1"><button type="submit" class="btn btn-danger">Confirm detach</button> <a href="${href}" class="btn">Cancel</a></form>`
-                                  : `<form method="post" action="${href}/domains/detach" class="form inline-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="domain" value="${escapeHtml(site.domain)}"><button type="submit" class="btn">Detach</button></form>`
-                              : "";
-                      return `<li>${open} <span class="meta"><code>${escapeHtml(site.service)}</code> · <code>127.0.0.1:${escapeHtml(String(site.port))}</code></span>${detach}</li>`;
-                  })
-                  .join("")}</ul>`;
+            ? h`<p class="muted">No domains attached.</p>`
+            : h`<ul class="domains-list">${attached.map((site) => {
+                  const open = isValidDomain(site.domain)
+                      ? h`<a href="https://${site.domain}" target="_blank" rel="noopener noreferrer">${site.domain} ↗</a>`
+                      : h`<code>${site.domain}</code>`;
+                  const detach =
+                      !owner && socketReady
+                          ? confirmDetach === site.domain
+                              ? h`<form method="post" action="${href}/domains/detach" class="form inline-form"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="domain" value="${site.domain}"><input type="hidden" name="confirm" value="1"><button type="submit" class="btn btn-danger">Confirm detach</button> <a href="${href}" class="btn">Cancel</a></form>`
+                              : h`<form method="post" action="${href}/domains/detach" class="form inline-form"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="domain" value="${site.domain}"><button type="submit" class="btn">Detach</button></form>`
+                          : "";
+                  return h`<li>${open} <span class="meta"><code>${site.service}</code> · <code>127.0.0.1:${String(site.port)}</code></span>${detach}</li>`;
+              })}</ul>`;
     const status = statusError ? note("warn", statusError) : "";
     if (owner) {
-        return `<section class="card domains"><h2>Domains</h2>${note("info", `Routing for this stack is managed externally (${owner}). Domains are shown here for information only and cannot be attached from this panel.`)}${status}${list}</section>`;
+        return h`<section class="card domains"><h2>Domains</h2>${note("info", `Routing for this stack is managed externally (${owner}). Domains are shown here for information only and cannot be attached from this panel.`)}${status}${list}</section>`;
     }
     const explanation = socketReady
-        ? `<p class="muted">Attaching validates the service and port, publishes the Caddy file and reloads Caddy. Only TCP ports bound to 127.0.0.1 are eligible. DNS and HTTPS are not checked by the panel.</p>`
+        ? h`<p class="muted">Attaching validates the service and port, publishes the Caddy file and reloads Caddy. Only TCP ports bound to 127.0.0.1 are eligible. DNS and HTTPS are not checked by the panel.</p>`
         : note(
               "info",
               "Preview only: the helper is not configured, so nothing can be attached. See the deployment guide to enable domain management.",
           );
-    const serviceOptions = services.map((name) => `<option value="${escapeHtml(name)}">`).join("");
+    const serviceOptions = h`${services.map((name) => h`<option value="${name}">`)}`;
     // Only the Attach submitter sends the CSRF token, keeping it out of GET preview URLs.
     const attachButton = socketReady
-        ? `<button type="submit" class="btn btn-primary" name="csrf" value="${escapeHtml(csrf)}">Attach domain</button>`
+        ? h`<button type="submit" class="btn btn-primary" name="csrf" value="${csrf}">Attach domain</button>`
         : "";
-    const required = socketReady ? " required" : "";
-    const form = `<form method="${socketReady ? "post" : "get"}" action="${socketReady ? `${href}/domains/attach` : href}" class="form domains-form">
-        <label>Domain <input type="text" name="${socketReady ? "domain" : "caddyDomain"}" value="${escapeHtml(preview.domain)}" placeholder="app.example.com" autocomplete="off" spellcheck="false"${required}></label>
-        <label>Target service <input type="text" name="${socketReady ? "service" : "caddyService"}" value="${escapeHtml(preview.service)}" placeholder="web" list="caddy-services" autocomplete="off" spellcheck="false"${required}><datalist id="caddy-services">${serviceOptions}</datalist></label>
-        <label>Local upstream port <input type="text" name="${socketReady ? "port" : "caddyPort"}" value="${escapeHtml(preview.port)}" placeholder="8080" list="caddy-ports" autocomplete="off" spellcheck="false" inputmode="numeric"${required}>${portOptions("caddy-ports", published)}</label>
+    const required = socketReady ? h` required` : "";
+    const form = h`<form method="${socketReady ? "post" : "get"}" action="${socketReady ? `${href}/domains/attach` : href}" class="form domains-form">
+        <label>Domain <input type="text" name="${socketReady ? "domain" : "caddyDomain"}" value="${preview.domain}" placeholder="app.example.com" autocomplete="off" spellcheck="false"${required}></label>
+        <label>Target service <input type="text" name="${socketReady ? "service" : "caddyService"}" value="${preview.service}" placeholder="web" list="caddy-services" autocomplete="off" spellcheck="false"${required}><datalist id="caddy-services">${serviceOptions}</datalist></label>
+        <label>Local upstream port <input type="text" name="${socketReady ? "port" : "caddyPort"}" value="${preview.port}" placeholder="8080" list="caddy-ports" autocomplete="off" spellcheck="false" inputmode="numeric"${required}>${portOptions("caddy-ports", published)}</label>
         <div class="form-actions">${attachButton}<button type="submit" class="btn" formmethod="get" formaction="${href}" formnovalidate>Preview configuration</button></div>
     </form>`;
     const output = preview.error
         ? note("warn", preview.error)
         : preview.file
-          ? `<details open><summary>Generated Caddy configuration</summary><pre class="output">${escapeHtml(preview.file)}</pre></details>`
+          ? h`<details open><summary>Generated Caddy configuration</summary><pre class="output">${preview.file}</pre></details>`
           : "";
-    return `<section class="card domains"><h2>Domains</h2>${status}${list}${publishedPorts(published)}${socketReady ? "" : explanation}${form}${socketReady ? explanation : ""}${output}</section>`;
+    return h`<section class="card domains"><h2>Domains</h2>${status}${list}${publishedPorts(published)}${socketReady ? "" : explanation}${form}${socketReady ? explanation : ""}${output}</section>`;
 }
 
 /** Eligible host ports as suggestions for the port field. */
-function portOptions(id: string, published: PublishedUpstream[] | null): string {
+function portOptions(id: string, published: PublishedUpstream[] | null): SafeHtml {
     const eligible = (published ?? []).filter((entry) => entry.eligible);
-    if (eligible.length === 0) return "";
-    const options = eligible
-        .map((entry) => `<option value="${entry.port}" label="${escapeHtml(`${entry.service} → ${entry.container}`)}">`)
-        .join("");
-    return `<datalist id="${id}">${options}</datalist>`;
+    if (eligible.length === 0) return EMPTY;
+    const options = h`${eligible.map((entry) => h`<option value="${entry.port}" label="${entry.service} → ${entry.container}">`)}`;
+    return h`<datalist id="${id}">${options}</datalist>`;
 }
 
 /**
  * What the running containers publish, so the right host port can be picked:
  * the host side (not the container side) and only on 127.0.0.1.
  */
-function publishedPorts(published: PublishedUpstream[] | null): string {
-    if (published === null) return "";
+function publishedPorts(published: PublishedUpstream[] | null): SafeHtml {
+    if (published === null) return EMPTY;
     if (published.length === 0) {
-        return `<p class="muted">No running container of this stack publishes a port. Publish one on 127.0.0.1 (for example <code>127.0.0.1:3080:3000</code>) and run Up.</p>`;
+        return h`<p class="muted">No running container of this stack publishes a port. Publish one on 127.0.0.1 (for example <code>127.0.0.1:3080:3000</code>) and run Up.</p>`;
     }
-    const items = published
-        .map((entry) => {
-            const mark = entry.eligible ? `<span class="state state-running">Eligible</span>` : `<span class="state">Not eligible</span>`;
-            return `<li><code>${escapeHtml(entry.service)}</code> · <code>${escapeHtml(entry.host)}</code> → <code>${escapeHtml(entry.container)}</code> ${mark}</li>`;
-        })
-        .join("");
+    const items = h`${published.map((entry) => {
+        const mark = entry.eligible ? h`<span class="state state-running">Eligible</span>` : h`<span class="state">Not eligible</span>`;
+        return h`<li><code>${entry.service}</code> · <code>${entry.host}</code> → <code>${entry.container}</code> ${mark}</li>`;
+    })}`;
     const other = published.find((entry) => !entry.eligible);
     const hint = other
-        ? `<p class="muted">Only TCP ports published on 127.0.0.1 can be attached, by their host-side port. To make one eligible, bind it to 127.0.0.1 in the Compose file (for example <code>127.0.0.1:${other.port}:${escapeHtml(other.container.split("/")[0] ?? "")}</code>), then run Up.</p>`
+        ? h`<p class="muted">Only TCP ports published on 127.0.0.1 can be attached, by their host-side port. To make one eligible, bind it to 127.0.0.1 in the Compose file (for example <code>127.0.0.1:${other.port}:${other.container.split("/")[0] ?? ""}</code>), then run Up.</p>`
         : "";
-    return `<details class="domains-ports" open><summary>Published ports</summary><ul>${items}</ul>${hint}</details>`;
+    return h`<details class="domains-ports" open><summary>Published ports</summary><ul>${items}</ul>${hint}</details>`;
 }
 
 /** "1.27.1 → 1.27.2"; when both sides read the same, the digests tell them apart. */
@@ -807,26 +753,22 @@ function updateSides(update: ServiceUpdate): [string, string] {
  * apart. Version strings come from untrusted image labels, so both sides are
  * HTML-escaped: the result is safe to interpolate into markup.
  */
-export function updateText(update: ServiceUpdate): string {
+export function updateText(update: ServiceUpdate): SafeHtml {
     const [from, to] = updateSides(update);
-    return `${escapeHtml(from)} → ${escapeHtml(to)}`;
+    return h`${from} → ${to}`;
 }
 
-function imageCell(service: ComposeService, update: ServiceUpdate | undefined): string {
-    if (!service.image) return `<span class="muted">—</span>`;
+function imageCell(service: ComposeService, update: ServiceUpdate | undefined): SafeHtml {
+    if (!service.image) return h`<span class="muted">—</span>`;
     // A locally built image without a tag is reported by its full ID: show the
     // short form (as `docker images` does) and keep the full one as a tooltip.
     const id = /^sha256:([0-9a-f]{64})$/.exec(service.image);
-    const image = id
-        ? `<code title="${escapeHtml(service.image)}">${escapeHtml(id[1]!.slice(0, 12))}</code>`
-        : `<code>${escapeHtml(service.image)}</code>`;
+    const image = id ? h`<code title="${service.image}">${id[1]!.slice(0, 12)}</code>` : h`<code>${service.image}</code>`;
     if (!update) return image;
     // Link targets come from image labels: validated as http(s) in updates.ts,
     // escaped here, and opened without referrer or opener access.
-    const link = update.link
-        ? ` <a href="${escapeHtml(update.link.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(update.link.label)} ↗</a>`
-        : "";
-    return `${image}<div class="update"><span class="state state-update">Update ready</span> <span><span class="version">${escapeHtml(updateSides(update)[0])}</span> → <span class="version">${escapeHtml(updateSides(update)[1])}</span></span>${link}</div>`;
+    const link = update.link ? h` <a href="${update.link.href}" target="_blank" rel="noopener noreferrer">${update.link.label} ↗</a>` : "";
+    return h`${image}<div class="update"><span class="state state-update">Update ready</span> <span><span class="version">${updateSides(update)[0]}</span> → <span class="version">${updateSides(update)[1]}</span></span>${link}</div>`;
 }
 
 /** One sentence per unknown reason; raw registry output is never shown. */
@@ -849,18 +791,18 @@ const NOT_TRACKED_TEXT: Record<NotTrackedReason, string> = {
 };
 
 /** What the remote check adds under the image of one service (ADR 0041). */
-function remoteCell(view: ImageCheckView | null, service: string, displayed: string | null, localPending: boolean): string {
-    if (!view || view.status !== "done" || view.discarded) return "";
+function remoteCell(view: ImageCheckView | null, service: string, displayed: string | null, localPending: boolean): SafeHtml {
+    if (!view || view.status !== "done" || view.discarded) return EMPTY;
     const entry: ServiceRemoteCheck | undefined = view.services.find((item) => item.service === service);
-    if (!entry) return "";
+    if (!entry) return EMPTY;
     // A registry verdict belongs to the reference the check verified. A service
     // whose displayed image is a different reference (the Compose file was
     // edited, the container still runs the previous one, or the tag was lost)
     // must not inherit it: an association by service name alone would mislabel
     // the row. "Not checked" describes the service itself, so it needs no tag.
     if (entry.verdict.kind !== "not-tracked") {
-        if (!entry.reference || !displayed) return "";
-        if (normalizeReference(entry.reference) !== normalizeReference(displayed)) return "";
+        if (!entry.reference || !displayed) return EMPTY;
+        if (normalizeReference(entry.reference) !== normalizeReference(displayed)) return EMPTY;
     }
     const verdict = entry.verdict;
     switch (verdict.kind) {
@@ -870,15 +812,15 @@ function remoteCell(view: ImageCheckView | null, service: string, displayed: str
             // image, the row already says "Update ready"; asserting both would
             // merge two different facts into a contradictory verdict.
             if (localPending) {
-                return `<div class="update" data-remote="same-as-local"><span class="muted">the registry resolves this tag to the local digest</span></div>`;
+                return h`<div class="update" data-remote="same-as-local"><span class="muted">the registry resolves this tag to the local digest</span></div>`;
             }
-            return `<div class="update" data-remote="up-to-date"><span class="state state-done">Up to date</span> <span class="muted">the registry resolves this tag to the digest recorded locally (${escapeHtml(shortDigest(verdict.remoteDigest))})</span></div>`;
+            return h`<div class="update" data-remote="up-to-date"><span class="state state-done">Up to date</span> <span class="muted">the registry resolves this tag to the digest recorded locally (${shortDigest(verdict.remoteDigest)})</span></div>`;
         case "update-available":
-            return `<div class="update" data-remote="update-available"><span class="state state-update">Update available</span> <span class="muted">the registry now resolves this tag to ${escapeHtml(shortDigest(verdict.remoteDigest))}; locally ${escapeHtml(shortDigest(verdict.localDigest))}</span></div>`;
+            return h`<div class="update" data-remote="update-available"><span class="state state-update">Update available</span> <span class="muted">the registry now resolves this tag to ${shortDigest(verdict.remoteDigest)}; locally ${shortDigest(verdict.localDigest)}</span></div>`;
         case "unknown":
-            return `<div class="update" data-remote="unknown"><span class="state state-unknown">Unknown</span> <span class="muted">${escapeHtml(REMOTE_REASON_TEXT[verdict.reason])}</span></div>`;
+            return h`<div class="update" data-remote="unknown"><span class="state state-unknown">Unknown</span> <span class="muted">${REMOTE_REASON_TEXT[verdict.reason]}</span></div>`;
         case "not-tracked":
-            return `<div class="update" data-remote="not-tracked"><span class="state">Not checked</span> <span class="muted">${escapeHtml(NOT_TRACKED_TEXT[verdict.reason])}</span></div>`;
+            return h`<div class="update" data-remote="not-tracked"><span class="state">Not checked</span> <span class="muted">${NOT_TRACKED_TEXT[verdict.reason]}</span></div>`;
     }
 }
 
@@ -898,7 +840,7 @@ export interface RemoteCheckOptions {
 }
 
 /** The explicit Check button and an honest status for the last result. */
-function remoteCheckCard(actions: { name: string; csrf: string; busy: boolean }, options: RemoteCheckOptions): string {
+function remoteCheckCard(actions: { name: string; csrf: string; busy: boolean }, options: RemoteCheckOptions): SafeHtml {
     const view = options.view;
     const disabledReason = options.mutationRunning
         ? "Wait for the running action to finish."
@@ -908,8 +850,8 @@ function remoteCheckCard(actions: { name: string; csrf: string; busy: boolean },
             ? "Available once this stack is deployed."
             : "";
     const disabled = disabledReason !== "";
-    const form = `<form method="post" action="/stacks/${encodeURIComponent(actions.name)}/image-check" class="toolbar"><input type="hidden" name="csrf" value="${escapeHtml(actions.csrf)}"><button type="submit" class="btn"${disabled ? " disabled" : ""}${disabledReason ? ` title="${escapeHtml(disabledReason)}"` : ""} data-busy-label="Checking…">Check</button>${disabledReason ? `<span class="muted">${escapeHtml(disabledReason)}</span>` : ""}</form>`;
-    let status: string;
+    const form = h`<form method="post" action="/stacks/${encodeURIComponent(actions.name)}/image-check" class="toolbar"><input type="hidden" name="csrf" value="${actions.csrf}"><button type="submit" class="btn"${disabled ? h` disabled` : ""}${disabledReason ? h` title="${disabledReason}"` : ""} data-busy-label="Checking…">Check</button>${disabledReason ? h`<span class="muted">${disabledReason}</span>` : ""}</form>`;
+    let status: SafeHtml;
     if (view?.status === "running") {
         status = note("info", "Checking the registry now. This page reloads when the result is ready. Nothing is downloaded.");
     } else if (view?.discarded) {
@@ -935,11 +877,11 @@ function remoteCheckCard(actions: { name: string; csrf: string; busy: boolean },
             counts.untracked > 0 ? `${counts.untracked} not checked` : "",
         ].filter(Boolean);
         const at = new Date(view.finishedAt ?? view.startedAt).toISOString();
-        status = `<p class="muted">Last check <time datetime="${escapeHtml(at)}" data-local-time>${escapeHtml(at.slice(11, 19))} UTC</time>${parts.length > 0 ? ` · ${escapeHtml(parts.join(", "))}` : ""}</p>`;
+        status = h`<p class="muted">Last check <time datetime="${at}" data-local-time>${at.slice(11, 19)} UTC</time>${parts.length > 0 ? h` · ${parts.join(", ")}` : ""}</p>`;
     } else {
-        status = `<p class="muted">Check asks each registry whether its tag now resolves to a different digest. It downloads nothing and changes no container.</p>`;
+        status = h`<p class="muted">Check asks each registry whether its tag now resolves to a different digest. It downloads nothing and changes no container.</p>`;
     }
-    return `<div class="remote-check">${form}${status}</div>`;
+    return h`<div class="remote-check">${form}${status}</div>`;
 }
 
 export function servicesSection(
@@ -950,50 +892,46 @@ export function servicesSection(
     recreatePending: string[] = [],
     rolloutServices: string[] = [],
     remoteCheck?: RemoteCheckOptions,
-): string {
+): SafeHtml {
     const check = actions && remoteCheck ? remoteCheckCard(actions, remoteCheck) : "";
-    let content: string;
+    let content: SafeHtml;
     if (services.length > 0) {
         // Scoped Restart/Up (ADR 0021), plain POST forms like the Actions card.
         // Same state table: offered on `running`/`stopped` only, never on
         // `unknown`; the server re-validates every submission.
         const scoped = actions !== undefined && (state === "running" || state === "stopped");
-        const rows = services
-            .map((service) => {
-                const rollout = rolloutServices.includes(service.name) && service.state.toLowerCase() === "running";
-                const cell = scoped ? `<td>${serviceActions(actions, service, rollout)}</td>` : "";
-                const pending =
-                    scoped && recreatePending.includes(service.name)
-                        ? `<div class="update" data-recreate-pending><span class="state state-update">Recreate pending</span>${infoTip("Up recreates this service with the current Compose file and .env. Restart keeps the existing container as it is.")}</div>`
-                        : "";
-                const status = `<span class="badges">${serviceBadge(service)}${healthBadge(service.health)}</span>${pending}`;
-                return `<tr><td>${escapeHtml(service.name)}</td><td>${status}</td><td>${imageCell(service, updates[service.name])}${remoteCell(remoteCheck?.view ?? null, service.name, service.image, Boolean(updates[service.name]))}</td>${cell}</tr>`;
-            })
-            .join("");
-        const actionsHead = scoped ? `<th>Actions</th>` : "";
-        content = `<div class="table-wrap"><table class="table services-table"><thead><tr><th>Service</th><th>Container</th><th>Image</th>${actionsHead}</tr></thead><tbody>${rows}</tbody></table></div>`;
+        const rows = h`${services.map((service) => {
+            const rollout = rolloutServices.includes(service.name) && service.state.toLowerCase() === "running";
+            const cell = scoped ? h`<td>${serviceActions(actions, service, rollout)}</td>` : "";
+            const pending =
+                scoped && recreatePending.includes(service.name)
+                    ? h`<div class="update" data-recreate-pending><span class="state state-update">Recreate pending</span>${infoTip("Up recreates this service with the current Compose file and .env. Restart keeps the existing container as it is.")}</div>`
+                    : "";
+            const status = h`<span class="badges">${serviceBadge(service)}${healthBadge(service.health)}</span>${pending}`;
+            return h`<tr><td>${service.name}</td><td>${status}</td><td>${imageCell(service, updates[service.name])}${remoteCell(remoteCheck?.view ?? null, service.name, service.image, Boolean(updates[service.name]))}</td>${cell}</tr>`;
+        })}`;
+        const actionsHead = scoped ? h`<th>Actions</th>` : "";
+        content = h`<div class="table-wrap"><table class="table services-table"><thead><tr><th>Service</th><th>Container</th><th>Image</th>${actionsHead}</tr></thead><tbody>${rows}</tbody></table></div>`;
     } else if (state === "not-created") {
-        content = `<p class="muted">No containers yet. Use <em>Up</em> to create them.</p>`;
+        content = h`<p class="muted">No containers yet. Use <em>Up</em> to create them.</p>`;
     } else {
-        content = `<p class="muted">No container information available.</p>`;
+        content = h`<p class="muted">No container information available.</p>`;
     }
-    return `<section class="card"><h2>Services</h2>${check}${content}</section>`;
+    return h`<section class="card"><h2>Services</h2>${check}${content}</section>`;
 }
 
 /** Per-service Pull, Restart, Up and opt-in Rollout for one table row (ADR 0021, ADR 0035, ADR 0041). */
-function serviceActions(actions: { name: string; csrf: string; busy: boolean }, service: ComposeService, rollout: boolean): string {
-    const buttons = (["pull", "restart", "up"] as const)
-        .map((action) => {
-            const label = action === "pull" ? "Pull" : action === "restart" ? "Restart" : "Up";
-            const disabled = actions.busy ? " disabled" : "";
-            return `<form method="post" action="/stacks/${encodeURIComponent(actions.name)}/operations" class="op-form"><input type="hidden" name="csrf" value="${escapeHtml(actions.csrf)}"><input type="hidden" name="action" value="${action}"><input type="hidden" name="service" value="${escapeHtml(service.name)}"><button type="submit" class="btn btn-quiet"${disabled} data-op-button data-busy-label="Starting…">${label}</button></form>`;
-        })
-        .join("");
+function serviceActions(actions: { name: string; csrf: string; busy: boolean }, service: ComposeService, rollout: boolean): SafeHtml {
+    const buttons = h`${(["pull", "restart", "up"] as const).map((action) => {
+        const label = action === "pull" ? "Pull" : action === "restart" ? "Restart" : "Up";
+        const disabled = actions.busy ? h` disabled` : "";
+        return h`<form method="post" action="/stacks/${encodeURIComponent(actions.name)}/operations" class="op-form"><input type="hidden" name="csrf" value="${actions.csrf}"><input type="hidden" name="action" value="${action}"><input type="hidden" name="service" value="${service.name}"><button type="submit" class="btn btn-quiet"${disabled} data-op-button data-busy-label="Starting…">${label}</button></form>`;
+    })}`;
     const rolloutLink =
         rollout && !actions.busy
-            ? `<a class="btn btn-quiet" href="/stacks/${encodeURIComponent(actions.name)}/rollout?service=${encodeURIComponent(service.name)}" title="Start a second instance, wait for it to become healthy, then remove the old one">Rollout…</a>`
+            ? h`<a class="btn btn-quiet" href="/stacks/${encodeURIComponent(actions.name)}/rollout?service=${encodeURIComponent(service.name)}" title="Start a second instance, wait for it to become healthy, then remove the old one">Rollout…</a>`
             : "";
-    return `<div class="row-actions">${buttons}${rolloutLink}</div>`;
+    return h`<div class="row-actions">${buttons}${rolloutLink}</div>`;
 }
 
 const OPERATIONS: { action: OperationAction; label: string; help: string; style: string; needsDeployment: boolean }[] = [
@@ -1056,7 +994,7 @@ export function operationControls(
     name: string,
     csrf: string,
     options: { busy: boolean; state: StackState; updatesReady?: string[]; recreatePending?: string[]; managedBy?: string | null },
-): string {
+): SafeHtml {
     const action = `/stacks/${encodeURIComponent(name)}/operations`;
     // Which actions the panel offers for each honest state. `unknown` means the
     // panel cannot guarantee what it would manipulate, so nothing may run.
@@ -1067,31 +1005,27 @@ export function operationControls(
               ? OPERATIONS.filter((op) => !op.needsDeployment).map((op) => op.action)
               : [],
     );
-    const rows = OPERATIONS.map((op) => {
+    const rows = h`${OPERATIONS.map((op) => {
         // Buttons blocked by state (not by a running action) stay disabled when
         // app.js unlocks the page: only a reload can offer them again.
         const stateBlocked = !runnable.has(op.action);
         const blocked = options.busy || stateBlocked;
-        const disabled = blocked ? " disabled" : "";
-        const lock = stateBlocked ? ` data-state-locked` : "";
+        const disabled = blocked ? h` disabled` : "";
+        const lock = stateBlocked ? h` data-state-locked` : "";
         const form = (label: string) =>
-            `<form method="post" action="${action}" class="op-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="action" value="${op.action}"><button type="submit" class="btn ${op.style}"${disabled}${lock} data-op-button data-busy-label="Starting…">${escapeHtml(label)}</button></form>`;
+            h`<form method="post" action="${action}" class="op-form"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="action" value="${op.action}"><button type="submit" class="btn ${op.style}"${disabled}${lock} data-op-button data-busy-label="Starting…">${label}</button></form>`;
         if (op.action === "down" && runnable.has("down")) {
             // Destructive: a disclosure asks for a second, explicit click. Works without JS.
-            return (
-                `<details class="op-confirm"><summary class="op-row"><span class="btn ${op.style}">${escapeHtml(op.label)}…</span><span class="op-help">${escapeHtml(op.help)}</span></summary>` +
-                `<div class="op-confirm-panel">${note("warn", `This stops and removes every container and network of ${name}. Volumes and images are kept, and Up recreates the containers. Click Down… again to cancel.`)}` +
-                `${form("Yes, remove the containers")}</div></details>`
-            );
+            return h`<details class="op-confirm"><summary class="op-row"><span class="btn ${op.style}">${op.label}…</span><span class="op-help">${op.help}</span></summary><div class="op-confirm-panel">${note("warn", `This stops and removes every container and network of ${name}. Volumes and images are kept, and Up recreates the containers. Click Down… again to cancel.`)}${form("Yes, remove the containers")}</div></details>`;
         }
-        return `<div class="op-row">${form(op.label)}<p class="op-help">${escapeHtml(op.help)}</p></div>`;
-    }).join("");
+        return h`<div class="op-row">${form(op.label)}<p class="op-help">${op.help}</p></div>`;
+    })}`;
     const status = options.busy
         ? note("info", "An action is running. The buttons unlock when it finishes.", { id: "op-busy-note" })
         : options.state === "unknown"
-          ? `<p class="muted">The panel could not determine this stack's state, so no action is available. The reason is shown above; reload the page to try again.</p>`
+          ? h`<p class="muted">The panel could not determine this stack's state, so no action is available. The reason is shown above; reload the page to try again.</p>`
           : options.state === "not-created"
-            ? `<p class="muted">This stack is not deployed yet, so only <em>Up</em>, <em>Pull</em> and <em>Pull + up</em> are available.</p>`
+            ? h`<p class="muted">This stack is not deployed yet, so only <em>Up</em>, <em>Pull</em> and <em>Pull + up</em> are available.</p>`
             : stackNotes(options.updatesReady ?? [], options.recreatePending ?? []);
     const managed = options.managedBy
         ? note(
@@ -1099,14 +1033,10 @@ export function operationControls(
               `${options.managedBy} declares that it deploys this stack. Actions and edits made here stay possible, but its next deployment may overwrite them.`,
           )
         : "";
-    return (
-        `<section class="card"><h2>Actions</h2>` +
-        `<p class="muted">These actions apply to this stack only. They run on the server and keep going if you close this page. Only one action or save runs at a time per stack.</p>` +
-        `${managed}${status}<div class="op-list">${rows}</div></section>`
-    );
+    return h`<section class="card"><h2>Actions</h2><p class="muted">These actions apply to this stack only. They run on the server and keep going if you close this page. Only one action or save runs at a time per stack.</p>${managed}${status}<div class="op-list">${rows}</div></section>`;
 }
 
-function stackNotes(updatesReady: string[], recreatePending: string[]): string {
+function stackNotes(updatesReady: string[], recreatePending: string[]): SafeHtml {
     const updates =
         updatesReady.length > 0
             ? note(
@@ -1122,7 +1052,7 @@ function stackNotes(updatesReady: string[], recreatePending: string[]): string {
                   `Recreate pending for ${recreatePending.join(", ")}: Up recreates ${recreatePending.length === 1 ? "it" : "them"} with the current Compose file and .env. Restart does not apply configuration changes.`,
               )
             : "";
-    return updates + pending;
+    return h`${updates}${pending}`;
 }
 
 const OPERATION_STATUS_LABELS: Record<string, string> = {
@@ -1164,10 +1094,10 @@ export function operationDetails(
     return parts.join(" · ");
 }
 
-export function operationPanel(operation: OperationView | null, stack?: string): string {
-    if (!operation) return "";
+export function operationPanel(operation: OperationView | null, stack?: string): SafeHtml {
+    if (!operation) return EMPTY;
     const stackHref = stack !== undefined ? `/stacks/${encodeURIComponent(stack)}` : "/";
-    const stream = stack !== undefined ? ` data-op-stream="${stackHref}/operations/events"` : "";
+    const stream = stack !== undefined ? h` data-op-stream="${stackHref}/operations/events"` : "";
     const started = new Date(operation.startedAt).toISOString();
     const details = operationDetails(operation);
     // An application action uses its own label: a script named `start` must not
@@ -1178,43 +1108,18 @@ export function operationPanel(operation: OperationView | null, stack?: string):
         : Object.hasOwn(OPERATION_LABELS, operation.action)
           ? OPERATION_LABELS[operation.action as OperationAction]
           : operation.label;
-    return (
-        `<section class="card operation"${stream} data-op-status="${escapeHtml(operation.status)}" data-op-started="${operation.startedAt}">` +
-        `<h2>Last action: ${escapeHtml(title)}${operation.service ? ` · ${escapeHtml(operation.service)}` : ""}</h2>` +
-        `<p class="op-summary"><span class="state state-${escapeHtml(operation.status)}" id="op-status" aria-live="polite">${escapeHtml(operationStatusLabel(operation.status))}</span>` +
-        ` <span class="muted">started <time datetime="${escapeHtml(started)}" data-local-time>${started.slice(11, 19)} UTC</time></span>` +
-        `<span class="muted" id="op-meta">${details ? ` · ${escapeHtml(details)}` : ""}</span></p>` +
-        `<pre class="output" id="op-output">${escapeHtml(operation.output)}</pre>` +
-        `<p class="muted" id="op-live-note" hidden>Live output. Closing this page does not stop the action.</p>` +
-        `<div class="note note-success" id="op-refresh" hidden>Finished. <a href="${stackHref}">Reload the page</a> to see the updated service status.</div>` +
-        `</section>`
-    );
+    return h`<section class="card operation"${stream} data-op-status="${operation.status}" data-op-started="${operation.startedAt}"><h2>Last action: ${title}${operation.service ? h` · ${operation.service}` : ""}</h2><p class="op-summary"><span class="state state-${operation.status}" id="op-status" aria-live="polite">${operationStatusLabel(operation.status)}</span> <span class="muted">started <time datetime="${started}" data-local-time>${started.slice(11, 19)} UTC</time></span><span class="muted" id="op-meta">${details ? h` · ${details}` : ""}</span></p><pre class="output" id="op-output">${operation.output}</pre><p class="muted" id="op-live-note" hidden>Live output. Closing this page does not stop the action.</p><div class="note note-success" id="op-refresh" hidden>Finished. <a href="${stackHref}">Reload the page</a> to see the updated service status.</div></section>`;
 }
 
-export function logsPanel(name: string, tailLines: number, timezone = "", services: string[] = []): string {
+export function logsPanel(name: string, tailLines: number, timezone = "", services: string[] = []): SafeHtml {
     const base = `/stacks/${encodeURIComponent(name)}/logs`;
-    const zoneHint = timezone
-        ? ` Times are shown in <strong>${escapeHtml(timezone)}</strong>.`
-        : ` Times are shown in your browser's time zone.`;
+    const zoneHint = timezone ? h` Times are shown in <strong>${timezone}</strong>.` : h` Times are shown in your browser's time zone.`;
     // Server-known service names only (convenience: the server re-validates
     // against `config --services` on every request).
-    const serviceOptions = [`<option value="">All services</option>`]
-        .concat([...new Set(services)].map((service) => `<option value="${escapeHtml(service)}">${escapeHtml(service)}</option>`))
-        .join("");
+    const serviceOptions = h`<option value="">All services</option>${[...new Set(services)].map((service) => h`<option value="${service}">${service}</option>`)}`;
     const tails = [...new Set([100, 200, 500, 1000, tailLines])].sort((a, b) => a - b);
-    const tailOptions = tails
-        .map((lines) => `<option value="${lines}"${lines === tailLines ? " selected" : ""}>${lines}</option>`)
-        .join("");
-    return (
-        `<section class="card logs" data-logs-snapshot="${base}" data-logs-stream="${base}/events"><h2>Logs</h2>` +
-        `<p class="muted">Shows the last ${tailLines} lines. <em>Follow live</em> then keeps new lines arriving. Following stops when you click <em>Stop following</em>, change the selection, or leave the page.${zoneHint}</p>` +
-        `<form method="get" action="${base}" class="toolbar" id="logs-form"><label for="logs-service">Service</label><select id="logs-service" name="service">${serviceOptions}</select>` +
-        `<label for="logs-tail">Lines</label><select id="logs-tail" name="tail">${tailOptions}</select>` +
-        `<button type="submit" class="btn" id="logs-show">Show</button><button type="button" class="btn" id="logs-refresh">Refresh</button><button type="button" class="btn" id="logs-follow">Follow live</button><button type="button" class="btn" id="logs-stop" disabled>Stop following</button></form>` +
-        `<p id="logs-status" class="muted" role="status">Not following.</p>` +
-        `<pre class="output" id="logs-output"></pre>` +
-        `</section>`
-    );
+    const tailOptions = h`${tails.map((lines) => h`<option value="${lines}"${lines === tailLines ? h` selected` : ""}>${lines}</option>`)}`;
+    return h`<section class="card logs" data-logs-snapshot="${base}" data-logs-stream="${base}/events"><h2>Logs</h2><p class="muted">Shows the last ${tailLines} lines. <em>Follow live</em> then keeps new lines arriving. Following stops when you click <em>Stop following</em>, change the selection, or leave the page.${zoneHint}</p><form method="get" action="${base}" class="toolbar" id="logs-form"><label for="logs-service">Service</label><select id="logs-service" name="service">${serviceOptions}</select><label for="logs-tail">Lines</label><select id="logs-tail" name="tail">${tailOptions}</select><button type="submit" class="btn" id="logs-show">Show</button><button type="button" class="btn" id="logs-refresh">Refresh</button><button type="button" class="btn" id="logs-follow">Follow live</button><button type="button" class="btn" id="logs-stop" disabled>Stop following</button></form><p id="logs-status" class="muted" role="status">Not following.</p><pre class="output" id="logs-output"></pre></section>`;
 }
 
 export interface ToolboxSourceView {
@@ -1245,42 +1150,33 @@ export interface ToolboxPageOptions {
 
 const RUNNER_LABELS: Record<ToolboxRunner, string> = { composer: "Composer", npm: "npm", bun: "Bun", exec: "Command" };
 
-function toolboxActionForm(stack: string, source: ToolboxSourceView, action: ToolboxAction, csrf: string, busy: boolean): string {
+function toolboxActionForm(stack: string, source: ToolboxSourceView, action: ToolboxAction, csrf: string, busy: boolean): SafeHtml {
     const actionUrl = `/stacks/${encodeURIComponent(stack)}/actions`;
-    const disabled = busy ? " disabled" : "";
-    const form =
-        `<form method="post" action="${actionUrl}" class="op-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}">` +
-        `<input type="hidden" name="source" value="${escapeHtml(source.id)}">` +
-        `<input type="hidden" name="action" value="${escapeHtml(action.name)}">` +
-        `<input type="hidden" name="revision" value="${escapeHtml(source.revision ?? "")}">` +
-        `<button type="submit" class="btn"${disabled} data-op-button data-busy-label="Starting…">${escapeHtml(action.label)}</button></form>`;
+    const disabled = busy ? h` disabled` : "";
+    const form = h`<form method="post" action="${actionUrl}" class="op-form"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="source" value="${source.id}"><input type="hidden" name="action" value="${action.name}"><input type="hidden" name="revision" value="${source.revision ?? ""}"><button type="submit" class="btn"${disabled} data-op-button data-busy-label="Starting…">${action.label}</button></form>`;
     if (action.confirmation) {
         // Irreversible: a disclosure asks for a second, explicit click. Works without JS.
-        return (
-            `<details class="op-confirm"><summary class="op-row"><span class="btn">${escapeHtml(action.label)}…</span><span class="op-help"><code>${escapeHtml(action.name)}</code></span></summary>` +
-            `<div class="op-confirm-panel">${note("warn", action.confirmation)}<div class="op-row">${form}</div></div></details>`
-        );
+        return h`<details class="op-confirm"><summary class="op-row"><span class="btn">${action.label}…</span><span class="op-help"><code>${action.name}</code></span></summary><div class="op-confirm-panel">${note("warn", action.confirmation)}<div class="op-row">${form}</div></div></details>`;
     }
-    return `<div class="op-row">${form}<p class="op-help"><code>${escapeHtml(action.name)}</code>${action.group ? ` · ${escapeHtml(action.group)}` : ""}</p></div>`;
+    return h`<div class="op-row">${form}<p class="op-help"><code>${action.name}</code>${action.group ? h` · ${action.group}` : ""}</p></div>`;
 }
 
-function toolboxSourceCard(stack: string, source: ToolboxSourceView, csrf: string, busy: boolean): string {
+function toolboxSourceCard(stack: string, source: ToolboxSourceView, csrf: string, busy: boolean): SafeHtml {
     const context = [
-        source.workdir ? `workdir <code>${escapeHtml(source.workdir)}</code>` : "",
-        source.user ? `user <code>${escapeHtml(source.user)}</code>` : "",
-    ]
-        .filter(Boolean)
-        .join(" · ");
-    const head = `<h2><code>${escapeHtml(source.service)}</code> <small>${escapeHtml(RUNNER_LABELS[source.runner])}</small></h2>`;
-    const meta = context ? `<p class="meta">${context}</p>` : "";
+        source.workdir ? h`workdir <code>${source.workdir}</code>` : "",
+        source.user ? h`user <code>${source.user}</code>` : "",
+    ].filter((item): item is SafeHtml => item !== "");
+    const head = h`<h2><code>${source.service}</code> <small>${RUNNER_LABELS[source.runner]}</small></h2>`;
+    const meta =
+        context.length > 0 ? h`<p class="meta">${context.flatMap((item, index) => (index === 0 ? [item] : [" · ", item]))}</p>` : "";
     if (source.unavailable) {
-        return `<section class="card">${head}${meta}${note("warn", source.unavailable)}</section>`;
+        return h`<section class="card">${head}${meta}${note("warn", source.unavailable)}</section>`;
     }
     if (source.actions.length === 0) {
-        return `<section class="card">${head}${meta}<p class="muted">No action is declared for this source.</p></section>`;
+        return h`<section class="card">${head}${meta}<p class="muted">No action is declared for this source.</p></section>`;
     }
-    const rows = source.actions.map((action) => toolboxActionForm(stack, source, action, csrf, busy)).join("");
-    return `<section class="card">${head}${meta}<div class="op-list">${rows}</div></section>`;
+    const rows = h`${source.actions.map((action) => toolboxActionForm(stack, source, action, csrf, busy))}`;
+    return h`<section class="card">${head}${meta}<div class="op-list">${rows}</div></section>`;
 }
 
 /**
@@ -1289,43 +1185,31 @@ function toolboxSourceCard(stack: string, source: ToolboxSourceView, csrf: strin
  * JavaScript. Keeping it a dedicated page avoids reading container manifests on
  * every stack view.
  */
-export function toolboxPage(options: ToolboxPageOptions): string {
+export function toolboxPage(options: ToolboxPageOptions): SafeHtml {
     const href = `/stacks/${encodeURIComponent(options.stack)}`;
     const busy = options.operation?.status === "running";
-    const intro = `<p class="lead">Run this stack's declared application actions (Composer, npm or Bun scripts). Each action runs non-interactively inside its container and is logged like any other operation.</p>`;
+    const intro = h`<p class="lead">Run this stack's declared application actions (Composer, npm or Bun scripts). Each action runs non-interactively inside its container and is logged like any other operation.</p>`;
     const notice = options.notice ? note(options.notice.kind, options.notice.text) : "";
     const error = options.error ? note("error", options.error.message, { title: options.error.title }) : "";
     const body =
         options.sources.length > 0
-            ? options.sources.map((source) => toolboxSourceCard(options.stack, source, options.csrf, busy)).join("")
-            : `<section class="card"><h2>No application actions</h2>` +
-              `<p class="muted">This stack declares no actions. Add an <code>x-compose-panel</code> section to its Compose file and a <code>compose-panel.actions</code> block to the project's manifest:</p>` +
-              `<pre class="output">x-compose-panel:
+            ? h`${options.sources.map((source) => toolboxSourceCard(options.stack, source, options.csrf, busy))}`
+            : h`<section class="card"><h2>No application actions</h2><p class="muted">This stack declares no actions. Add an <code>x-compose-panel</code> section to its Compose file and a <code>compose-panel.actions</code> block to the project's manifest:</p><pre class="output">x-compose-panel:
   toolbox:
     sources:
       - id: backend
         service: app
-        runner: composer</pre>` +
-              `<p class="muted">The extension only says <em>where</em> to run. Each action must also be declared in the project's <code>composer.json</code> (<code>extra["compose-panel"]</code>) or <code>package.json</code> (<code>"compose-panel"</code>).</p></section>`;
+        runner: composer</pre><p class="muted">The extension only says <em>where</em> to run. Each action must also be declared in the project's <code>composer.json</code> (<code>extra["compose-panel"]</code>) or <code>package.json</code> (<code>"compose-panel"</code>).</p></section>`;
     const operation = operationPanel(options.operation ?? null, options.stack);
-    return documentHtml(
-        `${options.stack} · Actions`,
-        `<p class="crumbs"><a href="${href}">← Back to ${escapeHtml(options.stack)}</a></p>` +
-            `<div class="page-head"><h1>Application actions</h1><a href="${href}" class="btn">Stack</a></div>` +
-            intro +
-            notice +
-            error +
-            operation +
-            body,
-        {
-            logoutCsrf: options.csrf,
-            access: options.access,
-            instanceName: options.instanceName,
-            timezone: options.timezone,
-            nav: options.nav,
-            scripts: ["/app.js"],
-        },
-    );
+    const content = h`<p class="crumbs"><a href="${href}">← Back to ${options.stack}</a></p><div class="page-head"><h1>Application actions</h1><a href="${href}" class="btn">Stack</a></div>${intro}${notice}${error}${operation}${body}`;
+    return documentHtml(`${options.stack} · Actions`, content, {
+        logoutCsrf: options.csrf,
+        access: options.access,
+        instanceName: options.instanceName,
+        timezone: options.timezone,
+        nav: options.nav,
+        scripts: ["/app.js"],
+    });
 }
 
 export interface RolloutReadinessView {
@@ -1355,7 +1239,7 @@ export interface RolloutPageOptions {
     nav?: NavigationOptions;
 }
 
-function rolloutParams(declaration: RolloutDeclaration): string {
+function rolloutParams(declaration: RolloutDeclaration): SafeHtml {
     const rows: [string, string][] = [
         ["Health timeout", `${declaration.timeoutSeconds} s`],
         ["Settle after healthy", `${declaration.settleSeconds} s`],
@@ -1364,18 +1248,11 @@ function rolloutParams(declaration: RolloutDeclaration): string {
         ["Drain window", declaration.drainFile ? `${declaration.drainTimeSeconds} s` : "—"],
         ["Stop timeout", `${declaration.stopTimeoutSeconds} s`],
     ];
-    const table = rows
-        .map(
-            ([label, value]) =>
-                `<tr><th>${escapeHtml(label)}</th><td>${
-                    value.startsWith("/") ? `<code>${escapeHtml(value)}</code>` : escapeHtml(value)
-                }</td></tr>`,
-        )
-        .join("");
-    return `<div class="table-wrap"><table class="table"><tbody>${table}</tbody></table></div>`;
+    const table = h`${rows.map(([label, value]) => h`<tr><th>${label}</th><td>${value.startsWith("/") ? h`<code>${value}</code>` : value}</td></tr>`)}`;
+    return h`<div class="table-wrap"><table class="table"><tbody>${table}</tbody></table></div>`;
 }
 
-function rolloutWarnings(declaration: RolloutDeclaration): string {
+function rolloutWarnings(declaration: RolloutDeclaration): SafeHtml {
     const items = [
         "Two instances run at the same time during the rollout. The application must tolerate that: sessions, caches, shared files and database migrations included.",
         "A reverse proxy must discover both instances, route only to healthy ones and stop routing to the old one once it is drained. The Caddy domains managed by this panel use a published loopback port and are not compatible with rollout.",
@@ -1387,91 +1264,54 @@ function rolloutWarnings(declaration: RolloutDeclaration): string {
             "No drain marker is declared. The old instance is stopped gracefully, but the panel cannot promise that in-flight requests finish.",
         );
     }
-    return `<div class="note note-warn"><strong>${escapeHtml("Before you start")}</strong><ul>${items
-        .map((item) => `<li>${escapeHtml(item)}</li>`)
-        .join("")}</ul></div>`;
+    return h`<div class="note note-warn"><strong>Before you start</strong><ul>${items.map((item) => h`<li>${item}</li>`)}</ul></div>`;
 }
 
-function rolloutReadyCard(stack: string, entry: RolloutReadinessView): string {
+function rolloutReadyCard(stack: string, entry: RolloutReadinessView): SafeHtml {
     const href = `/stacks/${encodeURIComponent(stack)}/rollout?service=${encodeURIComponent(entry.service)}`;
-    return (
-        `<section class="card"><h2><code>${escapeHtml(entry.service)}</code> <span class="state state-done">Ready</span></h2>` +
-        `<p class="meta">${entry.image ? `<span>Image <code>${escapeHtml(entry.image)}</code></span>` : ""}` +
-        `${
-            entry.containerId
-                ? `<span>Container <code title="${escapeHtml(entry.containerId)}">${escapeHtml(entry.containerId.slice(0, 12))}</code></span>`
-                : ""
-        }</p>` +
-        (entry.declaration ? rolloutParams(entry.declaration) : "") +
-        `<p><a class="btn" href="${href}">Review rollout</a></p></section>`
-    );
+    return h`<section class="card"><h2><code>${entry.service}</code> <span class="state state-done">Ready</span></h2><p class="meta">${entry.image ? h`<span>Image <code>${entry.image}</code></span>` : ""}${entry.containerId ? h`<span>Container <code title="${entry.containerId}">${entry.containerId.slice(0, 12)}</code></span>` : ""}</p>${entry.declaration ? rolloutParams(entry.declaration) : ""}<p><a class="btn" href="${href}">Review rollout</a></p></section>`;
 }
 
-function rolloutRefusedCard(entry: RolloutReadinessView): string {
+function rolloutRefusedCard(entry: RolloutReadinessView): SafeHtml {
     const badge = entry.invalid
-        ? `<span class="state state-failed">Declaration invalid</span>`
-        : `<span class="state state-refused">Not eligible</span>`;
-    return `<section class="card"><h2><code>${escapeHtml(entry.service)}</code> ${badge}</h2>${
-        entry.reason ? note("warn", entry.reason) : ""
-    }</section>`;
+        ? h`<span class="state state-failed">Declaration invalid</span>`
+        : h`<span class="state state-refused">Not eligible</span>`;
+    return h`<section class="card"><h2><code>${entry.service}</code> ${badge}</h2>${entry.reason ? note("warn", entry.reason) : ""}</section>`;
 }
 
 /**
  * Rollout readiness and confirmation page (ADR 0035). HTML-first: the preview
  * is a plain GET and the action a plain POST, so it works without JavaScript.
  */
-export function rolloutPage(options: RolloutPageOptions): string {
+export function rolloutPage(options: RolloutPageOptions): SafeHtml {
     const href = `/stacks/${encodeURIComponent(options.stack)}`;
     const title = options.service === null ? "Rollout readiness" : `Rollout ${options.service}`;
     const notice = options.notice ? note(options.notice.kind, options.notice.text) : "";
     const error = options.error ? note("error", options.error.message, { title: options.error.title }) : "";
     const single = options.service === null ? null : (options.entries.find((entry) => entry.service === options.service) ?? null);
-    let body: string;
+    let body: SafeHtml;
     if (options.service === null) {
         body =
             options.entries.length > 0
-                ? options.entries
-                      .map((entry) => (entry.ready ? rolloutReadyCard(options.stack, entry) : rolloutRefusedCard(entry)))
-                      .join("")
-                : `<section class="card"><h2>No service declares a rollout</h2>` +
-                  `<p class="muted">Add <code>panel.rollout.enabled: "true"</code> to the labels of an eligible service. A healthcheck, an image, no published port, no fixed container name and no shared namespace are required.</p></section>`;
+                ? h`${options.entries.map((entry) => (entry.ready ? rolloutReadyCard(options.stack, entry) : rolloutRefusedCard(entry)))}`
+                : h`<section class="card"><h2>No service declares a rollout</h2><p class="muted">Add <code>panel.rollout.enabled: "true"</code> to the labels of an eligible service. A healthcheck, an image, no published port, no fixed container name and no shared namespace are required.</p></section>`;
     } else if (!single) {
-        body = `<section class="card"><h2>Rollout</h2>${note("warn", "This service is not declared for rollout.")}</section>`;
+        body = h`<section class="card"><h2>Rollout</h2>${note("warn", "This service is not declared for rollout.")}</section>`;
     } else if (!single.ready || !single.declaration) {
         body = rolloutRefusedCard(single);
     } else {
-        const form =
-            `<form method="post" action="/stacks/${encodeURIComponent(options.stack)}/rollout" class="op-form">` +
-            `<input type="hidden" name="csrf" value="${escapeHtml(options.csrf)}">` +
-            `<input type="hidden" name="service" value="${escapeHtml(single.service)}">` +
-            `<p><label><input type="checkbox" name="pull" value="1" checked> Download the image before the rollout</label></p>` +
-            `<button type="submit" class="btn btn-primary"${options.busy ? " disabled" : ""} data-op-button data-busy-label="Starting…">Roll out ${escapeHtml(single.service)}</button>` +
-            `</form>`;
-        body =
-            `<section class="card"><h2><code>${escapeHtml(single.service)}</code> <span class="state state-done">Ready</span></h2>` +
-            `<p class="meta">${single.image ? `<span>Image <code>${escapeHtml(single.image)}</code></span>` : ""}</p>` +
-            rolloutParams(single.declaration) +
-            rolloutWarnings(single.declaration) +
-            form +
-            `</section>`;
+        const form = h`<form method="post" action="/stacks/${encodeURIComponent(options.stack)}/rollout" class="op-form"><input type="hidden" name="csrf" value="${options.csrf}"><input type="hidden" name="service" value="${single.service}"><p><label><input type="checkbox" name="pull" value="1" checked> Download the image before the rollout</label></p><button type="submit" class="btn btn-primary"${options.busy ? h` disabled` : ""} data-op-button data-busy-label="Starting…">Roll out ${single.service}</button></form>`;
+        body = h`<section class="card"><h2><code>${single.service}</code> <span class="state state-done">Ready</span></h2><p class="meta">${single.image ? h`<span>Image <code>${single.image}</code></span>` : ""}</p>${rolloutParams(single.declaration)}${rolloutWarnings(single.declaration)}${form}</section>`;
     }
-    return documentHtml(
-        `${options.stack} · ${title}`,
-        `<p class="crumbs"><a href="${href}">← Back to ${escapeHtml(options.stack)}</a></p>` +
-            `<div class="page-head"><h1>${escapeHtml(title)}</h1><a href="${href}" class="btn">Stack</a></div>` +
-            `<p class="lead">Start a second instance of one service, wait for it to become healthy, then stop and remove only the old one. This is not a general zero-downtime guarantee.</p>` +
-            notice +
-            error +
-            body,
-        {
-            logoutCsrf: options.csrf,
-            access: options.access,
-            instanceName: options.instanceName,
-            timezone: options.timezone,
-            nav: options.nav,
-            scripts: ["/app.js"],
-        },
-    );
+    const content = h`<p class="crumbs"><a href="${href}">← Back to ${options.stack}</a></p><div class="page-head"><h1>${title}</h1><a href="${href}" class="btn">Stack</a></div><p class="lead">Start a second instance of one service, wait for it to become healthy, then stop and remove only the old one. This is not a general zero-downtime guarantee.</p>${notice}${error}${body}`;
+    return documentHtml(`${options.stack} · ${title}`, content, {
+        logoutCsrf: options.csrf,
+        access: options.access,
+        instanceName: options.instanceName,
+        timezone: options.timezone,
+        nav: options.nav,
+        scripts: ["/app.js"],
+    });
 }
 
 export interface AuditPageOptions {
@@ -1498,67 +1338,44 @@ const AUDIT_RESULT_CLASS: Record<string, string> = {
 };
 
 /** Read-only activity log: a period selector and the parsed entries of one file. */
-export function auditPage(options: AuditPageOptions): string {
-    const periodOptions = options.periods
-        .map(
-            (period) =>
-                `<option value="${escapeHtml(period)}"${period === options.selected ? " selected" : ""}>${escapeHtml(period)}</option>`,
-        )
-        .join("");
+export function auditPage(options: AuditPageOptions): SafeHtml {
+    const periodOptions = h`${options.periods.map(
+        (period) => h`<option value="${period}"${period === options.selected ? h` selected` : ""}>${period}</option>`,
+    )}`;
     const selector =
         options.periods.length > 0
-            ? `<form method="get" action="/audit" class="toolbar period"><label for="audit-period">Period</label><select id="audit-period" name="period" data-auto-submit>${periodOptions}</select><button type="submit" class="btn" data-auto-submit-fallback>Show</button></form>`
+            ? h`<form method="get" action="/audit" class="toolbar period"><label for="audit-period">Period</label><select id="audit-period" name="period" data-auto-submit>${periodOptions}</select><button type="submit" class="btn" data-auto-submit-fallback>Show</button></form>`
             : "";
-    let table: string;
+    let table: SafeHtml;
     if (options.periods.length === 0) {
         table = note("info", "No activity recorded yet. Sign-ins, edits and actions appear here.");
     } else if (options.entries.length === 0) {
         table = note("info", "No entries in this period.");
     } else {
-        const rows = options.entries
-            .map((entry) => {
-                const when = entry.ts ? `${entry.ts.slice(0, 19).replace("T", " ")}Z` : "";
-                const resultClass = AUDIT_RESULT_CLASS[entry.result] ?? "state-stopped";
-                const stack = entry.stack ? `<code>${escapeHtml(entry.stack)}</code>` : `<span class="muted">—</span>`;
-                const action = entry.action
-                    ? escapeHtml(entry.action) + (entry.service ? ` · ${escapeHtml(entry.service)}` : "")
-                    : `<span class="muted">—</span>`;
-                const actor = entry.username
-                    ? `${escapeHtml(entry.actor ?? "—")} <span class="muted">(${escapeHtml(entry.username)})</span>`
-                    : escapeHtml(entry.actor ?? "—");
-                const detail = entry.detail ? escapeHtml(entry.detail) : "";
-                return (
-                    `<tr><td><time datetime="${escapeHtml(entry.ts ?? "")}" data-local-time="full">${escapeHtml(when)}</time></td>` +
-                    `<td>${escapeHtml(entry.event)}</td>` +
-                    `<td><span class="state ${resultClass}">${escapeHtml(entry.result)}</span></td>` +
-                    `<td>${actor}</td><td>${stack}</td><td>${action}</td><td class="col-optional">${detail}</td></tr>`
-                );
-            })
-            .join("");
-        table =
-            `<div class="table-wrap"><table class="table"><thead><tr>` +
-            `<th>Time</th><th>Event</th><th>Result</th><th>Actor</th><th>Stack</th><th>Action</th><th class="col-optional">Detail</th>` +
-            `</tr></thead><tbody>${rows}</tbody></table></div>`;
+        const rows = h`${options.entries.map((entry) => {
+            const when = entry.ts ? `${entry.ts.slice(0, 19).replace("T", " ")}Z` : "";
+            const resultClass = AUDIT_RESULT_CLASS[entry.result] ?? "state-stopped";
+            const stack = entry.stack ? h`<code>${entry.stack}</code>` : h`<span class="muted">—</span>`;
+            const action = entry.action
+                ? h`${entry.action}${entry.service ? h` · ${entry.service}` : ""}`
+                : h`<span class="muted">—</span>`;
+            const actor = entry.username
+                ? h`${entry.actor ?? "—"} <span class="muted">(${entry.username})</span>`
+                : h`${entry.actor ?? "—"}`;
+            const detail = entry.detail ? h`${entry.detail}` : "";
+            return h`<tr><td><time datetime="${entry.ts ?? ""}" data-local-time="full">${when}</time></td><td>${entry.event}</td><td><span class="state ${resultClass}">${entry.result}</span></td><td>${actor}</td><td>${stack}</td><td>${action}</td><td class="col-optional">${detail}</td></tr>`;
+        })}`;
+        table = h`<div class="table-wrap"><table class="table"><thead><tr><th>Time</th><th>Event</th><th>Result</th><th>Actor</th><th>Stack</th><th>Action</th><th class="col-optional">Detail</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     }
-    return documentHtml(
-        "Activity log",
-        `<p class="crumbs"><a href="/">← All stacks</a></p>` +
-            `<div class="page-head"><h1>Activity log</h1></div>` +
-            `<p class="lead">Read-only record of sign-ins, file saves and actions, kept in <code>.compose-panel/audit</code> on the host. It never contains passwords, hashes or <code>.env</code> values.</p>` +
-            selector +
-            (options.selected
-                ? `<p class="muted">Showing <code>${escapeHtml(options.selected)}.log</code> (${options.entries.length} entries, most recent last).</p>`
-                : "") +
-            table,
-        {
-            logoutCsrf: options.csrf,
-            access: options.access,
-            instanceName: options.instanceName,
-            timezone: options.timezone,
-            scripts: ["/app.js"],
-            nav: options.nav,
-        },
-    );
+    const content = h`<p class="crumbs"><a href="/">← All stacks</a></p><div class="page-head"><h1>Activity log</h1></div><p class="lead">Read-only record of sign-ins, file saves and actions, kept in <code>.compose-panel/audit</code> on the host. It never contains passwords, hashes or <code>.env</code> values.</p>${selector}${options.selected ? h`<p class="muted">Showing <code>${options.selected}.log</code> (${options.entries.length} entries, most recent last).</p>` : ""}${table}`;
+    return documentHtml("Activity log", content, {
+        logoutCsrf: options.csrf,
+        access: options.access,
+        instanceName: options.instanceName,
+        timezone: options.timezone,
+        scripts: ["/app.js"],
+        nav: options.nav,
+    });
 }
 
 const ACCESS_STATUS: Record<AccessStatus, { label: string; cls: string }> = {
@@ -1580,24 +1397,22 @@ export interface AccessPageOptions {
  * Read-only access diagnostic (ADR 0013). Reports only what the panel can check
  * itself; a configured access is never shown as verified or secure.
  */
-export function accessPage(options: AccessPageOptions): string {
+export function accessPage(options: AccessPageOptions): SafeHtml {
     const report = options.report;
-    const rows = report.findings
-        .map((finding) => {
-            const status = ACCESS_STATUS[finding.status];
-            return `<tr><td>${escapeHtml(finding.area)}</td><td><span class="${status.cls}">${escapeHtml(status.label)}</span></td><td>${escapeHtml(finding.detail)}</td></tr>`;
-        })
-        .join("");
-    const warnings = report.warnings.map((warning) => note("warn", warning)).join("");
+    const rows = h`${report.findings.map((finding) => {
+        const status = ACCESS_STATUS[finding.status];
+        return h`<tr><td>${finding.area}</td><td><span class="${status.cls}">${status.label}</span></td><td>${finding.detail}</td></tr>`;
+    })}`;
+    const warnings = h`${report.warnings.map((warning) => note("warn", warning))}`;
     const summary = note(
         "info",
         `${report.verifiedCount} checks verified by the panel · ${report.externalCount} require an external check. The panel never marks an access secure from its configuration alone.`,
     );
-    const body = `<p class="crumbs"><a href="/">← All stacks</a></p>
+    const body = h`<p class="crumbs"><a href="/">← All stacks</a></p>
 <div class="page-head"><h1>Access &amp; security</h1></div>
 <p class="lead">Read-only. This page reports only what the panel can check itself; a configured access is not a verified one. Network-level protection (firewall, VPN, IP allow-list, identity proxy) is verified by you, not here.</p>
 ${summary}
-<section class="card"><h2>This request</h2><p>Arrived through <strong>${escapeHtml(report.request)}</strong>.</p></section>
+<section class="card"><h2>This request</h2><p>Arrived through <strong>${report.request}</strong>.</p></section>
 ${warnings}
 <section class="card"><h2>Access</h2><div class="table-wrap"><table class="table"><thead><tr><th>Area</th><th>Status</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
     return documentHtml("Access & security", body, {
@@ -1626,35 +1441,33 @@ const CONTAINER_STATE_CLASS: Record<string, string> = {
 };
 
 /** Badge for a single Docker container state (`docker ps` vocabulary). */
-export function containerStateBadge(state: string): string {
+export function containerStateBadge(state: string): SafeHtml {
     const key = state.toLowerCase();
     const label = key ? key.charAt(0).toUpperCase() + key.slice(1) : "Unknown";
-    return `<span class="state ${CONTAINER_STATE_CLASS[key] ?? "state-stopped"}">${escapeHtml(label)}</span>`;
+    return h`<span class="state ${CONTAINER_STATE_CLASS[key] ?? "state-stopped"}">${label}</span>`;
 }
 
 /** The `docker ps` port summary, escaped; an empty value is a dash. */
-function portsCell(ports: string): string {
+function portsCell(ports: string): SafeHtml {
     const value = ports.trim();
-    return value ? `<code>${escapeHtml(value)}</code>` : `<span class="muted">—</span>`;
+    return value ? h`<code>${value}</code>` : h`<span class="muted">—</span>`;
 }
 
-function containerNameCell(container: ClassifiedContainer): string {
+function containerNameCell(container: ClassifiedContainer): SafeHtml {
     const name = container.name || container.id.slice(0, 12);
-    return `<a href="/containers/${encodeURIComponent(container.id)}">${escapeHtml(name)}</a>`;
+    return h`<a href="/containers/${encodeURIComponent(container.id)}">${name}</a>`;
 }
 
-function containerRows(containers: ClassifiedContainer[], columns: "full" | "compact"): string {
-    return containers
-        .map((container) => {
-            const detail =
-                columns === "full"
-                    ? `<td class="col-optional">${container.status ? escapeHtml(container.status) : `<span class="muted">—</span>`}</td>`
-                    : "";
-            const category = columns === "compact" ? `<td>${escapeHtml(CONTAINER_CATEGORY_LABELS[container.category])}</td>` : "";
-            const image = columns === "full" ? `<td>${escapeHtml(container.image)}</td>` : "";
-            return `<tr><td>${containerNameCell(container)}</td><td>${containerStateBadge(container.state)}</td>${category}${detail}${image}<td>${portsCell(container.ports)}</td></tr>`;
-        })
-        .join("");
+function containerRows(containers: ClassifiedContainer[], columns: "full" | "compact"): SafeHtml {
+    return h`${containers.map((container) => {
+        const detail =
+            columns === "full"
+                ? h`<td class="col-optional">${container.status ? container.status : h`<span class="muted">—</span>`}</td>`
+                : "";
+        const category = columns === "compact" ? h`<td>${CONTAINER_CATEGORY_LABELS[container.category]}</td>` : "";
+        const image = columns === "full" ? h`<td>${container.image}</td>` : "";
+        return h`<tr><td>${containerNameCell(container)}</td><td>${containerStateBadge(container.state)}</td>${category}${detail}${image}<td>${portsCell(container.ports)}</td></tr>`;
+    })}`;
 }
 
 /**
@@ -1666,18 +1479,16 @@ export function otherContainersSection(
     containers: ClassifiedContainer[],
     filter: ContainerFilter = "running",
     unavailable: string | null = null,
-): string {
-    if (unavailable) return `<section class="card"><h2>Other containers</h2>${note("warn", unavailable)}</section>`;
+): SafeHtml {
+    if (unavailable) return h`<section class="card"><h2>Other containers</h2>${note("warn", unavailable)}</section>`;
     const others = containers.filter((container) => container.category !== "managed" && matchesContainerFilter(container.state, filter));
-    const link = `<p><a href="/containers">View all containers →</a></p>`;
-    const head = `<th>Name</th><th>State</th><th>Category</th><th>Image</th><th>Ports</th>`;
+    const link = h`<p><a href="/containers">View all containers →</a></p>`;
+    const head = h`<th>Name</th><th>State</th><th>Category</th><th>Image</th><th>Ports</th>`;
     const content =
         others.length > 0
-            ? `<p class="muted">Docker containers outside managed stacks. Read only: Compose Panel never starts, stops or removes them.</p>` +
-              `<div class="table-wrap"><table class="table"><thead><tr>${head}</tr></thead><tbody>${containerRows(others, "compact")}</tbody></table></div>` +
-              link
-            : `<p class="muted">No other containers running. <a href="/containers?state=all">See all containers</a>.</p>`;
-    return `<section class="card"><h2>Other containers</h2>${content}</section>`;
+            ? h`<p class="muted">Docker containers outside managed stacks. Read only: Compose Panel never starts, stops or removes them.</p><div class="table-wrap"><table class="table"><thead><tr>${head}</tr></thead><tbody>${containerRows(others, "compact")}</tbody></table></div>${link}`
+            : h`<p class="muted">No other containers running. <a href="/containers?state=all">See all containers</a>.</p>`;
+    return h`<section class="card"><h2>Other containers</h2>${content}</section>`;
 }
 
 export interface ContainersPageOptions {
@@ -1703,28 +1514,20 @@ const CONTAINER_FILTERS: readonly [ContainerFilter, string][] = [
  * are plain links: no JavaScript. Managed containers are observation only here;
  * their lifecycle is on the stack page.
  */
-export function containersPage(options: ContainersPageOptions): string {
+export function containersPage(options: ContainersPageOptions): SafeHtml {
     const visible = options.containers.filter((container) => matchesContainerFilter(container.state, options.filter));
-    const filters = CONTAINER_FILTERS.map(([value, label]) => {
+    const filters = h`${CONTAINER_FILTERS.map(([value, label]) => {
         const active = value === options.filter;
-        return `<a href="/containers?state=${value}" class="btn${active ? " btn-primary" : ""}"${active ? ` aria-current="page"` : ""}>${label}</a>`;
-    }).join("");
+        return h`<a href="/containers?state=${value}" class="btn${active ? " btn-primary" : ""}"${active ? h` aria-current="page"` : ""}>${label}</a>`;
+    })}`;
     const order: ContainerCategory[] = ["managed", "external", "standalone"];
-    const sections = order
-        .map((category) => {
-            const list = visible.filter((container) => container.category === category);
-            if (list.length === 0) return "";
-            const content = `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>State</th><th class="col-optional">Detail</th><th>Image</th><th>Ports</th></tr></thead><tbody>${containerRows(list, "full")}</tbody></table></div>`;
-            return `<section class="card"><h2>${escapeHtml(CONTAINER_CATEGORY_LABELS[category])} <span class="muted">(${list.length})</span></h2>${content}</section>`;
-        })
-        .join("");
-    const body =
-        `<p class="crumbs"><a href="/">← All stacks</a></p>` +
-        `<div class="page-head"><h1>Containers</h1></div>` +
-        `<p class="lead">Every container Docker reports. <strong>Managed</strong> containers belong to a stack and are driven from its page; <strong>External Compose</strong> and <strong>Standalone</strong> containers are observed only. Read only: no start, stop, restart or remove.</p>` +
-        (options.note ? note("warn", options.note) : "") +
-        `<div class="toolbar">${filters}</div>` +
-        (sections || (options.note ? "" : note("info", "No containers match this view.")));
+    const sections = h`${order.map((category) => {
+        const list = visible.filter((container) => container.category === category);
+        if (list.length === 0) return "";
+        const content = h`<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>State</th><th class="col-optional">Detail</th><th>Image</th><th>Ports</th></tr></thead><tbody>${containerRows(list, "full")}</tbody></table></div>`;
+        return h`<section class="card"><h2>${CONTAINER_CATEGORY_LABELS[category]} <span class="muted">(${list.length})</span></h2>${content}</section>`;
+    })}`;
+    const body = h`<p class="crumbs"><a href="/">← All stacks</a></p><div class="page-head"><h1>Containers</h1></div><p class="lead">Every container Docker reports. <strong>Managed</strong> containers belong to a stack and are driven from its page; <strong>External Compose</strong> and <strong>Standalone</strong> containers are observed only. Read only: no start, stop, restart or remove.</p>${options.note ? note("warn", options.note) : ""}<div class="toolbar">${filters}</div>${sections.markup || options.note ? sections : note("info", "No containers match this view.")}`;
     return documentHtml("Containers", body, {
         logoutCsrf: options.csrf,
         access: options.access,
@@ -1735,80 +1538,63 @@ export function containersPage(options: ContainersPageOptions): string {
     });
 }
 
-function containerTime(value: string | null): string {
-    if (!value) return `<span class="muted">—</span>`;
+function containerTime(value: string | null): SafeHtml {
+    if (!value) return h`<span class="muted">—</span>`;
     const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return escapeHtml(value);
+    if (Number.isNaN(date.getTime())) return h`${value}`;
     const iso = date.toISOString();
-    return `<time datetime="${escapeHtml(iso)}" data-local-time="full">${escapeHtml(iso.slice(0, 19).replace("T", " "))} UTC</time>`;
+    return h`<time datetime="${iso}" data-local-time="full">${iso.slice(0, 19).replace("T", " ")} UTC</time>`;
 }
 
-function healthCell(health: string | null): string {
-    if (!health) return `<span class="muted">Not configured</span>`;
+function healthCell(health: string | null): SafeHtml {
+    if (!health) return h`<span class="muted">Not configured</span>`;
     const key = health.toLowerCase();
     const cls = key === "healthy" ? "state-done" : key === "unhealthy" ? "state-failed" : "state-stopped";
     const label = HEALTH_LABELS[key] ?? health;
-    return `<span class="state ${cls}">${escapeHtml(label)}</span>`;
+    return h`<span class="state ${cls}">${label}</span>`;
 }
 
-function detailRow(label: string, value: string): string {
-    return `<tr><th scope="row">${escapeHtml(label)}</th><td>${value}</td></tr>`;
+function detailRow(label: string, value: SafeHtml): SafeHtml {
+    return h`<tr><th scope="row">${label}</th><td>${value}</td></tr>`;
 }
 
-function containerPortsSection(details: ContainerDetails): string {
+function containerPortsSection(details: ContainerDetails): SafeHtml {
     if (details.ports.length === 0) {
-        return `<section class="card"><h2>Ports</h2><p class="muted">No port published or exposed.</p></section>`;
+        return h`<section class="card"><h2>Ports</h2><p class="muted">No port published or exposed.</p></section>`;
     }
-    const rows = details.ports
-        .map((port) => {
-            const host = port.host ? `<code>${escapeHtml(port.host)}</code>` : `<span class="muted">Not published</span>`;
-            const scope = port.publicInterface ? ` <span class="state state-stopped">All interfaces</span>` : "";
-            return `<tr><td><code>${escapeHtml(port.container)}</code></td><td>${host}${scope}</td></tr>`;
-        })
-        .join("");
-    return (
-        `<section class="card"><h2>Ports</h2>` +
-        `<p class="muted">“All interfaces” means Docker binds the port on every host interface. A firewall or NAT outside the panel may still block it.</p>` +
-        `<div class="table-wrap"><table class="table"><thead><tr><th>Container</th><th>Host binding</th></tr></thead><tbody>${rows}</tbody></table></div></section>`
-    );
+    const rows = h`${details.ports.map((port) => {
+        const host = port.host ? h`<code>${port.host}</code>` : h`<span class="muted">Not published</span>`;
+        const scope = port.publicInterface ? h` <span class="state state-stopped">All interfaces</span>` : "";
+        return h`<tr><td><code>${port.container}</code></td><td>${host}${scope}</td></tr>`;
+    })}`;
+    return h`<section class="card"><h2>Ports</h2><p class="muted">“All interfaces” means Docker binds the port on every host interface. A firewall or NAT outside the panel may still block it.</p><div class="table-wrap"><table class="table"><thead><tr><th>Container</th><th>Host binding</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
 
-function containerNetworksSection(details: ContainerDetails): string {
+function containerNetworksSection(details: ContainerDetails): SafeHtml {
     if (details.networks.length === 0) {
-        return `<section class="card"><h2>Networks</h2><p class="muted">No network attachments reported.</p></section>`;
+        return h`<section class="card"><h2>Networks</h2><p class="muted">No network attachments reported.</p></section>`;
     }
-    const rows = details.networks
-        .map((network) => {
-            const ipv4 = network.ipv4 ? `<code>${escapeHtml(network.ipv4)}</code>` : `<span class="muted">—</span>`;
-            const names = network.dnsNames.length
-                ? network.dnsNames.map((name) => `<code>${escapeHtml(name)}</code>`).join(", ")
-                : `<span class="muted">—</span>`;
-            return `<tr><td><code>${escapeHtml(network.name)}</code></td><td>${ipv4}</td><td>${names}</td></tr>`;
-        })
-        .join("");
-    return `<section class="card"><h2>Networks</h2>
+    const rows = h`${details.networks.map((network) => {
+        const ipv4 = network.ipv4 ? h`<code>${network.ipv4}</code>` : h`<span class="muted">—</span>`;
+        const names = network.dnsNames.length
+            ? h`${network.dnsNames.map((name, index) => h`${index > 0 ? ", " : ""}<code>${name}</code>`)}`
+            : h`<span class="muted">—</span>`;
+        return h`<tr><td><code>${network.name}</code></td><td>${ipv4}</td><td>${names}</td></tr>`;
+    })}`;
+    return h`<section class="card"><h2>Networks</h2>
         <p class="muted">Attachments and DNS names reported by Docker; connectivity and name resolution are not checked.</p>
         <div class="table-wrap"><table class="table"><thead><tr><th>Network</th><th>IPv4</th><th>DNS names</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
 
-function containerMountsSection(details: ContainerDetails): string {
+function containerMountsSection(details: ContainerDetails): SafeHtml {
     if (details.mounts.length === 0) {
-        return `<section class="card"><h2>Mounts</h2><p class="muted">No mounts.</p></section>`;
+        return h`<section class="card"><h2>Mounts</h2><p class="muted">No mounts.</p></section>`;
     }
-    const rows = details.mounts
-        .map((mount) => {
-            const mode = mount.mode || (mount.readOnly ? "ro" : "rw");
-            return (
-                `<tr><td>${escapeHtml(mount.type)}</td><td>${mount.source ? `<code>${escapeHtml(mount.source)}</code>` : `<span class="muted">—</span>`}</td>` +
-                `<td><code>${escapeHtml(mount.destination)}</code></td><td>${escapeHtml(mode)}</td></tr>`
-            );
-        })
-        .join("");
-    return (
-        `<section class="card"><details><summary>Mounts (${details.mounts.length})</summary>` +
-        `<p class="muted">Host source paths are shown for debugging: treat them as sensitive.</p>` +
-        `<div class="table-wrap"><table class="table"><thead><tr><th>Type</th><th>Source (host)</th><th>Destination</th><th>Mode</th></tr></thead><tbody>${rows}</tbody></table></div></details></section>`
-    );
+    const rows = h`${details.mounts.map((mount) => {
+        const mode = mount.mode || (mount.readOnly ? "ro" : "rw");
+        return h`<tr><td>${mount.type}</td><td>${mount.source ? h`<code>${mount.source}</code>` : h`<span class="muted">—</span>`}</td><td><code>${mount.destination}</code></td><td>${mode}</td></tr>`;
+    })}`;
+    return h`<section class="card"><details><summary>Mounts (${details.mounts.length})</summary><p class="muted">Host source paths are shown for debugging: treat them as sensitive.</p><div class="table-wrap"><table class="table"><thead><tr><th>Type</th><th>Source (host)</th><th>Destination</th><th>Mode</th></tr></thead><tbody>${rows}</tbody></table></div></details></section>`;
 }
 
 /**
@@ -1816,19 +1602,10 @@ function containerMountsSection(details: ContainerDetails): string {
  * call is a single bounded read, re-run on demand. The `data-container-logs`
  * URL is fetched by app.js; the "Latest ... lines" link works without scripts.
  */
-export function containerLogsPanel(id: string, tailLines: number, timezone = ""): string {
+export function containerLogsPanel(id: string, tailLines: number, timezone = ""): SafeHtml {
     const base = `/containers/${encodeURIComponent(id)}/logs`;
-    const zoneHint = timezone
-        ? ` Times are shown in <strong>${escapeHtml(timezone)}</strong>.`
-        : ` Times are shown in your browser's time zone.`;
-    return (
-        `<section class="card logs" data-container-logs="${base}"><h2>Logs</h2>` +
-        `<p class="muted">Last ${tailLines} lines, read once on demand. Read only: the panel never follows or restarts this container.${zoneHint}</p>` +
-        `<div class="toolbar"><a class="btn" href="${base}?tail=${tailLines}">Latest ${tailLines} lines</a><button type="button" class="btn" id="container-logs-refresh">Refresh</button></div>` +
-        `<p id="container-logs-status" class="muted" role="status">Not loaded.</p>` +
-        `<pre class="output" id="container-logs-output"></pre>` +
-        `</section>`
-    );
+    const zoneHint = timezone ? h` Times are shown in <strong>${timezone}</strong>.` : h` Times are shown in your browser's time zone.`;
+    return h`<section class="card logs" data-container-logs="${base}"><h2>Logs</h2><p class="muted">Last ${tailLines} lines, read once on demand. Read only: the panel never follows or restarts this container.${zoneHint}</p><div class="toolbar"><a class="btn" href="${base}?tail=${tailLines}">Latest ${tailLines} lines</a><button type="button" class="btn" id="container-logs-refresh">Refresh</button></div><p id="container-logs-status" class="muted" role="status">Not loaded.</p><pre class="output" id="container-logs-output"></pre></section>`;
 }
 
 export interface ContainerDetailPageOptions {
@@ -1848,47 +1625,21 @@ export interface ContainerDetailPageOptions {
  * projection, ports, networks, restart policy, health and mounts (collapsed); there is no
  * start/stop/remove/exec and no env or args.
  */
-export function containerDetailPage(options: ContainerDetailPageOptions): string {
+export function containerDetailPage(options: ContainerDetailPageOptions): SafeHtml {
     const container = options.container;
     const details = options.details;
     const name = container.name || container.id.slice(0, 12);
     const stackLink =
         container.category === "managed" && container.stack
-            ? ` · <a href="/stacks/${encodeURIComponent(container.stack)}">Stack ${escapeHtml(container.stack)}</a>`
+            ? h` · <a href="/stacks/${encodeURIComponent(container.stack)}">Stack ${container.stack}</a>`
             : "";
-    let extras: string;
+    let extras: SafeHtml;
     if (details) {
-        extras =
-            `<section class="card"><h2>Details</h2><div class="table-wrap"><table class="table"><tbody>` +
-            detailRow("Container ID", `<code>${escapeHtml(details.id)}</code>`) +
-            detailRow("Image", details.image ? `<code>${escapeHtml(details.image)}</code>` : `<span class="muted">—</span>`) +
-            detailRow("State", `${containerStateBadge(details.state)} <span class="muted">${escapeHtml(container.status)}</span>`) +
-            detailRow("Health", healthCell(details.health)) +
-            detailRow(
-                "Restart policy",
-                details.restartPolicy ? `<code>${escapeHtml(details.restartPolicy)}</code>` : `<span class="muted">—</span>`,
-            ) +
-            detailRow("Created", containerTime(details.created)) +
-            detailRow("Started", containerTime(details.startedAt)) +
-            detailRow("Finished", containerTime(details.finishedAt)) +
-            detailRow("Exit code", details.exitCode !== null ? `<code>${details.exitCode}</code>` : `<span class="muted">—</span>`) +
-            `</tbody></table></div></section>` +
-            containerPortsSection(details) +
-            containerNetworksSection(details) +
-            containerMountsSection(details);
+        extras = h`<section class="card"><h2>Details</h2><div class="table-wrap"><table class="table"><tbody>${detailRow("Container ID", h`<code>${details.id}</code>`)}${detailRow("Image", details.image ? h`<code>${details.image}</code>` : h`<span class="muted">—</span>`)}${detailRow("State", h`${containerStateBadge(details.state)} <span class="muted">${container.status}</span>`)}${detailRow("Health", healthCell(details.health))}${detailRow("Restart policy", details.restartPolicy ? h`<code>${details.restartPolicy}</code>` : h`<span class="muted">—</span>`)}${detailRow("Created", containerTime(details.created))}${detailRow("Started", containerTime(details.startedAt))}${detailRow("Finished", containerTime(details.finishedAt))}${detailRow("Exit code", details.exitCode !== null ? h`<code>${details.exitCode}</code>` : h`<span class="muted">—</span>`)}</tbody></table></div></section>${containerPortsSection(details)}${containerNetworksSection(details)}${containerMountsSection(details)}`;
     } else {
-        extras =
-            `<section class="card"><h2>Details</h2><p class="muted">No details available.</p></section>` +
-            `<section class="card"><h2>Ports</h2><p class="muted">Ports are shown from the container list: <code>${escapeHtml(container.ports || "none")}</code>.</p></section>`;
+        extras = h`<section class="card"><h2>Details</h2><p class="muted">No details available.</p></section><section class="card"><h2>Ports</h2><p class="muted">Ports are shown from the container list: <code>${container.ports || "none"}</code>.</p></section>`;
     }
-    const body =
-        `<p class="crumbs"><a href="/containers">← All containers</a></p>` +
-        `<div class="page-head"><h1>${escapeHtml(name)}</h1></div>` +
-        `<p class="meta">${containerStateBadge(container.state)}<span class="state">${escapeHtml(CONTAINER_CATEGORY_LABELS[container.category])}</span>` +
-        `<span class="muted">Read only: observation only, no action on this container.</span>${stackLink}</p>` +
-        (options.note ? note("warn", options.note) : "") +
-        extras +
-        containerLogsPanel(container.id, options.logTailLines, options.timezone);
+    const body = h`<p class="crumbs"><a href="/containers">← All containers</a></p><div class="page-head"><h1>${name}</h1></div><p class="meta">${containerStateBadge(container.state)}<span class="state">${CONTAINER_CATEGORY_LABELS[container.category]}</span><span class="muted">Read only: observation only, no action on this container.</span>${stackLink}</p>${options.note ? note("warn", options.note) : ""}${extras}${containerLogsPanel(container.id, options.logTailLines, options.timezone)}`;
     return documentHtml(name, body, {
         logoutCsrf: options.csrf,
         access: options.access,
@@ -1899,8 +1650,8 @@ export function containerDetailPage(options: ContainerDetailPageOptions): string
     });
 }
 
-export function htmlResponse(body: string, status = 200): Response {
-    return new Response(body, {
+export function htmlResponse(body: SafeHtml, status = 200): Response {
+    return new Response(body.markup, {
         status,
         headers: {
             "Content-Type": "text/html; charset=utf-8",
@@ -1951,30 +1702,27 @@ function recoveryText(identity: SelfIdentity): string {
  * starts the one-shot updater after an explicit confirmation. Both are plain
  * forms; app.js only waits for the panel to come back after a restart.
  */
-export function aboutPage(options: AboutPageOptions): string {
+export function aboutPage(options: AboutPageOptions): SafeHtml {
     const { status } = options;
-    const timeTag = (iso: string | null): string =>
+    const timeTag = (iso: string | null): SafeHtml =>
         iso
-            ? `<time datetime="${escapeHtml(iso)}" data-local-time="full">${escapeHtml(iso.slice(0, 19).replace("T", " "))} UTC</time>`
-            : `<span class="muted">—</span>`;
+            ? h`<time datetime="${iso}" data-local-time="full">${iso.slice(0, 19).replace("T", " ")} UTC</time>`
+            : h`<span class="muted">—</span>`;
     const error = options.error ? note("error", options.error.message, { title: options.error.title }) : "";
     const notice = options.notice ? note(options.notice.kind, options.notice.text) : "";
     const support = status.support;
     const identity = support.kind === "ready" ? support.identity : null;
 
-    const rows = [detailRow("Version", `<code>${escapeHtml(VERSION)}</code>`)];
+    const rows: SafeHtml[] = [detailRow("Version", h`<code>${VERSION}</code>`)];
     if (identity) {
         const running = status.current
-            ? `<span class="version">${escapeHtml(versionText(status.current))}</span>`
-            : `<span class="muted">unknown</span>`;
+            ? h`<span class="version">${versionText(status.current)}</span>`
+            : h`<span class="muted">unknown</span>`;
         rows.push(
-            detailRow("Image", `<code>${escapeHtml(identity.imageRef)}</code>`),
+            detailRow("Image", h`<code>${identity.imageRef}</code>`),
             detailRow("Running image", running),
-            detailRow(
-                "Compose project",
-                `<code>${escapeHtml(identity.project)}</code> · service <code>${escapeHtml(identity.service)}</code>`,
-            ),
-            detailRow("Deployment directory", `<code>${escapeHtml(identity.workingDir)}</code>`),
+            detailRow("Compose project", h`<code>${identity.project}</code> · service <code>${identity.service}</code>`),
+            detailRow("Deployment directory", h`<code>${identity.workingDir}</code>`),
         );
     }
     const unsupported =
@@ -1983,96 +1731,92 @@ export function aboutPage(options: AboutPageOptions): string {
                   title: "Self-update unavailable.",
               })
             : "";
-    const panelCard = `<section class="card"><h2>This panel</h2><div class="table-wrap"><table class="table"><tbody>${rows.join("")}</tbody></table></div>${unsupported}</section>`;
+    const panelCard = h`<section class="card"><h2>This panel</h2><div class="table-wrap"><table class="table"><tbody>${rows}</tbody></table></div>${unsupported}</section>`;
 
     const lastRun = status.lastRun;
     const updating = options.pending || (lastRun.kind === "run" && lastRun.run.outcome === "running");
-    let updatesCard = "";
+    let updatesCard: SafeHtml = EMPTY;
     if (identity) {
-        let body: string;
+        let body: SafeHtml;
         if (updating) {
             const waiting = note(
                 "info",
                 "Compose Panel restarts during the update, so this page is unavailable for a moment. It reloads by itself when the panel is back; sign in again then. Your stacks keep running.",
                 { title: "An update is running." },
             );
-            body = `<div data-self-update-wait>${waiting}</div>`;
+            body = h`<div data-self-update-wait>${waiting}</div>`;
         } else {
             const available = status.available;
-            let ready: string;
+            let ready: SafeHtml;
             if (available) {
                 const from = status.current ? versionText(status.current) : "current";
                 const link = available.link
-                    ? ` · <a href="${escapeHtml(available.link.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(available.link.label)}</a>`
+                    ? h` · <a href="${available.link.href}" target="_blank" rel="noopener noreferrer">${available.link.label}</a>`
                     : "";
-                const sides = `<p><span class="state state-update">Newer image downloaded</span> <span class="version">${escapeHtml(from)}</span> → <span class="version">${escapeHtml(versionText(available.version))}</span>${link}</p>`;
+                const sides = h`<p><span class="state state-update">Newer image downloaded</span> <span class="version">${from}</span> → <span class="version">${versionText(available.version)}</span>${link}</p>`;
                 const verdict = status.verdict;
-                let install: string;
+                let install: SafeHtml;
                 if (verdict === null) {
                     install = note("info", "Check again to verify this image against its published release before installing it.");
                 } else if (verdict.kind === "refused") {
                     install = note("warn", verdict.reason, { title: "Not installable." });
                 } else if (verdict.kind === "waiting") {
                     const at = new Date(verdict.installableAt).toISOString();
-                    install = `<div class="note note-info"><strong>Waiting period.</strong> Release ${escapeHtml(verdict.version)} was published ${timeTag(verdict.publishedAt)}. Installation waits 72 hours after both publication and the latest digest registration, until ${timeTag(at)}. To update sooner, use the host commands in docs/deployment.md.</div>`;
+                    install = h`<div class="note note-info"><strong>Waiting period.</strong> Release ${verdict.version} was published ${timeTag(verdict.publishedAt)}. Installation waits 72 hours after both publication and the latest digest registration, until ${timeTag(at)}. To update sooner, use the host commands in docs/deployment.md.</div>`;
                 } else {
                     const warning = note(
                         "warn",
                         "Compose Panel restarts during the update: the page is unavailable for a moment and you sign in again afterwards. Your stacks keep running. Wait for running actions and saves to finish first. Click the button above again to cancel.",
                     );
-                    install = `<p class="muted">Release ${escapeHtml(verdict.version)}, published ${timeTag(verdict.publishedAt)}. The downloaded image matches the release digest and the versioned registry.</p>
+                    install = h`<p class="muted">Release ${verdict.version}, published ${timeTag(verdict.publishedAt)}. The downloaded image matches the release digest and the versioned registry.</p>
 <details class="confirm"><summary><span class="btn btn-primary">Install update…</span></summary>
-<div class="confirm-panel">${warning}<form method="post" action="/about/update"><input type="hidden" name="csrf" value="${escapeHtml(options.csrf)}"><input type="hidden" name="target" value="${escapeHtml(available.imageId)}"><button type="submit" class="btn btn-primary" data-busy-label="Starting…">Yes, install now</button></form></div>
+<div class="confirm-panel">${warning}<form method="post" action="/about/update"><input type="hidden" name="csrf" value="${options.csrf}"><input type="hidden" name="target" value="${available.imageId}"><button type="submit" class="btn btn-primary" data-busy-label="Starting…">Yes, install now</button></form></div>
 </details>`;
                 }
-                ready = `${sides}${install}`;
+                ready = h`${sides}${install}`;
             } else {
-                ready = `<p class="muted">No newer image of <code>${escapeHtml(identity.imageRef)}</code> has been downloaded. Use the <code>latest</code> tag on the host to follow new release versions.</p>`;
+                ready = h`<p class="muted">No newer image of <code>${identity.imageRef}</code> has been downloaded. Use the <code>latest</code> tag on the host to follow new release versions.</p>`;
             }
-            body = `${ready}
-<form method="post" action="/about/check" class="op-row"><input type="hidden" name="csrf" value="${escapeHtml(options.csrf)}"><button type="submit" class="btn" data-busy-label="Checking…">Check &amp; download update</button><p class="op-help">Downloads <code>${escapeHtml(identity.imageRef)}</code> if a newer image was published, then checks its release and digest history on GitHub. Nothing restarts.</p></form>`;
+            body = h`${ready}
+<form method="post" action="/about/check" class="op-row"><input type="hidden" name="csrf" value="${options.csrf}"><button type="submit" class="btn" data-busy-label="Checking…">Check &amp; download update</button><p class="op-help">Downloads <code>${identity.imageRef}</code> if a newer image was published, then checks its release and digest history on GitHub. Nothing restarts.</p></form>`;
         }
-        updatesCard = `<section class="card"><h2>Updates</h2>${body}<p class="muted"><a href="https://github.com/lekoala/compose-panel/blob/master/releases.json" target="_blank" rel="noopener noreferrer">Release registry</a> · <a href="https://github.com/lekoala/compose-panel/commits/master/releases.json" target="_blank" rel="noopener noreferrer">Digest history</a></p></section>`;
+        updatesCard = h`<section class="card"><h2>Updates</h2>${body}<p class="muted"><a href="https://github.com/lekoala/compose-panel/blob/master/releases.json" target="_blank" rel="noopener noreferrer">Release registry</a> · <a href="https://github.com/lekoala/compose-panel/commits/master/releases.json" target="_blank" rel="noopener noreferrer">Digest history</a></p></section>`;
     }
 
-    let lastCard = "";
+    let lastCard: SafeHtml = EMPTY;
     if (lastRun.kind === "foreign") {
-        lastCard = `<section class="card"><h2>Last update</h2>${note("warn", `A container named ${UPDATER_NAME} exists but was not created by the panel. The panel does not read or remove it.`)}</section>`;
+        lastCard = h`<section class="card"><h2>Last update</h2>${note("warn", `A container named ${UPDATER_NAME} exists but was not created by the panel. The panel does not read or remove it.`)}</section>`;
     } else if (lastRun.kind === "run") {
         const run = lastRun.run;
         const outcome = UPDATER_OUTCOMES[run.outcome];
-        const open = run.outcome === "failed" || run.outcome === "refused" ? " open" : "";
+        const open = run.outcome === "failed" || run.outcome === "refused" ? h` open` : "";
         const output =
             options.output === null
-                ? `<p class="muted">Docker could not read the updater output. Run <code>docker logs ${UPDATER_NAME}</code> on the host.</p>`
-                : `<details${open}><summary>Updater output</summary><pre class="output">${escapeHtml(options.output.replace(/\s+$/, "") || "(no output)")}</pre></details>`;
+                ? h`<p class="muted">Docker could not read the updater output. Run <code>docker logs ${UPDATER_NAME}</code> on the host.</p>`
+                : h`<details${open}><summary>Updater output</summary><pre class="output">${options.output.replace(/\s+$/, "") || "(no output)"}</pre></details>`;
         const recovery =
             run.outcome === "failed" && identity
-                ? `${note("error", "The panel container may not be in the expected state. Run these commands on the host to finish or redo the update.", { title: "Update failed." })}<pre class="output">${escapeHtml(recoveryText(identity))}</pre>`
+                ? h`${note("error", "The panel container may not be in the expected state. Run these commands on the host to finish or redo the update.", { title: "Update failed." })}<pre class="output">${recoveryText(identity)}</pre>`
                 : "";
         // The updater kept the exact previous image; offer the way back after
         // any update that reached the recreate.
         const rollback =
             (run.outcome === "failed" || run.outcome === "updated") && identity && run.previousImage
-                ? `<details${run.outcome === "failed" ? " open" : ""}><summary>Roll back to the previous image</summary><p class="muted">The previous image is kept locally as <code>${escapeHtml(ROLLBACK_TAG)}</code>. These host commands recreate the panel from it, without downloading anything or editing a file.</p><pre class="output">${escapeHtml(rollbackCommands(identity).join("\n"))}</pre></details>`
+                ? h`<details${run.outcome === "failed" ? h` open` : ""}><summary>Roll back to the previous image</summary><p class="muted">The previous image is kept locally as <code>${ROLLBACK_TAG}</code>. These host commands recreate the panel from it, without downloading anything or editing a file.</p><pre class="output">${rollbackCommands(identity).join("\n")}</pre></details>`
                 : "";
-        const imageRow = (label: string, version: string | null, id: string | null): string =>
-            id
-                ? detailRow(label, `${version ? `<span class="version">${escapeHtml(version)}</span> ` : ""}<code>${escapeHtml(id)}</code>`)
-                : "";
-        const images =
-            imageRow("Previous image", run.previousVersion, run.previousImage) +
-            imageRow("Target image", run.targetVersion, run.targetImage);
-        const imagesTable = images ? `<div class="table-wrap"><table class="table"><tbody>${images}</tbody></table></div>` : "";
-        const ended = run.finishedAt ? `<span class="muted">ended ${timeTag(run.finishedAt)}</span>` : "";
-        lastCard = `<section class="card"><h2>Last update</h2>
-<p class="meta"><span class="state ${outcome.cls}">${escapeHtml(outcome.label)}</span><span class="muted">started ${timeTag(run.startedAt)}</span>${ended}</p>
+        const imageRow = (label: string, version: string | null, id: string | null): SafeHtml =>
+            id ? detailRow(label, h`${version ? h`<span class="version">${version}</span> ` : ""}<code>${id}</code>`) : EMPTY;
+        const images = h`${imageRow("Previous image", run.previousVersion, run.previousImage)}${imageRow("Target image", run.targetVersion, run.targetImage)}`;
+        const imagesTable = images.markup ? h`<div class="table-wrap"><table class="table"><tbody>${images}</tbody></table></div>` : "";
+        const ended = run.finishedAt ? h`<span class="muted">ended ${timeTag(run.finishedAt)}</span>` : "";
+        lastCard = h`<section class="card"><h2>Last update</h2>
+<p class="meta"><span class="state ${outcome.cls}">${outcome.label}</span><span class="muted">started ${timeTag(run.startedAt)}</span>${ended}</p>
 ${imagesTable}${recovery}${rollback}${output}</section>`;
     }
 
-    const body = `<p class="crumbs"><a href="/">← All stacks</a></p>
+    const body = h`<p class="crumbs"><a href="/">← All stacks</a></p>
 <div class="page-head"><h1>About</h1></div>
-<p class="lead">Compose Panel ${escapeHtml(VERSION)}. Updating replaces only the panel container; your stacks keep running.</p>
+<p class="lead">Compose Panel ${VERSION}. Updating replaces only the panel container; your stacks keep running.</p>
 ${error}${notice}${panelCard}${updatesCard}${lastCard}`;
     return documentHtml("About", body, {
         logoutCsrf: options.csrf,

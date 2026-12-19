@@ -62,7 +62,7 @@ test("the first render and the live refresh share their rows", () => {
         insights: view,
         disk: null,
         maintenance: { last: null, imagesLast: null, preview: null },
-    });
+    }).markup;
     const live = serverLiveView(view, INFO.memoryTotalBytes);
     expect(tbody(page, "live-stats")).toBe(live.statsHtml!);
     expect(tbody(page, "live-stacks")).toBe(live.stacksHtml!);

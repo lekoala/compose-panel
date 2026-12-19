@@ -226,7 +226,7 @@ test("escapes metadata and refuses active or credential-bearing links", () => {
         expect(metadataUrl(url)).toBeNull();
     const html = deploymentSection([image], {
         app: { "stack.url": "javascript:alert(1)", "stack.build.url": 'https://ci.example/?q="x"' },
-    });
+    }).markup;
     expect(html).not.toContain("<script>");
     expect(html).toContain("&lt;script&gt;");
     expect(html).not.toContain('href="javascript:');
@@ -250,21 +250,21 @@ test("failed image reads do not invent a deployed version", async () => {
 test("renders a metadata disclosure only when it contains actual fields", () => {
     const emptyCases: (DeclaredMetadata | null | undefined)[] = [undefined, null, {}, { app: {} }, { app: { "stack.version": "" } }];
     for (const declared of emptyCases) {
-        expect(deploymentSection([], declared)).not.toContain("<details>");
+        expect(deploymentSection([], declared).markup).not.toContain("<details>");
     }
-    const html = deploymentSection([], { empty: {}, app: { "stack.version": "1.2.3" } });
+    const html = deploymentSection([], { empty: {}, app: { "stack.version": "1.2.3" } }).markup;
     expect(html).toContain("<details>");
     expect(html).toContain("<dd><code>1.2.3</code></dd>");
     expect(html).not.toContain("<h3>empty</h3>");
 });
 
 test("undeployed stacks omit the deployed card and failed config stays visible outside a disclosure", () => {
-    expect(deploymentSection([], {}, false)).toBe("");
-    const unavailable = deploymentSection([], null, false);
+    expect(deploymentSection([], {}, false).markup).toBe("");
+    const unavailable = deploymentSection([], null, false).markup;
     expect(unavailable).toContain('class="note note-warn"');
     expect(unavailable).not.toContain("<details>");
     const image = deployedImage("app", "app-1", { id: oldId, repoTags: [], repoDigests: [], created: null, labels: {} });
-    const declared = deploymentSection([image], { app: { "stack.version": "declared-v2" } }, false);
+    const declared = deploymentSection([image], { app: { "stack.version": "declared-v2" } }, false).markup;
     expect(declared).toContain("<details>");
     expect(declared).toContain("declared-v2");
     expect(declared).not.toContain(oldId);
@@ -309,12 +309,12 @@ test("a declared deployment owner is kept only when every declaring service agre
 });
 
 test("the deployment owner is escaped and only marks managed stacks", () => {
-    expect(managedByBadge(null)).toBe("");
-    const badge = managedByBadge("<b>CI</b>");
+    expect(managedByBadge(null).markup).toBe("");
+    const badge = managedByBadge("<b>CI</b>").markup;
     expect(badge).toContain("&lt;b&gt;CI&lt;/b&gt;");
     expect(badge).not.toContain("<b>");
-    const plain = operationControls("demo", "token", { busy: false, state: "running" });
-    const managed = operationControls("demo", "token", { busy: false, state: "running", managedBy: "<b>CI</b>" });
+    const plain = operationControls("demo", "token", { busy: false, state: "running" }).markup;
+    const managed = operationControls("demo", "token", { busy: false, state: "running", managedBy: "<b>CI</b>" }).markup;
     expect(plain).not.toContain("CI");
     expect(managed).toContain("&lt;b&gt;CI&lt;/b&gt;");
     expect(managed).not.toContain("<b>");

@@ -288,7 +288,7 @@ describe("rendering", () => {
     const actions = { name: "demo", csrf: "token", busy: false };
 
     test("marks only pending services in the container cell, separate from actions", () => {
-        const html = servicesSection([service("app"), service("db")], "running", {}, actions, ["app"]);
+        const html = servicesSection([service("app"), service("db")], "running", {}, actions, ["app"]).markup;
         expect(html.match(/data-recreate-pending/g)).toHaveLength(1);
         const appRow = html.split("<tr>").find((row) => row.startsWith("<td>app</td>"))!;
         const cells = appRow.split("<td>").slice(1);
@@ -298,14 +298,19 @@ describe("rendering", () => {
     });
 
     test("shows nothing when no scoped action is offered", () => {
-        expect(servicesSection([service("app")], "unknown", {}, actions, ["app"])).not.toContain("data-recreate-pending");
+        expect(servicesSection([service("app")], "unknown", {}, actions, ["app"]).markup).not.toContain("data-recreate-pending");
     });
 
     test("the Actions card mentions pending services next to image updates", () => {
-        const withPending = operationControls("demo", "token", { busy: false, state: "running", recreatePending: ["app"] });
-        const without = operationControls("demo", "token", { busy: false, state: "running" });
+        const withPending = operationControls("demo", "token", { busy: false, state: "running", recreatePending: ["app"] }).markup;
+        const without = operationControls("demo", "token", { busy: false, state: "running" }).markup;
         expect(withPending.split("note-info").length).toBe(without.split("note-info").length + 1);
-        const both = operationControls("demo", "token", { busy: false, state: "running", updatesReady: ["db"], recreatePending: ["app"] });
+        const both = operationControls("demo", "token", {
+            busy: false,
+            state: "running",
+            updatesReady: ["db"],
+            recreatePending: ["app"],
+        }).markup;
         expect(both.split("note-info").length).toBe(without.split("note-info").length + 2);
     });
 });
