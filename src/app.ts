@@ -37,6 +37,7 @@ import {
 } from "./html.ts";
 import { serverLiveView, serverPage, type ServerImageReview } from "./features/server/views.ts";
 import { EMPTY, h, type SafeHtml } from "./framework/html.ts";
+import { formState, schemaFromParser, validateForm, type FormIssue } from "./framework/forms.ts";
 import { SelfUpdateError, SelfUpdater, isImageId } from "./self-update.ts";
 import { managedBy } from "./deployment.ts";
 import { createStack, StackCreationPartialError, type CreateStackRequest } from "./create-stack.ts";
@@ -106,6 +107,7 @@ import {
     renderManagedSiteArtifacts,
     MANAGED_SITE_GATEWAY_CONFIG,
     MANAGED_SITE_OPCACHE_CONFIG,
+    type ManagedSiteDraft,
 } from "./managed-site-generate.ts";
 import { createManagedSite, findManagedSitePortOwner, ManagedSiteCreationPartialError } from "./create-managed-site.ts";
 import { publishManagedSiteBaseline } from "./managed-site-baseline.ts";
@@ -329,6 +331,26 @@ function cookieSecureFor(request: Request, config: AppConfig): boolean {
 }
 
 const ENV_NOT_REGULAR = "This stack's .env is a symbolic link or not a regular file. For safety, the panel will not run Docker with it.";
+
+const newSiteDraftSchema = schemaFromParser<NewSiteDraft, ManagedSiteDraft>((raw) => {
+    const parsed = parseManagedSiteDraft(raw);
+    return parsed.ok ? { ok: true, value: parsed.draft } : parsed;
+});
+
+/** Fresh /new-site values: only the branch has a non-empty default. */
+const EMPTY_NEW_SITE_DRAFT: NewSiteDraft = {
+    name: "",
+    siteId: "",
+    project: "",
+    port: "",
+    channel: "",
+    gitUrl: "",
+    gitRef: "refs/heads/main",
+    paths: "",
+    databaseEngine: "",
+    databaseNetwork: "",
+    composer: false,
+};
 
 const ERROR_TITLES: Record<number, string> = {
     400: "Request refused",
@@ -1659,15 +1681,15 @@ export function createApp(options: AppOptions): App {
         }
     }
 
-    async function renderNewSite(csrf: string, draft?: Partial<NewSiteDraft>, error?: string, status = 200): Promise<Response> {
+    async function renderNewSite(csrf: string, draft?: NewSiteDraft, issues: readonly FormIssue[] = [], status = 200): Promise<Response> {
+        const form = formState(draft ?? EMPTY_NEW_SITE_DRAFT, issues, { submitted: draft !== undefined });
         return htmlResponse(
             newSitePage({
                 ...pageChrome(csrf),
                 csrf,
                 root: stacksRoot,
                 channels: MANAGED_SITE_CHANNELS,
-                draft,
-                error,
+                form,
                 nav: await sidebarNav("stacks"),
             }),
             status,
@@ -1691,28 +1713,29 @@ export function createApp(options: AppOptions): App {
     }
 
     function buildNewSite(stackDir: string, raw: NewSiteDraft) {
-        const parsed = parseManagedSiteDraft(raw);
-        if (!parsed.ok) return { ok: false as const, reason: parsed.reason };
+        const validation = validateForm(newSiteDraftSchema, raw);
+        if (!validation.ok) return { ok: false as const, issues: validation.form.issues };
+        const parsed = validation.output;
         const built = buildManagedSite({
             stackDir,
-            siteId: parsed.draft.siteId,
-            project: parsed.draft.project,
-            port: parsed.draft.port,
-            gitUrl: parsed.draft.gitUrl,
-            gitRef: parsed.draft.gitRef,
-            channel: parsed.draft.channel,
-            paths: parsed.draft.paths,
-            ...(parsed.draft.databaseEngine
+            siteId: parsed.siteId,
+            project: parsed.project,
+            port: parsed.port,
+            gitUrl: parsed.gitUrl,
+            gitRef: parsed.gitRef,
+            channel: parsed.channel,
+            paths: parsed.paths,
+            ...(parsed.databaseEngine
                 ? {
                       database: {
-                          engine: parsed.draft.databaseEngine as ManagedSiteDatabaseEngine,
-                          network: parsed.draft.databaseNetwork,
+                          engine: parsed.databaseEngine as ManagedSiteDatabaseEngine,
+                          network: parsed.databaseNetwork,
                       },
                   }
                 : {}),
-            composer: parsed.draft.composer,
+            composer: parsed.composer,
         });
-        return built.ok ? { ok: true as const, built, draft: parsed.draft } : { ok: false as const, reason: built.reason };
+        return built.ok ? { ok: true as const, built, draft: parsed } : { ok: false as const, issues: [{ message: built.reason }] };
     }
 
     async function handlePreviewSite(request: Request, session: Session): Promise<Response> {
@@ -1723,7 +1746,7 @@ export function createApp(options: AppOptions): App {
         const form = guard.form;
         const raw = newSiteDraftFromForm(form);
         const built = buildNewSite(join(stacksRoot, raw.name), raw);
-        if (!built.ok) return renderNewSite(csrf, raw, built.reason, 400);
+        if (!built.ok) return renderNewSite(csrf, raw, built.issues, 400);
         return htmlResponse(
             newSitePreviewPage({
                 ...pageChrome(csrf),
@@ -1794,7 +1817,7 @@ export function createApp(options: AppOptions): App {
         const raw = newSiteDraftFromForm(form);
         const stackDir = join(stacksRoot, raw.name);
         const built = buildNewSite(stackDir, raw);
-        if (!built.ok) return renderNewSite(csrf, raw, built.reason, 400);
+        if (!built.ok) return renderNewSite(csrf, raw, built.issues, 400);
         try {
             // The port is the only shared resource that is not covered by the
             // per-stack lock: serialize creations that would claim the same one.
@@ -1853,7 +1876,7 @@ export function createApp(options: AppOptions): App {
                 actor: clientKey(request, config),
                 stack: built.draft.name,
             });
-            return renderNewSite(csrf, raw, message, status);
+            return renderNewSite(csrf, raw, [{ message }], status);
         }
     }
 

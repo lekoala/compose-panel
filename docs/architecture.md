@@ -119,6 +119,27 @@ untagged template, `String(view)`, concatenation) instead of rendering
 `h` template everywhere else. `tests/route-guards.test.ts` renders every
 authenticated GET page and checks that no `[object Object]` reaches it.
 
+### Forms and Standard Schema
+
+`src/framework/forms.ts` implements the structural Standard Schema v1 contract
+without a dependency. `schemaFromParser` adapts a parser that returns
+`{ ok: true; value }` or `{ ok: false; reason; field? }`; a failure becomes one
+issue, with `path: [field]` when the parser names the field and no path when the
+error belongs to the whole form. `validateForm(schema, rawValues)` validates
+synchronously (an async schema is refused) and keeps the raw submitted values
+next to the issues in a `FormState`: `value(name)` for redisplay, `error(name)`
+and `aria(name)` for a field's error element and ARIA attributes,
+`formError()` for path-less issues, and `summary()` for the top-of-form alert,
+where field errors link to their input.
+
+`/new-site` is the only form with a parser today: `parseManagedSiteDraft`
+returns the failing field for single-field errors. The "database engine and
+network: both or neither" rule spans two fields, and `buildManagedSite` errors
+(git URL, branch, manifest) arrive after the parser, so both stay form-level.
+A port conflict found against the host is a route-level 409 error, also shown
+form-level. Collecting every error in one pass is deferred until a second
+consumer needs it; the framework already accepts several issues and paths.
+
 A dynamic region has exactly one renderer. The Server stats, stacks, attention
 and exited tables are produced by the same functions on the first load and by
 `GET /server/stats`; the endpoint returns the escaped row fragments and the

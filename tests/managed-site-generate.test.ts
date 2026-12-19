@@ -64,6 +64,31 @@ describe("parseManagedSiteDraft", () => {
         expect(parseManagedSiteDraft(draft({ paths: "shared/../etc" })).ok).toBe(false);
         expect(parseManagedSiteDraft(draft({ paths: "shared/a/../../etc" })).ok).toBe(false);
     });
+
+    test("names the field each failure belongs to and leaves cross-field errors form-level", () => {
+        const fieldOf = (overrides: Record<string, string>) => {
+            const result = parseManagedSiteDraft(draft(overrides));
+            expect(result.ok).toBe(false);
+            return result.ok ? undefined : result.field;
+        };
+        expect(fieldOf({ name: "Acme Shop" })).toBe("name");
+        expect(fieldOf({ siteId: "x" })).toBe("siteId");
+        expect(fieldOf({ project: "Acme" })).toBe("project");
+        expect(fieldOf({ port: "" })).toBe("port");
+        expect(fieldOf({ port: "40999" })).toBe("port");
+        expect(fieldOf({ channel: "php-9" })).toBe("channel");
+        expect(fieldOf({ paths: "uploads" })).toBe("paths");
+        expect(fieldOf({ databaseEngine: "sqlite", databaseNetwork: "acme-db" })).toBe("databaseEngine");
+        expect(fieldOf({ databaseEngine: "mysql", databaseNetwork: "../acme" })).toBe("databaseNetwork");
+
+        // The "both or neither" rule spans two fields, so it stays form-level.
+        const engineOnly = parseManagedSiteDraft(draft({ databaseEngine: "mysql" }));
+        expect(engineOnly.ok).toBe(false);
+        if (!engineOnly.ok) expect("field" in engineOnly).toBe(false);
+        const networkOnly = parseManagedSiteDraft(draft({ databaseNetwork: "acme-db" }));
+        expect(networkOnly.ok).toBe(false);
+        if (!networkOnly.ok) expect("field" in networkOnly).toBe(false);
+    });
 });
 
 describe("buildManagedSite", () => {

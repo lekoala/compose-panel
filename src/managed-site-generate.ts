@@ -310,7 +310,10 @@ export type ManagedSiteDraft = {
     composer: boolean;
 };
 
-export type ManagedSiteDraftResult = { ok: true; draft: ManagedSiteDraft } | { ok: false; reason: string };
+/** The form field an error belongs to; errors spanning fields or the host state stay form-level. */
+export type ManagedSiteDraftField = "name" | "siteId" | "project" | "port" | "channel" | "paths" | "databaseEngine" | "databaseNetwork";
+
+export type ManagedSiteDraftResult = { ok: true; draft: ManagedSiteDraft } | { ok: false; reason: string; field?: ManagedSiteDraftField };
 
 /**
  * Validate the creation form. The browser only chooses bounded identifiers and
@@ -332,37 +335,46 @@ export function parseManagedSiteDraft(form: {
 }): ManagedSiteDraftResult {
     const name = form.name.trim();
     if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(name)) {
-        return { ok: false, reason: "The stack name must be lowercase letters, digits, hyphens or underscores, up to 63 characters." };
+        return {
+            ok: false,
+            reason: "The stack name must be lowercase letters, digits, hyphens or underscores, up to 63 characters.",
+            field: "name",
+        };
     }
     const siteId = form.siteId.trim() || name.replaceAll("_", "-");
     if (!/^[a-z0-9][a-z0-9-]{2,63}$/.test(siteId)) {
-        return { ok: false, reason: "The site ID must be 3-64 characters of lowercase letters, digits or dashes." };
+        return { ok: false, reason: "The site ID must be 3-64 characters of lowercase letters, digits or dashes.", field: "siteId" };
     }
     const project = form.project.trim() || name;
     if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(project)) {
-        return { ok: false, reason: "The Compose project must be lowercase letters, digits, hyphens or underscores, up to 63 characters." };
+        return {
+            ok: false,
+            reason: "The Compose project must be lowercase letters, digits, hyphens or underscores, up to 63 characters.",
+            field: "project",
+        };
     }
     const portText = form.port.trim();
     if (!/^\d{1,5}$/.test(portText)) {
-        return { ok: false, reason: "The gateway port must be a whole number in the reserved managed-site range." };
+        return { ok: false, reason: "The gateway port must be a whole number in the reserved managed-site range.", field: "port" };
     }
     const port = Number(portText);
     if (!Number.isInteger(port) || port < MANAGED_SITE_GATEWAY_PORT_MIN || port > MANAGED_SITE_GATEWAY_PORT_MAX) {
         return {
             ok: false,
             reason: `The gateway port must be between ${MANAGED_SITE_GATEWAY_PORT_MIN} and ${MANAGED_SITE_GATEWAY_PORT_MAX}.`,
+            field: "port",
         };
     }
     const channel = managedSiteChannel(form.channel.trim());
     if (!channel) {
-        return { ok: false, reason: "Choose a runtime channel." };
+        return { ok: false, reason: "Choose a runtime channel.", field: "channel" };
     }
     const paths: string[] = [];
     for (const line of form.paths.split(/\r?\n/)) {
         const path = line.trim();
         if (path.length === 0) continue;
         if (!path.startsWith("shared/") || path.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) {
-            return { ok: false, reason: 'Each persistent path must be relative and stay below "shared/".' };
+            return { ok: false, reason: 'Each persistent path must be relative and stay below "shared/".', field: "paths" };
         }
         if (!paths.includes(path)) paths.push(path);
     }
@@ -373,10 +385,14 @@ export function parseManagedSiteDraft(form: {
             return { ok: false, reason: "Choose a database engine and its external network, or leave both empty." };
         }
         if (!(MANAGED_SITE_DATABASE_ENGINES as readonly string[]).includes(databaseEngine)) {
-            return { ok: false, reason: `Choose one of the supported database engines: ${MANAGED_SITE_DATABASE_ENGINES.join(", ")}.` };
+            return {
+                ok: false,
+                reason: `Choose one of the supported database engines: ${MANAGED_SITE_DATABASE_ENGINES.join(", ")}.`,
+                field: "databaseEngine",
+            };
         }
         if (!isManagedSiteDatabaseNetwork(databaseNetwork)) {
-            return { ok: false, reason: "The database network must be a bounded Compose network name." };
+            return { ok: false, reason: "The database network must be a bounded Compose network name.", field: "databaseNetwork" };
         }
     }
     return {
