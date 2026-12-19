@@ -373,6 +373,9 @@ function isAllowedOrigin(request: Request, config: AppConfig): boolean {
 /** The session was revoked or expired while a mutation was being prepared. */
 class SessionEndedError extends Error {}
 
+/** Outcome of the shared browser form-POST guard: the parsed form, or the refusal to return as-is. */
+type GuardedForm = { ok: true; form: URLSearchParams } | { ok: false; response: Response };
+
 /**
  * Accept only the loopback authorities (on the configured port, when the
  * loopback path is enabled) and the configured proxy origins. This rejects an
@@ -702,6 +705,23 @@ export function createApp(options: AppOptions): App {
         return new URLSearchParams(text);
     }
 
+    /**
+     * Shared prologue of every browser form POST behind the session gate:
+     * same-origin check, bounded body read, per-session CSRF token, then a
+     * session liveness re-check after the body arrived. The order is pinned by
+     * tests/route-guards.test.ts.
+     */
+    async function guardedForm(request: Request, session: Session, options: { back: string; maxBytes?: number }): Promise<GuardedForm> {
+        const csrf = session.csrf;
+        if (!isAllowedOrigin(request, config)) return { ok: false, response: staleForm(csrf, options.back) };
+        const form = await readForm(request, options.maxBytes);
+        if (form === null) return { ok: false, response: tooLarge(csrf, options.back) };
+        if (!safeEqual(form.get("csrf") ?? "", csrf)) return { ok: false, response: staleForm(csrf, options.back) };
+        // The body may have arrived long after the session was checked.
+        if (!sessions.isActive(session.id)) return { ok: false, response: sessionEnded() };
+        return { ok: true, form };
+    }
+
     function routeError(error: unknown, csrf?: string, stack?: string): Response {
         const status = error instanceof StackError ? error.status : 500;
         if (!(error instanceof StackError)) console.error("Internal error", error);
@@ -1027,12 +1047,9 @@ export function createApp(options: AppOptions): App {
      * connection open.
      */
     async function handleMaintenanceStart(request: Request, session: Session): Promise<Response> {
-        const csrf = session.csrf;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, "/server");
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, "/server");
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, "/server");
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back: "/server" });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
         const actor = clientKey(request, config);
         const refuse = async (message: string, status = 409): Promise<never> => {
             await recordAudit({ event: "maintenance", result: "refused", actor, detail: message });
@@ -1089,11 +1106,9 @@ export function createApp(options: AppOptions): App {
      */
     async function handleImageRemovalReview(request: Request, session: Session): Promise<Response> {
         const csrf = session.csrf;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, "/server");
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, "/server");
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, "/server");
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back: "/server" });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
         const actor = clientKey(request, config);
         const refuse = async (message: string, status = 409): Promise<never> => {
             await recordAudit({ event: "maintenance", result: "refused", actor, action: "images", detail: message });
@@ -1135,12 +1150,9 @@ export function createApp(options: AppOptions): App {
      * `docker image rm <id>`; a disconnected browser does not cancel the run.
      */
     async function handleImageRemovalStart(request: Request, session: Session): Promise<Response> {
-        const csrf = session.csrf;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, "/server");
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, "/server");
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, "/server");
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back: "/server" });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
         const actor = clientKey(request, config);
         const refuse = async (message: string, status = 409): Promise<never> => {
             await recordAudit({ event: "maintenance", result: "refused", actor, action: "images", detail: message });
@@ -1540,11 +1552,8 @@ export function createApp(options: AppOptions): App {
     async function handleBackupPurge(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}/edit`;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, back);
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, back);
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back });
+        if (!guard.ok) return guard.response;
         // The folder must still be a stack: validates the name before any path use.
         await locateComposeFile(stacksRoot, name);
 
@@ -1621,11 +1630,9 @@ export function createApp(options: AppOptions): App {
 
     async function handleCreate(request: Request, session: Session): Promise<Response> {
         const csrf = session.csrf;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, "/new-stack");
-        const form = await readForm(request, config.maxEditBytes);
-        if (form === null) return tooLarge(csrf, "/new-stack");
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, "/new-stack");
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back: "/new-stack", maxBytes: config.maxEditBytes });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
         const draft = { name: form.get("name") ?? "", composeSource: form.get("compose") ?? "", envSource: form.get("env") ?? "" };
         const recipe = stackRecipe(form.get("recipe"));
         let validName = false;
@@ -1740,11 +1747,9 @@ export function createApp(options: AppOptions): App {
     async function handlePreviewSite(request: Request, session: Session): Promise<Response> {
         const csrf = session.csrf;
         if (process.platform === "win32") throw new StackError("Managed site creation requires a Linux host.", 501);
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, "/new-site");
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, "/new-site");
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, "/new-site");
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back: "/new-site" });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
         const raw = newSiteDraftFromForm(form);
         const built = buildNewSite(join(stacksRoot, raw.name), raw);
         if (!built.ok) return renderNewSite(csrf, raw, built.reason, 400);
@@ -1812,11 +1817,9 @@ export function createApp(options: AppOptions): App {
     async function handleCreateSite(request: Request, session: Session): Promise<Response> {
         const csrf = session.csrf;
         if (process.platform === "win32") throw new StackError("Managed site creation requires a Linux host.", 501);
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, "/new-site");
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, "/new-site");
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, "/new-site");
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back: "/new-site" });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
         const raw = newSiteDraftFromForm(form);
         const stackDir = join(stacksRoot, raw.name);
         const built = buildNewSite(stackDir, raw);
@@ -1886,11 +1889,8 @@ export function createApp(options: AppOptions): App {
     async function handleBaseline(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, back);
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, back);
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back });
+        if (!guard.ok) return guard.response;
 
         const stackDir = await managedSiteStackDir(name);
         const manifestResult = await readManagedSiteManifest(stackDir);
@@ -2043,11 +2043,8 @@ export function createApp(options: AppOptions): App {
     async function handleBackup(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, back);
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, back);
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back });
+        if (!guard.ok) return guard.response;
 
         const stackDir = await managedSiteStackDir(name);
         const manifestResult = await readManagedSiteManifest(stackDir);
@@ -2110,11 +2107,8 @@ export function createApp(options: AppOptions): App {
     async function handleRetentionPreview(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, back);
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, back);
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back });
+        if (!guard.ok) return guard.response;
 
         const stackDir = await managedSiteStackDir(name);
         const manifestResult = await readManagedSiteManifest(stackDir);
@@ -2232,11 +2226,8 @@ export function createApp(options: AppOptions): App {
     async function handleRepositoryCheck(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, back);
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, back);
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back });
+        if (!guard.ok) return guard.response;
 
         const stackDir = await managedSiteStackDir(name);
         const manifestResult = await readManagedSiteManifest(stackDir);
@@ -2395,11 +2386,9 @@ export function createApp(options: AppOptions): App {
     async function handleRestore(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, back);
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, back);
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
         const snapshotId = (form.get("snapshot") ?? "").trim().toLowerCase();
         if (!isManagedSiteSnapshotId(snapshotId)) {
             return renderStackDetail(
@@ -2516,11 +2505,9 @@ export function createApp(options: AppOptions): App {
     async function handleBackupAcknowledge(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, back);
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, back);
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
         const attempted = (form.get("attempt") ?? "").trim();
 
         const stackDir = await managedSiteStackDir(name);
@@ -2559,11 +2546,8 @@ export function createApp(options: AppOptions): App {
     async function handleRegenerate(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, back);
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, back);
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back });
+        if (!guard.ok) return guard.response;
 
         const stackDir = await managedSiteStackDir(name);
         const manifest = await readManagedSiteManifest(stackDir);
@@ -2691,12 +2675,9 @@ export function createApp(options: AppOptions): App {
     async function handleSave(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}/edit`;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
-        const form = await readForm(request, config.maxEditBytes);
-        if (form === null) return tooLarge(csrf, back);
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, back);
-        // The body may have arrived long after the session was checked.
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back, maxBytes: config.maxEditBytes });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
 
         const pendingDeploy = await refusePendingDeploy(request, name, csrf, "save");
         if (pendingDeploy) return pendingDeploy;
@@ -2865,12 +2846,9 @@ export function createApp(options: AppOptions): App {
     async function handleOperation(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, back);
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, back);
-        // The body may have arrived long after the session was checked.
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
 
         const action = form.get("action") ?? "";
         if (!isOperationAction(action))
@@ -3012,11 +2990,8 @@ export function createApp(options: AppOptions): App {
     async function handleImageCheck(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, back);
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, back);
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back });
+        if (!guard.ok) return guard.response;
         // Validates the name and rejects unknown stacks before any Docker call.
         await locateComposeFile(stacksRoot, name);
         const actor = clientKey(request, config);
@@ -3196,12 +3171,9 @@ export function createApp(options: AppOptions): App {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
         if (!config.caddyEnabled || !config.caddySocketPath) throw new StackError("Domain management is not enabled.", 404);
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, back);
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, back);
-        // The body may have arrived long after the session was checked.
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
 
         const domain = (form.get("domain") ?? "").trim().slice(0, 253);
         const serviceParam = (form.get("service") ?? "").trim().slice(0, 64);
@@ -3368,11 +3340,9 @@ export function createApp(options: AppOptions): App {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
         if (!config.caddyEnabled || !config.caddySocketPath) throw new StackError("Domain management is not enabled.", 404);
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, back);
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, back);
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
 
         const rawDomain = (form.get("domain") ?? "").trim().slice(0, 253);
         const domain = normalizeDomain(rawDomain);
@@ -3555,11 +3525,8 @@ export function createApp(options: AppOptions): App {
     /** Pull the panel's own tag (ADR 0018). Touches no container. */
     async function handleSelfUpdateCheck(request: Request, session: Session): Promise<Response> {
         const csrf = session.csrf;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, "/about");
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, "/about");
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, "/about");
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back: "/about" });
+        if (!guard.ok) return guard.response;
         const actor = clientKey(request, config);
         const busy = selfUpdateBusy();
         if (busy) {
@@ -3625,11 +3592,9 @@ export function createApp(options: AppOptions): App {
     /** Start the one-shot updater (ADR 0018) once nothing else is running. */
     async function handleSelfUpdateStart(request: Request, session: Session): Promise<Response> {
         const csrf = session.csrf;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, "/about");
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, "/about");
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, "/about");
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back: "/about" });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
         const actor = clientKey(request, config);
         const target = form.get("target") ?? "";
         const refuse = async (message: string, status = 409): Promise<Response> => {
@@ -4236,11 +4201,9 @@ export function createApp(options: AppOptions): App {
     async function handleToolboxAction(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}/actions`;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, back);
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, back);
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
 
         const pendingDeploy = await refusePendingDeploy(request, name, csrf, "action");
         if (pendingDeploy) return pendingDeploy;
@@ -4768,11 +4731,8 @@ export function createApp(options: AppOptions): App {
     async function handleDeploy(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, back);
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, back);
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back });
+        if (!guard.ok) return guard.response;
 
         const stackDir = await managedSiteStackDir(name);
         const manifestResult = await readManagedSiteManifest(stackDir);
@@ -4832,11 +4792,9 @@ export function createApp(options: AppOptions): App {
     async function handleDeployAcknowledge(request: Request, name: string, session: Session): Promise<Response> {
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}`;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, back);
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, back);
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
         const attempt = (form.get("attempt") ?? "").trim();
         if (!isManagedSiteAttemptId(attempt)) {
             return renderStackDetail(
@@ -5487,11 +5445,9 @@ export function createApp(options: AppOptions): App {
         if (!config.rolloutEnabled) throw new StackError("This page does not exist.", 404);
         const csrf = session.csrf;
         const back = `/stacks/${encodeURIComponent(name)}/rollout`;
-        if (!isAllowedOrigin(request, config)) return staleForm(csrf, back);
-        const form = await readForm(request);
-        if (form === null) return tooLarge(csrf, back);
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return staleForm(csrf, back);
-        if (!sessions.isActive(session.id)) return sessionEnded();
+        const guard = await guardedForm(request, session, { back });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
 
         const pendingDeploy = await refusePendingDeploy(request, name, csrf, "rollout");
         if (pendingDeploy) return pendingDeploy;
