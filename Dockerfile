@@ -2,17 +2,19 @@
 # No other panel image is used as a base.
 # Pinned engine versions. Refresh deliberately (never silently) and re-verify
 # with the smoke checklist.
-ARG DOCKER_CLI_VERSION=5:29.9.2-1~debian.13~trixie
+ARG DOCKER_CLI_VERSION=5:29.10.2-1~debian.13~trixie
 # Keep COMPOSE_VERSION in .github/workflows/ci.yml on the same release, and
 # drop the matching .trivyignore.yaml entries once a fixed release is pinned.
 ARG DOCKER_COMPOSE_VERSION=5.8.1-1~debian.13~trixie
 # `docker buildx imagetools inspect` reads a registry without a builder; it is
 # the remote image check's only tool (ADR 0041). 0.39.1 is the newest package
-# on 2026-11-25 and still declares github.com/moby/go-archive v0.2.0, so the
-# module-level CVE-2026-17106 exception in .trivyignore.yaml applies; the
-# vulnerable extraction package is not linked (ADR 0046). Bump this pin and
-# drop that entry as soon as a release embeds go-archive v0.3.0+ or stops
-# declaring it.
+# on 2026-12-19, is built with Go 1.27.4 and still declares
+# github.com/moby/go-archive v0.2.0, so the Go 1.27.5/x/net v0.64.0 findings
+# (ADR 0066) and the module-level CVE-2026-17106 exception (ADR 0046; the
+# vulnerable extraction package is not linked) apply in .trivyignore.yaml.
+# Bump this pin and drop the matching entries as soon as a release embeds the
+# fixed versions, go-archive v0.3.0+ for CVE-2026-17106, or stops declaring the
+# module.
 ARG DOCKER_BUILDX_VERSION=0.39.1-1~debian.13~trixie
 
 # Base image pinned by version AND multi-arch index digest so a rebuild cannot
@@ -53,10 +55,12 @@ ARG REVISION=unknown
 # openssl/libssl3t64/openssl-provider-legacy 3.5.10-1~deb13u1 fix
 # CVE-2026-107494 and CVE-2026-124709 in the 2026-12-07 report; trixie-security
 # carries that version. libc6/libc-bin 2.41-12+deb13u6 fix CVE-2026-136270 in
-# the 2026-12-11 report. Install before curl or Docker repository access so
-# downloads use fixed apt and TLS libraries.
+# the 2026-12-11 report. login.defs/passwd 1:4.17.5-0+deb13u1 fix
+# CVE-2026-150246 in the 2026-12-19 report; trixie-security carries that
+# version. Install before curl or Docker repository access so downloads use
+# fixed apt and TLS libraries.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends apt=3.0.4 libapt-pkg7.0=3.0.4 zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 libzstd1=1.5.7+dfsg-1+deb13u1 libssl3t64=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 openssl-provider-legacy=3.5.10-1~deb13u1 libc6=2.41-12+deb13u6 libc-bin=2.41-12+deb13u6 \
+    && apt-get install -y --no-install-recommends apt=3.0.4 libapt-pkg7.0=3.0.4 zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 libzstd1=1.5.7+dfsg-1+deb13u1 libssl3t64=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 openssl-provider-legacy=3.5.10-1~deb13u1 libc6=2.41-12+deb13u6 libc-bin=2.41-12+deb13u6 login.defs=1:4.17.5-0+deb13u1 passwd=1:4.17.5-0+deb13u1 \
     && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client \
     && install -m 0755 -d /etc/apt/keyrings \
     && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \

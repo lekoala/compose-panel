@@ -13,6 +13,22 @@
   row, unnecessary escapes) were fixed; type-aware rules stay off because their
   findings are dominated by interface-required async stubs in tests.
 
+### Security
+
+- The image moves the Docker CLI to 29.10.2, built with Go 1.27.5, which fixes
+  the five fixable HIGH Go standard-library findings at `usr/bin/docker`
+  (CVE-2026-97044, CVE-2026-97047, CVE-2026-97048, CVE-2026-97049,
+  CVE-2026-97053) from the 2026-12-19 Trivy report.
+- The image pins `login.defs` and `passwd` 1:4.17.5-0+deb13u1 over the Bun
+  base for CVE-2026-150246, the fixable HIGH Debian finding in the same report,
+  in the existing early apt step (ADR 0038). No Trivy exception is added.
+- Compose 5.8.1 and Buildx 0.39.1 remain the newest releases on 2026-12-19 and
+  still embed Go 1.27.4 and `golang.org/x/net` v0.60.0/v0.62.0. Temporary
+  scoped exceptions cover the remaining CVE-2026-97044, CVE-2026-97047,
+  CVE-2026-97048, CVE-2026-97049, CVE-2026-97050 and CVE-2026-97053 findings at
+  both plugin paths until 2027-02-19 (ADR 0066); the existing CVE-2026-78661
+  and CVE-2026-17106 exceptions stay as decided.
+
 ## 0.8.0
 
 This minor release declares managed websites stable, replaces opaque image

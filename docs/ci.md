@@ -62,12 +62,18 @@ guaranteed (apt resolves `ca-certificates` and `curl` at build time).
 
 The 2026-11-09 image report requires apt/libapt-pkg7.0 3.0.4 and zlib1g
 1:1.3.dfsg+really1.3.1-1+deb13u1, the 2026-11-25 report requires libzstd1
-1.5.7+dfsg-1+deb13u1 (CVE-2026-124851), and the 2026-12-07 report requires
+1.5.7+dfsg-1+deb13u1 (CVE-2026-124851), the 2026-12-07 report requires
 openssl, libssl3t64 and openssl-provider-legacy 3.5.10-1~deb13u1
-(CVE-2026-107494, CVE-2026-124709), and the 2026-12-11 report requires libc6
-and libc-bin 2.41-12+deb13u6 (CVE-2026-136270); the Dockerfile installs these exact
-fixes. A base digest refresh that already carries them should replace the
-matching pins.
+(CVE-2026-107494, CVE-2026-124709), the 2026-12-11 report requires libc6 and
+libc-bin 2.41-12+deb13u6 (CVE-2026-136270), and the 2026-12-19 report requires
+login.defs and passwd 1:4.17.5-0+deb13u1 (CVE-2026-150246); the Dockerfile
+installs these exact fixes. A base digest refresh that already carries them
+should replace the matching pins.
+
+Docker CLI 29.10.2 is built with Go 1.27.5, which fixes the five Go 1.26.10
+standard-library findings (CVE-2026-97044, CVE-2026-97047, CVE-2026-97048,
+CVE-2026-97049, CVE-2026-97053) reported at `usr/bin/docker` in the
+2026-12-19 scan; no exception is needed for that binary.
 
 Compose 5.8.1 still declares `golang.org/x/net` v0.60.0, so the module-level
 CVE-2026-78661 finding (advisory package fixed in v0.62.0) keeps appearing.
@@ -88,6 +94,17 @@ CVE/path until 2027-02-19
 ([ADR 0046](adr/0046-buildx-archive-cve-exception.md)). Both exceptions are
 re-decided at expiry after repeating the symbol check, and are removed as soon
 as a pinned release carries the fix.
+
+Compose 5.8.1 and Buildx 0.39.1 are still the newest trixie packages and
+upstream releases on 2026-12-19, but both embed Go 1.27.4 and declare
+`golang.org/x/net` v0.60.0 (Compose) and v0.62.0 (Buildx). Scoped exceptions
+cover CVE-2026-97044, CVE-2026-97047, CVE-2026-97048, CVE-2026-97049,
+CVE-2026-97050 and CVE-2026-97053 at both plugin paths until 2027-02-19
+([ADR 0066](adr/0066-compose-buildx-go-cve-exceptions.md)). These standard
+library packages are compiled into the plugins; the exceptions are temporary
+risk acceptance pending upstream rebuilds, not a non-exploitability claim.
+Remove them when the pinned packages report Go 1.27.5+ (or 1.26.12+) and
+`golang.org/x/net` v0.64.0+ as applicable.
 
 Image metadata: the runtime stage carries OCI `org.opencontainers.image.*`
 labels (title, description, url, source, licenses, vendor, version, revision).

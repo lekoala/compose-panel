@@ -10,6 +10,9 @@
 # Buildx 0.39.1 still declares github.com/moby/go-archive v0.2.0, so the
 # module-level finding for CVE-2026-17106 remains; the advisory's extraction
 # package is not linked into the binary. See ADR 0046.
+# Compose 5.8.1 and Buildx 0.39.1 also embed Go 1.27.4, and declare
+# golang.org/x/net v0.60.0 and v0.62.0; the Go 1.27.5 / x/net v0.64.0 findings
+# are temporarily accepted in ADR 0066 until upstream rebuilds the plugins.
 vulnerabilities:
   - id: CVE-2026-17106
     paths:
@@ -40,3 +43,71 @@ vulnerabilities:
       stays vulnerable on paper. Re-run the symbol check and record a new
       decision before expiry; remove as soon as a Compose binary embeds x/net
       v0.62.0+.
+  - id: CVE-2026-97044
+    paths:
+      - usr/libexec/docker/cli-plugins/docker-buildx
+      - usr/libexec/docker/cli-plugins/docker-compose
+    expired_at: 2027-02-19
+    statement: >-
+      The IDNA DNS-label CPU exhaustion is fixed in Go 1.27.5 (and 1.26.12)
+      and golang.org/x/net v0.64.0. Compose 5.8.1 and Buildx 0.39.1 are the
+      newest releases and trixie packages on 2026-12-19; both embed Go 1.27.4
+      and x/net v0.60.0 / v0.62.0. Temporary risk acceptance until upstream
+      rebuilds the plugins (ADR 0066), not a claim of non-exploitability.
+  - id: CVE-2026-97047
+    paths:
+      - usr/libexec/docker/cli-plugins/docker-buildx
+      - usr/libexec/docker/cli-plugins/docker-compose
+    expired_at: 2027-02-19
+    statement: >-
+      The net/http trailer deduplication complexity is fixed in Go 1.27.5 (and
+      1.26.12) and golang.org/x/net v0.64.0. Compose 5.8.1 and Buildx 0.39.1
+      are the newest releases and trixie packages on 2026-12-19; both embed
+      Go 1.27.4 and x/net v0.60.0 / v0.62.0. Temporary risk acceptance until
+      upstream rebuilds the plugins (ADR 0066), not a claim of
+      non-exploitability.
+  - id: CVE-2026-97048
+    paths:
+      - usr/libexec/docker/cli-plugins/docker-buildx
+      - usr/libexec/docker/cli-plugins/docker-compose
+    expired_at: 2027-02-19
+    statement: >-
+      The net/http and mime/multipart Content-Type/Content-Disposition
+      parsing allocations are fixed in Go 1.27.5 (and 1.26.12). Compose 5.8.1
+      and Buildx 0.39.1 are the newest releases and trixie packages on
+      2026-12-19; both embed Go 1.27.4. Temporary risk acceptance until
+      upstream rebuilds the plugins (ADR 0066), not a claim of
+      non-exploitability.
+  - id: CVE-2026-97049
+    paths:
+      - usr/libexec/docker/cli-plugins/docker-buildx
+      - usr/libexec/docker/cli-plugins/docker-compose
+    expired_at: 2027-02-19
+    statement: >-
+      The net/http Content-Disposition long-header retention is fixed in Go
+      1.27.5 (and 1.26.12). Compose 5.8.1 and Buildx 0.39.1 are the newest
+      releases and trixie packages on 2026-12-19; both embed Go 1.27.4.
+      Temporary risk acceptance until upstream rebuilds the plugins (ADR
+      0066), not a claim of non-exploitability.
+  - id: CVE-2026-97050
+    paths:
+      - usr/libexec/docker/cli-plugins/docker-buildx
+      - usr/libexec/docker/cli-plugins/docker-compose
+    expired_at: 2027-02-19
+    statement: >-
+      The encoding/json legacy error-semantics amplification is fixed in Go
+      1.27.5 (and 1.26.12). Compose 5.8.1 and Buildx 0.39.1 are the newest
+      releases and trixie packages on 2026-12-19; both embed Go 1.27.4.
+      Temporary risk acceptance until upstream rebuilds the plugins (ADR
+      0066), not a claim of non-exploitability.
+  - id: CVE-2026-97053
+    paths:
+      - usr/libexec/docker/cli-plugins/docker-buildx
+      - usr/libexec/docker/cli-plugins/docker-compose
+    expired_at: 2027-02-19
+    statement: >-
+      The net/http HTTPS proxy connection-pool cross-target issue is fixed in
+      Go 1.27.5 (and 1.26.12). Compose 5.8.1 and Buildx 0.39.1 are the newest
+      releases and trixie packages on 2026-12-19; both embed Go 1.27.4.
+      Temporary risk acceptance until upstream rebuilds the plugins (ADR
+      0066), not a claim of non-exploitability.

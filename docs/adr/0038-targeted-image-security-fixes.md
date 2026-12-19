@@ -78,3 +78,19 @@ socket-less CI smoke test passes, a Trivy 0.76.2 scan with
 only the two documented Go-module findings, and the same scan with
 `--ignorefile .trivyignore.yaml` exits 0. The arm64 build and the CI runner
 remain the release gates for those platforms.
+
+## Amendment 2026-12-19
+
+The same targeted-pin decision covers `login.defs` and `passwd`
+1:4.17.5-0+deb13u1 for CVE-2026-150246, the only fixable HIGH Debian finding in
+the 2026-12-19 report. That version is the current trixie-security release of
+the `shadow` source package; the Dockerfile installs both exact versions in
+the same early apt step so the pinned base's 1:4.17.4-2 packages are replaced
+before any other package or repository access. No Trivy exception is added
+and no other package is upgraded. Remove these pins when a base digest refresh
+already carries them.
+
+Verified against Debian's trixie-security package index on 2026-12-19:
+`login.defs` and `passwd` 1:4.17.5-0+deb13u1 are available for amd64. The
+Windows workspace has no running Docker daemon, so the full image build and
+CI image scan remain the verification gates.
