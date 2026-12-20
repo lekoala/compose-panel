@@ -17,6 +17,18 @@ Bun.serve (1 process, single instance)
                 `-- Container Engine (source of truth for state)
 ```
 
+## Platform APIs and dependencies
+Runtime dependencies are empty by default ([ADR 0067](adr/0067-builtin-first.md)).
+The panel uses Bun's native APIs where their semantics fit (`Bun.serve`,
+`Bun.spawn`, `Bun.file`, `Bun.password`, `Bun.build`, plus `bun test`, `bun check`,
+`bun fmt` and `bun lint`). Node compatibility APIs remain allowed where they
+provide the exact low-level operation, such as `node:fs/promises` for verified
+filesystem calls and `node:path` for paths; no wrapper is added just to hide a
+`node:` import. `src/framework/` stays dependency-free and imports only its own
+files (`tests/framework-autonomy.test.ts`), and `src/client/` is dependency-free
+TypeScript bundled by `Bun.build`. Adding a runtime dependency requires its own
+ADR; `bun audit` and the Trivy scans stay mandatory.
+
 ## Container inspection (read-only)
 Lower-level Docker calls that are not Compose operations live behind a second
 boundary, `src/containers.ts`, built on the same fixed runner (`src/docker.ts`).
