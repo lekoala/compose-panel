@@ -24,6 +24,16 @@
         Array.prototype.forEach.call(document.querySelectorAll(selector), fn);
     }
 
+    /* Log endpoints answer plain text, including their failures. A sign-in
+     * redirect or an HTML error page must never be rendered as log content. */
+    function plainTextResponse(response) {
+        var contentType = response.headers && typeof response.headers.get === "function" ? response.headers.get("content-type") || "" : "";
+        if (response.redirected || !response.ok || contentType.toLowerCase().indexOf("text/plain") !== 0) {
+            throw new Error("unexpected log response");
+        }
+        return response.text();
+    }
+
     var FAVICON_IDLE = "/favicon.svg";
     var BASE_TITLE = document.title;
 
@@ -283,6 +293,7 @@
         var output = document.getElementById("logs-output");
         var source = null;
         var carry = "";
+        var snapshotRequest = 0;
         if (!url || typeof EventSource === "undefined") return;
         if (!follow || !stop || !output) return;
         var view = logView(output, MAX_OUTPUT_CHARS);
@@ -302,18 +313,17 @@
         /* History: the last lines, one bounded request, no process left running. */
         function loadSnapshot() {
             if (!snapshot || typeof fetch !== "function") return;
+            var request = ++snapshotRequest;
             setStatus("Loading recent lines…");
             fetch(snapshot + selection(), { headers: { Accept: "text/plain" } })
-                .then(function (response) {
-                    return response.text();
-                })
+                .then(plainTextResponse)
                 .then(function (text) {
-                    if (source) return;
+                    if (source || request !== snapshotRequest) return;
                     view.replace(text);
                     setStatus("Not following.");
                 })
                 .catch(function () {
-                    if (source) return;
+                    if (source || request !== snapshotRequest) return;
                     setStatus("Could not read the logs. Reload the page to try again.");
                 });
         }
@@ -340,6 +350,9 @@
         function openFollow() {
             var opened = false;
             if (source) return;
+            // A history read started before the follow is older than the live
+            // stream and must not overwrite it when it finishes later.
+            snapshotRequest += 1;
             view.replace("");
             setStatus("Connecting…");
             follow.disabled = true;
@@ -442,17 +455,19 @@
         var refresh = document.getElementById("container-logs-refresh");
         if (!url || !output || typeof fetch !== "function") return;
         var view = logView(output, MAX_OUTPUT_CHARS);
+        var snapshotRequest = 0;
         function load() {
+            var request = ++snapshotRequest;
             if (status) status.textContent = "Loading recent lines…";
             fetch(url, { headers: { Accept: "text/plain" } })
-                .then(function (response) {
-                    return response.text();
-                })
+                .then(plainTextResponse)
                 .then(function (text) {
+                    if (request !== snapshotRequest) return;
                     view.replace(text);
                     if (status) status.textContent = "Read only: the panel never follows or restarts this container.";
                 })
                 .catch(function () {
+                    if (request !== snapshotRequest) return;
                     if (status) status.textContent = "Could not read the logs. Reload the page to try again.";
                 });
         }

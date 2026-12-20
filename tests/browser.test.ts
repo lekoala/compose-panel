@@ -36,12 +36,28 @@ function fakeElement(): FakeElement {
 }
 
 /** Load public/app.js in a fresh context with a minimal DOM. */
-async function loadApp(timezone: string | null = null): Promise<{
+async function loadApp(
+    timezone: string | null = null,
+    options: { fetch?: unknown; operation?: boolean; logs?: boolean; containerLogs?: boolean } = {},
+): Promise<{
     elements: Map<string, FakeElement>;
     streams: { events: Record<string, (event: { data: string }) => void> }[];
 }> {
     const elements = new Map<string, FakeElement>();
-    for (const id of ["op-status", "op-meta", "op-output", "op-live-note", "logs-follow", "logs-stop", "logs-status", "logs-output"]) {
+    for (const id of [
+        "op-status",
+        "op-meta",
+        "op-output",
+        "op-live-note",
+        "logs-follow",
+        "logs-stop",
+        "logs-status",
+        "logs-output",
+        "logs-refresh",
+        "container-logs-output",
+        "container-logs-status",
+        "container-logs-refresh",
+    ]) {
         elements.set(id, fakeElement());
     }
     const streams: { events: Record<string, (event: { data: string }) => void> }[] = [];
@@ -56,17 +72,23 @@ async function loadApp(timezone: string | null = null): Promise<{
         close() {}
     }
     const operation = { getAttribute: (name: string) => (name === "data-op-status" ? "running" : "/operations/events") };
-    const logs = { getAttribute: () => "/logs/events" };
+    const logs = { getAttribute: (name: string) => (name === "data-logs-snapshot" ? "/logs" : "/logs/events") };
+    const containerLogs = { getAttribute: () => "/container/logs" };
     let ready!: () => void;
     runInNewContext(await Bun.file(new URL("../public/app.js", import.meta.url)).text(), {
         EventSource: FakeEventSource,
+        fetch: options.fetch,
         window: { matchMedia: () => ({ matches: false }), addEventListener() {} },
         document: {
             documentElement: { getAttribute: (name: string) => (name === "data-timezone" ? timezone : null) },
             getElementById: (id: string) => elements.get(id) ?? null,
             createElement: () => new FakeElement(),
-            querySelector: (selector: string) =>
-                selector === "[data-op-stream]" ? operation : selector === "[data-logs-stream]" ? logs : null,
+            querySelector: (selector: string) => {
+                if (selector === "[data-op-stream]") return options.operation === false ? null : operation;
+                if (selector === "[data-logs-stream]") return options.logs === false ? null : logs;
+                if (selector === "[data-container-logs]") return options.containerLogs ? containerLogs : null;
+                return null;
+            },
             addEventListener: (_name: string, handler: () => void) => {
                 ready = handler;
             },
@@ -144,4 +166,88 @@ test("trimming old log rows keeps the first visible prefix shown", async () => {
     expect(output.children.length).toBeLessThan(300);
     expect(output.children[0]!.children[0]!.className).toBe("log-prefix");
     expect(output.children[1]!.children[0]!.className).toBe("log-prefix log-same");
+});
+
+function plainResponse(text: string, options: { ok?: boolean; status?: number; redirected?: boolean; contentType?: string } = {}) {
+    return {
+        ok: options.ok ?? true,
+        status: options.status ?? 200,
+        redirected: options.redirected ?? false,
+        headers: {
+            get: (name: string) => (name.toLowerCase() === "content-type" ? (options.contentType ?? "text/plain; charset=utf-8") : null),
+        },
+        text: async () => text,
+    };
+}
+
+function waitForBrowserTurn(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+test("stack log snapshots keep the last good text after a redirect or failure", async () => {
+    const responses = [
+        plainResponse("first log\n"),
+        plainResponse("<html>sign in</html>", { redirected: true, contentType: "text/html" }),
+        plainResponse("Docker failed", { ok: false, status: 502 }),
+    ];
+    const { elements } = await loadApp(null, {
+        operation: false,
+        fetch: () => Promise.resolve(responses.shift()),
+    });
+    await waitForBrowserTurn();
+    expect(elements.get("logs-output")!.textContent).toBe("first log\n");
+
+    elements.get("logs-refresh")!.events.click!();
+    await waitForBrowserTurn();
+    expect(elements.get("logs-output")!.textContent).toBe("first log\n");
+    expect(elements.get("logs-status")!.textContent).toBe("Could not read the logs. Reload the page to try again.");
+
+    elements.get("logs-refresh")!.events.click!();
+    await waitForBrowserTurn();
+    expect(elements.get("logs-output")!.textContent).toBe("first log\n");
+});
+
+test("a newer stack log snapshot supersedes an older read", async () => {
+    let resolveFirst!: (response: ReturnType<typeof plainResponse>) => void;
+    let resolveSecond!: (response: ReturnType<typeof plainResponse>) => void;
+    const first = new Promise<ReturnType<typeof plainResponse>>((resolve) => {
+        resolveFirst = resolve;
+    });
+    const second = new Promise<ReturnType<typeof plainResponse>>((resolve) => {
+        resolveSecond = resolve;
+    });
+    const responses = [first, second];
+    const { elements } = await loadApp(null, {
+        operation: false,
+        fetch: () => responses.shift()!,
+    });
+
+    elements.get("logs-refresh")!.events.click!();
+    resolveSecond(plainResponse("newer log\n"));
+    await waitForBrowserTurn();
+    expect(elements.get("logs-output")!.textContent).toBe("newer log\n");
+
+    resolveFirst(plainResponse("older log\n"));
+    await waitForBrowserTurn();
+    expect(elements.get("logs-output")!.textContent).toBe("newer log\n");
+});
+
+test("container log snapshots reject redirected HTML responses", async () => {
+    const responses = [
+        plainResponse("container log\n"),
+        plainResponse("<html>sign in</html>", { redirected: true, contentType: "text/html" }),
+    ];
+    const { elements } = await loadApp(null, {
+        operation: false,
+        logs: false,
+        containerLogs: true,
+        fetch: () => Promise.resolve(responses.shift()),
+    });
+    await waitForBrowserTurn();
+    expect(elements.get("container-logs-output")!.textContent).toBe("container log\n");
+
+    elements.get("container-logs-refresh")!.events.click!();
+    await waitForBrowserTurn();
+    expect(elements.get("container-logs-output")!.textContent).toBe("container log\n");
+    expect(elements.get("container-logs-status")!.textContent).toBe("Could not read the logs. Reload the page to try again.");
 });
