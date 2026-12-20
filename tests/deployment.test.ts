@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createComposeProvider } from "../src/compose-provider.ts";
 import { deployedImage, managedBy, metadataUrl, projectMetadata, type DeclaredMetadata, type DeployedImage } from "../src/deployment.ts";
-import { deploymentSection, managedByBadge, operationControls } from "../src/html.ts";
+import { deploymentSection, managedByBadge, operationControls } from "../src/features/stacks/views.ts";
 import { loadImageUpdates } from "../src/updates.ts";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
