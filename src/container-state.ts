@@ -40,6 +40,13 @@ export interface ContainerSummary {
 
 export type ContainerCategory = "managed" | "external" | "standalone";
 
+/** Display labels for container categories, shared by the list and stack views. */
+export const CONTAINER_CATEGORY_LABELS: Record<ContainerCategory, string> = {
+    managed: "Managed",
+    external: "External Compose",
+    standalone: "Standalone",
+};
+
 export interface ClassifiedContainer extends ContainerSummary {
     category: ContainerCategory;
     /** Name of the managed stack this container belongs to, when `managed`. */
