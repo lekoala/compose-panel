@@ -13,7 +13,6 @@ import {
     stateBadge,
     auditPage,
     accessPage,
-    aboutPage,
     deploymentSection,
     createStackPage,
     newSitePage,
@@ -33,11 +32,12 @@ import {
     type NewSiteDraft,
 } from "./html.ts";
 import { createContainerRoutes } from "./features/containers/routes.ts";
+import { createAboutRoutes } from "./features/about/routes.ts";
 import { otherContainersSection } from "./features/containers/views.ts";
 import { serverLiveView, serverPage, type ServerImageReview } from "./features/server/views.ts";
 import { EMPTY, h, type SafeHtml } from "./framework/html.ts";
 import { formState, schemaFromParser, validateForm, type FormIssue } from "./framework/forms.ts";
-import { SelfUpdateError, SelfUpdater, isImageId } from "./self-update.ts";
+import { SelfUpdater } from "./self-update.ts";
 import { managedBy } from "./deployment.ts";
 import { createStack, StackCreationPartialError, type CreateStackRequest } from "./create-stack.ts";
 import { lstat, unlink } from "node:fs/promises";
@@ -604,10 +604,6 @@ export function createApp(options: AppOptions): App {
             pullTimeoutMs: config.operationTimeoutMs,
             maxBytes: config.dockerMaxBytes,
         });
-    // Set from the moment an update is accepted until its updater ends (or
-    // this process is replaced): no action, save or purge may start meanwhile.
-    let selfUpdatePending = false;
-    let selfUpdateChecking = false;
     const SELF_UPDATE_RUNNING = "Compose Panel is updating itself. Wait for it to restart, then try again.";
     let activeSse = 0;
     let shuttingDown = false;
@@ -990,7 +986,7 @@ export function createApp(options: AppOptions): App {
         if (!isMaintenanceScope(scope)) return await refuse("This maintenance action is not available.", 400);
         if (form.get("confirm") !== "1") return await refuse("This maintenance action was not confirmed.", 400);
         if (shuttingDown) return await refuse("The panel is shutting down.", 503);
-        if (selfUpdatePending) return await refuse(SELF_UPDATE_RUNNING, 409);
+        if (aboutRoutes.isPending()) return await refuse(SELF_UPDATE_RUNNING, 409);
         const busy = maintenance.isRunning()
             ? "Docker maintenance is already running. Wait for it to finish."
             : "An action or save is still running. Wait for it to finish, then start maintenance.";
@@ -1093,7 +1089,7 @@ export function createApp(options: AppOptions): App {
         if ("error" in selection) return await refuse(selection.error, 400);
         if (form.get("confirm") !== "1") return await refuse("This image removal was not confirmed.", 400);
         if (shuttingDown) return await refuse("The panel is shutting down.", 503);
-        if (selfUpdatePending) return await refuse(SELF_UPDATE_RUNNING, 409);
+        if (aboutRoutes.isPending()) return await refuse(SELF_UPDATE_RUNNING, 409);
         const busy = maintenance.isRunning()
             ? "Docker maintenance is already running. Wait for it to finish."
             : "An action or save is still running. Wait for it to finish, then start maintenance.";
@@ -1426,7 +1422,7 @@ export function createApp(options: AppOptions): App {
         try {
             const task = locks.run(name, async () => {
                 if (shuttingDown) throw new OperationsDisabledError();
-                if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+                if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
                 return pruneBackups(stacksRoot, name, 0);
             });
             saves.add(task);
@@ -1508,7 +1504,7 @@ export function createApp(options: AppOptions): App {
             const checkAuthorization = () => {
                 if (!sessions.isActive(session.id)) throw new SessionEndedError();
                 if (shuttingDown) throw new OperationsDisabledError();
-                if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+                if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
             };
             const task = locks.run(draft.name, async () => {
                 checkAuthorization();
@@ -1697,7 +1693,7 @@ export function createApp(options: AppOptions): App {
             const task = locks.run(`managed-site-port-${built.draft.port}`, async () => {
                 if (!sessions.isActive(session.id)) throw new SessionEndedError();
                 if (shuttingDown) throw new OperationsDisabledError();
-                if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+                if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
                 await requireSitePortFree(built.draft.port);
                 if (!sessions.isActive(session.id)) throw new SessionEndedError();
                 await createManagedSite(
@@ -1777,12 +1773,12 @@ export function createApp(options: AppOptions): App {
             if (response) return response;
         }
         try {
-            if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+            if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
             operations.startBaseline({
                 stack: name,
                 project: manifestResult.manifest.project,
                 run: async ({ onOutput, record }) => {
-                    if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+                    if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
                     const currentDir = await managedSiteStackDir(name);
                     const current = await readManagedSiteManifest(currentDir);
                     if (!current.ok) return { refused: current.reason };
@@ -1847,7 +1843,7 @@ export function createApp(options: AppOptions): App {
      * site that declares a trigger. It never starts a second backup path.
      */
     async function executeManagedSiteBackup(input: ManagedSiteExecution): Promise<AppActionOutcome> {
-        if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+        if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
         const currentDir = await managedSiteStackDir(input.name);
         const current = await readManagedSiteManifest(currentDir);
         if (!current.ok) return { refused: current.reason };
@@ -1935,7 +1931,7 @@ export function createApp(options: AppOptions): App {
             return renderStackDetail(name, csrf, { kind: "error", text }, 409);
         }
         try {
-            if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+            if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
             operations.startBackup({
                 stack: name,
                 project: manifestResult.manifest.project,
@@ -1989,12 +1985,12 @@ export function createApp(options: AppOptions): App {
             );
         }
         try {
-            if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+            if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
             operations.startRetentionPreview({
                 stack: name,
                 project: manifestResult.manifest.project,
                 run: async ({ onOutput }) => {
-                    if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+                    if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
                     const currentDir = await managedSiteStackDir(name);
                     const current = await readManagedSiteManifest(currentDir);
                     if (!current.ok) return { refused: current.reason };
@@ -2108,12 +2104,12 @@ export function createApp(options: AppOptions): App {
             );
         }
         try {
-            if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+            if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
             operations.startRepositoryCheck({
                 stack: name,
                 project: manifestResult.manifest.project,
                 run: async ({ onOutput }) => {
-                    if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+                    if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
                     const currentDir = await managedSiteStackDir(name);
                     const current = await readManagedSiteManifest(currentDir);
                     if (!current.ok) return { refused: current.reason };
@@ -2209,7 +2205,7 @@ export function createApp(options: AppOptions): App {
             return refuse("This site declares no backup block, so there is no repository to list.");
         }
         if (await pendingDeployAttempt(stackDir)) return refuse(MANAGED_SITE_PENDING_MESSAGE);
-        if (selfUpdatePending) return refuse(SELF_UPDATE_RUNNING);
+        if (aboutRoutes.isPending()) return refuse(SELF_UPDATE_RUNNING);
         if (shuttingDown) return refuse("Compose Panel is shutting down.", 503);
         const credentials = await (options.backupCheckCredentials ?? checkManagedSiteBackupCredentials)(stackDir, manifest);
         if (!credentials.ok) return refuse(credentials.reason);
@@ -2281,12 +2277,12 @@ export function createApp(options: AppOptions): App {
             return renderStackDetail(name, csrf, { kind: "error", text }, 409);
         }
         try {
-            if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+            if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
             operations.startRestore({
                 stack: name,
                 project: manifestResult.manifest.project,
                 run: async ({ onOutput }) => {
-                    if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+                    if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
                     const currentDir = await managedSiteStackDir(name);
                     const current = await readManagedSiteManifest(currentDir);
                     if (!current.ok) return { refused: current.reason };
@@ -2429,7 +2425,7 @@ export function createApp(options: AppOptions): App {
         try {
             const task = locks.run(name, async () => {
                 if (shuttingDown) throw new OperationsDisabledError();
-                if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+                if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
                 if (!sessions.isActive(session.id)) throw new SessionEndedError();
                 if (await pendingDeployAttempt(stackDir)) throw new StackError(MANAGED_SITE_PENDING_MESSAGE, 409);
                 const currentManifest = await readManagedSiteManifest(stackDir);
@@ -2600,7 +2596,7 @@ export function createApp(options: AppOptions): App {
         try {
             const task = locks.run(name, async () => {
                 if (shuttingDown) throw new OperationsDisabledError();
-                if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+                if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
                 const saved = await saveEditableStack(stacksRoot, name, saveRequest, provider, config.maxEditBytes, {
                     // Validation awaits a subprocess: re-check right before writing.
                     beforeCommit: () => {
@@ -2804,7 +2800,7 @@ export function createApp(options: AppOptions): App {
             return sessionEnded();
         }
         try {
-            if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+            if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
             operations.start({
                 stack: name,
                 action,
@@ -2860,7 +2856,7 @@ export function createApp(options: AppOptions): App {
             return renderStackDetail(name, csrf, { kind: "error", text: `${message} Nothing was checked.` }, status);
         };
         if (shuttingDown) return await refuse("The panel is shutting down.", 503);
-        if (selfUpdatePending) return await refuse(SELF_UPDATE_RUNNING);
+        if (aboutRoutes.isPending()) return await refuse(SELF_UPDATE_RUNNING);
         // Only a deployed stack has a verified project to read the effective
         // configuration and the local digests from.
         const context = await resolveProjectContext(stacksRoot, name, provider);
@@ -3064,7 +3060,7 @@ export function createApp(options: AppOptions): App {
             // cannot render them stale between inspection and the helper call.
             const task = locks.run(name, async () => {
                 if (shuttingDown) throw new OperationsDisabledError();
-                if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+                if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
                 if (!sessions.isActive(session.id)) throw new SessionEndedError();
                 const innerOwner: string | null = await readStackOwner(name);
                 if (innerOwner) {
@@ -3277,7 +3273,7 @@ export function createApp(options: AppOptions): App {
             // Joins the shared shutdown drain like saves and attaches.
             const task = locks.run(name, async () => {
                 if (shuttingDown) throw new OperationsDisabledError();
-                if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+                if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
                 if (!sessions.isActive(session.id)) throw new SessionEndedError();
                 // Re-checked under the lock: the read-only rule for externally
                 // managed stacks must hold at mutation time, not just when the
@@ -3351,190 +3347,23 @@ export function createApp(options: AppOptions): App {
         }
     }
 
-    async function renderAbout(
-        csrf: string,
-        options: { notice?: { kind: NoteKind; text: string }; error?: { title: string; message: string }; status?: number } = {},
-    ): Promise<Response> {
-        const status = await selfUpdater.status();
-        const output = status.lastRun.kind === "run" ? await selfUpdater.output() : null;
-        return htmlResponse(
-            aboutPage({
-                csrf,
-                access,
-                instanceName: config.instanceName || undefined,
-                timezone: config.timeZone || undefined,
-                status,
-                output: output === null ? null : stripAnsi(output),
-                pending: selfUpdatePending,
-                notice: options.notice,
-                error: options.error,
-                nav: await sidebarNav("about"),
-            }),
-            options.status ?? 200,
-        );
-    }
-
-    /** Refusal shared by both self-update forms, or null when the panel is idle. */
-    function selfUpdateBusy(): string | null {
-        if (shuttingDown) return "The panel is shutting down.";
-        if (selfUpdatePending) return "An update is already running.";
-        if (selfUpdateChecking) return "A check for updates is already running.";
-        return null;
-    }
-
-    /** Pull the panel's own tag (ADR 0018). Touches no container. */
-    async function handleSelfUpdateCheck(request: Request, session: Session): Promise<Response> {
-        const csrf = session.csrf;
-        const guard = await guardedForm(request, session, { back: "/about" });
-        if (!guard.ok) return guard.response;
-        const actor = clientKey(request, config);
-        const busy = selfUpdateBusy();
-        if (busy) {
-            await recordAudit({ event: "self-update-check", result: "refused", actor, detail: busy });
-            return renderAbout(csrf, { error: { title: "Nothing was checked.", message: busy }, status: 409 });
-        }
-        selfUpdateChecking = true;
-        try {
-            const support = await selfUpdater.identify();
-            if (support.kind !== "ready") {
-                await recordAudit({ event: "self-update-check", result: "refused", actor, detail: "self-update unavailable" });
-                return renderAbout(csrf, { status: 409 });
-            }
-            // Identification awaited Docker: re-check right before the pull.
-            if (!sessions.isActive(session.id)) {
-                await recordAudit({ event: "self-update-check", result: "refused", actor, detail: "session ended" });
-                return sessionEnded();
-            }
-            if (shuttingDown) {
-                await recordAudit({ event: "self-update-check", result: "refused", actor, detail: "shutting down" });
-                return renderAbout(csrf, { error: { title: "Nothing was checked.", message: "The panel is shutting down." }, status: 503 });
-            }
-            const pulled = await selfUpdater.pull(support.identity);
-            if (pulled.code !== 0 || pulled.timedOut) {
-                const reason = pulled.timedOut
-                    ? "the download did not finish in time"
-                    : (
-                          pulled.stderr
-                              .split("\n")
-                              .map((line) => line.trim())
-                              .find(Boolean) ?? ""
-                      ).slice(0, 300);
-                await recordAudit({
-                    event: "self-update-check",
-                    result: "failure",
-                    actor,
-                    detail: pulled.timedOut ? "timed out" : `exit code ${pulled.code}`,
-                });
-                return renderAbout(csrf, {
-                    error: {
-                        title: "Check failed.",
-                        message: `Docker could not download ${support.identity.imageRef}${reason ? `: ${reason}` : "."}`,
-                    },
-                    status: 502,
-                });
-            }
-            // A newer image is downloaded: ask its release whether it may be
-            // installed (ADR 0018). The verdict is shown on the About page.
-            const status = await selfUpdater.status();
-            const verdict = status.available ? await selfUpdater.verifyRelease(status.available) : null;
-            await recordAudit({
-                event: "self-update-check",
-                result: "success",
-                actor,
-                detail: verdict ? `release ${verdict.kind}` : "nothing newer",
-            });
-            return redirect("/about?checked=1", 303);
-        } finally {
-            selfUpdateChecking = false;
-        }
-    }
-
-    /** Start the one-shot updater (ADR 0018) once nothing else is running. */
-    async function handleSelfUpdateStart(request: Request, session: Session): Promise<Response> {
-        const csrf = session.csrf;
-        const guard = await guardedForm(request, session, { back: "/about" });
-        if (!guard.ok) return guard.response;
-        const form = guard.form;
-        const actor = clientKey(request, config);
-        const target = form.get("target") ?? "";
-        const refuse = async (message: string, status = 409): Promise<Response> => {
-            await recordAudit({ event: "self-update", result: "refused", actor, detail: message });
-            return renderAbout(csrf, { error: { title: "Not updated.", message: `${message} Nothing was changed.` }, status });
-        };
-        if (!isImageId(target)) return refuse("The update form is not valid. Reload the page and try again.", 400);
-        const busy = selfUpdateBusy();
-        if (busy) return refuse(busy);
-        if (operations.activeCount() > 0 || saves.size > 0) {
-            return refuse("An action or a save is still running. Wait for it to finish, then update.");
-        }
-        // A stack lock can outlive its operation when the process exit was not
-        // confirmed: restarting the panel would drop that guard, so refuse.
-        if (locks.hasActive()) {
-            return refuse(
-                "A stack is still locked by an action whose end Docker did not confirm. Check the stack on the host, then restart the panel from the host if needed.",
-            );
-        }
-        // Synchronously, before any await: from here on no action, save or
-        // purge can start until the updater ends or the panel is replaced.
-        selfUpdatePending = true;
-        let started = false;
-        try {
-            const status = await selfUpdater.status();
-            if (status.support.kind !== "ready") return await refuse(status.support.reason);
-            if (!status.available) return await refuse("No newer image is ready. Check for updates first.");
-            if (status.available.imageId !== target)
-                return await refuse("The image changed since this page was loaded. Review the update again.");
-            // Fresh release check, never the cached one: the 72-hour period and
-            // the digest are enforced here, with no bypass (ADR 0018).
-            const verdict = await selfUpdater.verifyRelease(status.available);
-            if (verdict.kind === "refused") return await refuse(verdict.reason);
-            if (verdict.kind === "waiting")
-                return await refuse(
-                    `Release ${verdict.version} becomes installable on ${new Date(verdict.installableAt).toISOString().slice(0, 16).replace("T", " ")} UTC.`,
-                );
-            // Status awaited Docker and GitHub: re-check right before the
-            // mutation. Once the updater runs it is not cancelled, like an
-            // accepted stack action.
-            if (!sessions.isActive(session.id)) {
-                await recordAudit({ event: "self-update", result: "refused", actor, detail: "session ended" });
-                return sessionEnded();
-            }
-            // A shutdown may have begun while Docker and GitHub were awaited.
-            if (shuttingDown) return await refuse("The panel is shutting down.", 503);
-            const launched = await selfUpdater.launch(status.support.identity, {
-                targetImageId: target,
-                expectedDigest: verdict.expectedDigest,
-                targetVersion: verdict.version,
-                previousVersion: status.current?.version ?? null,
-            });
-            // From here the updater may be running: mutations stay paused until
-            // Docker confirms it ended or never started, even if the start
-            // command itself failed or timed out.
-            started = true;
-            void selfUpdater.settle().finally(() => {
-                selfUpdatePending = false;
-            });
-            const detail = `${status.support.identity.imageRef} ${verdict.version}`;
-            if (launched === "unconfirmed") {
-                await recordAudit({ event: "self-update", result: "unknown", actor, detail: `${detail}, start not confirmed` });
-                return renderAbout(csrf, {
-                    error: {
-                        title: "Update outcome unknown.",
-                        message:
-                            "Docker did not confirm whether the updater started. Actions stay paused until Docker shows it ended or never started. Check docker ps on the host if this lasts.",
-                    },
-                    status: 503,
-                });
-            }
-            await recordAudit({ event: "self-update", result: "started", actor, detail });
-            return redirect("/about", 303);
-        } catch (error) {
-            if (error instanceof SelfUpdateError) return await refuse(error.message.replace(/ Nothing was changed\.$/, ""), error.status);
-            throw error;
-        } finally {
-            if (!started) selfUpdatePending = false;
-        }
-    }
+    const aboutRoutes = createAboutRoutes({
+        access,
+        instanceName: config.instanceName || undefined,
+        timezone: config.timeZone || undefined,
+        nav: () => sidebarNav("about"),
+        selfUpdater,
+        guardedForm,
+        isShuttingDown: () => shuttingDown,
+        isSessionActive: (id) => sessions.isActive(id),
+        sessionEnded,
+        recordAudit,
+        actor: (request) => clientKey(request, config),
+        activeOperationCount: () => operations.activeCount(),
+        activeSaveCount: () => saves.size,
+        hasActiveLocks: () => locks.hasActive(),
+    });
+    const { renderAbout, handleSelfUpdateCheck, handleSelfUpdateStart } = aboutRoutes;
 
     function operationSnapshot(operation: OperationView): string {
         return JSON.stringify({
@@ -4122,7 +3951,7 @@ export function createApp(options: AppOptions): App {
             return sessionEnded();
         }
         try {
-            if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+            if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
             operations.startApp({
                 stack: name,
                 source: source.id,
@@ -4615,12 +4444,12 @@ export function createApp(options: AppOptions): App {
         if (!sessions.isActive(session.id)) return sessionEnded();
 
         try {
-            if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+            if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
             operations.startDeploy({
                 stack: name,
                 project: manifest.project,
                 run: async ({ onOutput, record }) => {
-                    if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+                    if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
                     return executeManagedSiteDeploy({ name, manifest, onOutput, record });
                 },
             });
@@ -4677,7 +4506,7 @@ export function createApp(options: AppOptions): App {
             // bound to the attempt id the operator saw.
             const task = locks.run(name, async () => {
                 if (shuttingDown) throw new OperationsDisabledError();
-                if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+                if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
                 const before = await lstat(marker).catch((error: unknown) => {
                     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
                     throw error;
@@ -5302,13 +5131,13 @@ export function createApp(options: AppOptions): App {
         }
 
         try {
-            if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+            if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
             operations.startRollout({
                 stack: name,
                 service,
                 project: context.project ?? undefined,
                 run: async ({ onOutput, record }) => {
-                    if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+                    if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
                     // The authoritative check runs under the per-stack lock.
                     const prepared = await prepareRollout(name, service);
                     if (prepared.kind === "refused") return { refused: prepared.reason };
@@ -5368,7 +5197,7 @@ export function createApp(options: AppOptions): App {
         executeManagedSiteDeploy,
         executeManagedSiteBackup,
         assertSelfUpdateIdle: () => {
-            if (selfUpdatePending) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+            if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
         },
         ciCheckVerifier: options.ciCheckVerifier,
         backupTriggerCheckVerifier: options.backupTriggerCheckVerifier,
