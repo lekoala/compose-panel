@@ -8,6 +8,9 @@
  * field path render next to their field; issues without a path stay
  * form-level.
  *
+ * Field names are also input ids: `error`, `aria` and the summary links derive
+ * their fragments and ARIA references from them.
+ *
  * Validation is synchronous: an async schema is refused rather than awaited,
  * because form handlers validate before choosing a response.
  */
@@ -77,8 +80,6 @@ export interface FormState<Values extends object> {
     hasError(name: string): boolean;
     /** The field's error element, or nothing when the field is valid. */
     error(name: string): SafeHtml;
-    /** The form-level errors, or nothing when there are none. */
-    formError(): SafeHtml;
     /** Summary content for a top-of-form alert: field errors link to their input, form errors stay plain text. */
     summary(): SafeHtml;
     /** ARIA attributes for a field's input (`aria-invalid` and `aria-describedby`), or nothing. */
@@ -111,7 +112,6 @@ export function formState<Values extends object>(
 ): FormState<Values> {
     const allIssues = issues.map((issue) => (issue.field === undefined ? { message: issue.message } : issue));
     const fieldMessages = (name: string) => allIssues.filter((issue) => issue.field === name).map((issue) => issue.message);
-    const formMessages = allIssues.filter((issue) => issue.field === undefined).map((issue) => issue.message);
     return {
         values,
         submitted: options.submitted ?? false,
@@ -127,10 +127,6 @@ export function formState<Values extends object>(
             const messages = fieldMessages(name);
             if (messages.length === 0) return EMPTY;
             return h`<p class="field-error" id="${name}-error">${joined(messages)}</p>`;
-        },
-        formError() {
-            if (formMessages.length === 0) return EMPTY;
-            return h`<p class="form-error">${joined(formMessages)}</p>`;
         },
         summary() {
             if (allIssues.length === 0) return EMPTY;

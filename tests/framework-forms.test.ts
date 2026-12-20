@@ -74,7 +74,6 @@ describe("validateForm", () => {
         expect(form.aria("port").markup).toBe(' aria-invalid="true" aria-describedby="port-error"');
         expect(form.error("name")).toBe(EMPTY);
         expect(form.aria("name")).toBe(EMPTY);
-        expect(form.formError()).toBe(EMPTY);
         expect(form.summary().markup).toBe('<a href="#port">Port must be a number.</a>');
     });
 
@@ -141,16 +140,14 @@ describe("formState rendering", () => {
         expect(form.submitted).toBe(false);
         expect(form.hasErrors).toBe(false);
         expect(form.summary()).toBe(EMPTY);
-        expect(form.formError()).toBe(EMPTY);
         expect(form.error("port")).toBe(EMPTY);
         expect(form.aria("port")).toBe(EMPTY);
         expect(form.value("name")).toBe("acme");
     });
 
-    test("renders form-level errors as plain summary text and formError markup", () => {
+    test("renders form-level errors as plain summary text", () => {
         const form = formState(draft(), [{ message: "Choose both database fields." }], { submitted: true });
         expect(form.hasErrors).toBe(true);
-        expect(form.formError().markup).toBe('<p class="form-error">Choose both database fields.</p>');
         expect(form.summary().markup).toBe("Choose both database fields.");
         expect(form.error("name")).toBe(EMPTY);
         expect(form.aria("name")).toBe(EMPTY);
@@ -163,7 +160,6 @@ describe("formState rendering", () => {
             { message: "Second field error.", field: "name" },
         ]);
         expect(form.error("name").markup).toBe('<p class="field-error" id="name-error">First field error.<br>Second field error.</p>');
-        expect(form.formError().markup).toBe('<p class="form-error">Form error.</p>');
         expect(form.summary().markup).toBe(
             '<a href="#name">First field error.</a><br>Form error.<br><a href="#name">Second field error.</a>',
         );

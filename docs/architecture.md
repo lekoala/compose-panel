@@ -128,9 +128,9 @@ issue, with `path: [field]` when the parser names the field and no path when the
 error belongs to the whole form. `validateForm(schema, rawValues)` validates
 synchronously (an async schema is refused) and keeps the raw submitted values
 next to the issues in a `FormState`: `value(name)` for redisplay, `error(name)`
-and `aria(name)` for a field's error element and ARIA attributes,
-`formError()` for path-less issues, and `summary()` for the top-of-form alert,
-where field errors link to their input.
+and `aria(name)` for a field's error element and ARIA attributes, and
+`summary()` for the top-of-form alert. Field names are input ids: field errors
+link to those ids and ARIA references derive from them.
 
 `/new-site` is the only form with a parser today: `parseManagedSiteDraft`
 returns the failing field for single-field errors. The "database engine and
