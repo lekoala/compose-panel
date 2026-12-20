@@ -52,10 +52,12 @@ same view functions for its rows and is bounded to the dynamic zones
 
 ## Web layer and live regions
 The HTML is server-rendered in `src/html.ts`, with each feature moving to
-`src/features/<feature>/views.ts` as it is touched (`src/features/server/` and
-`src/features/containers/` first; the matching read-only container handlers live
-in `src/features/containers/routes.ts`) and shared HTTP helpers and formatting
-in `src/web/`. The browser script is
+`src/features/<feature>/views.ts` as it is touched (`src/features/server/`,
+`src/features/containers/` and `src/features/about/` so far) and shared HTTP
+helpers and formatting in `src/web/` (including the panel version label).
+Self-contained feature routes live beside their views, such as the read-only
+container handlers in `src/features/containers/routes.ts` and the about and
+self-update handlers in `src/features/about/routes.ts`. The browser script is
 typed in `src/client/` and bundled unminified by `Bun.build` into the committed
 `public/app.js` (`bun run build:client`); CI runs `bun run check:client` so the
 shipped file matches its sources. The script stays a progressive enhancement:
