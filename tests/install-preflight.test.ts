@@ -72,6 +72,16 @@ const TOOLS: Record<string, string> = {
     esac`,
     ufw: '[ "$*" = status ] || exit 97; printf "Status: inactive\\n"',
 };
+/** Resolve launchers such as pyenv shims to the real interpreter before linking one into the isolated PATH. */
+async function pythonExecutable(): Promise<string | null> {
+    const launcher = Bun.which("python3");
+    if (!launcher) return null;
+    const proc = Bun.spawn([launcher, "-c", "import sys; print(sys.executable)"], { stdout: "pipe", stderr: "ignore" });
+    const [code, executable] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+    const path = executable.trim();
+    return code === 0 && path ? path : launcher;
+}
+
 async function snapshot(root: string): Promise<unknown> {
     const entries: unknown[] = [];
     async function visit(path: string) {
@@ -262,7 +272,7 @@ printf 'STATE %s %s %s %s\\n' "$have_docker" "$have_panel" "$have_caddy" "$caddy
     });
 
     test.skipIf(!Bun.which("python3"))("version preflight is read-only and refuses an unknown or malformed version", async () => {
-        await symlink(Bun.which("python3")!, join(bin, "python3"));
+        await symlink((await pythonExecutable())!, join(bin, "python3"));
         await run(0, ["--check", "--version", "0.7.0"]);
         await run(1, ["--check", "--version", "0.99.99"]);
         await run(1, ["--check", "--version", "latest"]);
