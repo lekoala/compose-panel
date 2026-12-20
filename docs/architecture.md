@@ -58,7 +58,8 @@ single `fetch` dispatcher and the guard order. Host validation comes first,
 with an exemption for the liveness probe. Public assets, login and the opt-in
 machine routes are dispatched before the browser session gate. Browser routes
 follow that gate. Browser form POSTs behind the session share one
-`guardedForm()` prologue (same-origin, bounded body, CSRF, session liveness);
+`guardedForm()` prologue (same-origin, bounded body, CSRF, session liveness)
+and the refusal pages come from `src/web/route-guards.ts`;
 `tests/route-guards.test.ts` pins its order and the answer to every refused
 request for every route. Routers (Hono, h3 or
 `Bun.serve({ routes })`) stay deferred until route declaration or per-route
