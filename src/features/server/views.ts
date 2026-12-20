@@ -1,5 +1,5 @@
-import { CONTAINER_CATEGORY_LABELS, documentHtml, infoTip, note, type NavigationOptions } from "../../html.ts";
-import type { ClassifiedContainer } from "../../container-state.ts";
+import { CONTAINER_CATEGORY_LABELS, type ClassifiedContainer } from "../../container-state.ts";
+import { documentHtml, infoTip, note, type NavigationOptions } from "../../html.ts";
 import type { ImageRemovalView, MaintenancePreviewView, MaintenanceView } from "../../host-maintenance.ts";
 import type { ImageStorageReport, ImageStorageState } from "../../image-storage.ts";
 import {

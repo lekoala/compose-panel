@@ -14,9 +14,6 @@ import {
     auditPage,
     accessPage,
     aboutPage,
-    otherContainersSection,
-    containersPage,
-    containerDetailPage,
     deploymentSection,
     createStackPage,
     newSitePage,
@@ -35,6 +32,8 @@ import {
     type ToolboxSourceView,
     type NewSiteDraft,
 } from "./html.ts";
+import { createContainerRoutes } from "./features/containers/routes.ts";
+import { otherContainersSection } from "./features/containers/views.ts";
 import { serverLiveView, serverPage, type ServerImageReview } from "./features/server/views.ts";
 import { EMPTY, h, type SafeHtml } from "./framework/html.ts";
 import { formState, schemaFromParser, validateForm, type FormIssue } from "./framework/forms.ts";
@@ -52,9 +51,9 @@ import {
     type ProjectContext,
     type StackDetailStatus,
 } from "./status.ts";
-import { loadContainerDetail, loadContainers } from "./container-status.ts";
-import { parseContainerFilter, type ContainerFilter } from "./container-state.ts";
-import { createContainerInspector, isContainerId, sanitizeTailLines, type ContainerInspector } from "./containers.ts";
+import { loadContainers } from "./container-status.ts";
+import { parseContainerFilter } from "./container-state.ts";
+import { createContainerInspector, type ContainerInspector } from "./containers.ts";
 import { createContainerMutator, type ContainerMutator } from "./container-mutations.ts";
 import { createActionRunner, type ActionRunner } from "./action-runner.ts";
 import { checkRolloutEligibility, parseRolloutDeclaration, parseRolloutInspect, type RolloutInspect } from "./rollout.ts";
@@ -1129,67 +1128,14 @@ export function createApp(options: AppOptions): App {
         });
     }
 
-    async function renderContainers(csrf: string, filter: ContainerFilter): Promise<Response> {
-        const { containers, note: containerNote } = await loadContainers(stacksRoot, provider, inspector, config.hostStacksPathAliases);
-        return htmlResponse(
-            containersPage({
-                csrf,
-                access,
-                instanceName: config.instanceName || undefined,
-                timezone: config.timeZone || undefined,
-                filter,
-                containers,
-                note: containerNote,
-                nav: await sidebarNav("containers"),
-            }),
-        );
-    }
-
-    async function renderContainerDetail(rawId: string, csrf: string): Promise<Response> {
-        if (!isContainerId(rawId)) throw new StackError("This container reference is not valid.", 400);
-        const outcome = await loadContainerDetail(stacksRoot, rawId, provider, inspector, config.hostStacksPathAliases);
-        // An unreadable list is not a missing container: Docker may be down
-        // while the container still exists, so answer 503, never 404.
-        if (outcome.kind === "unavailable") throw new StackError(outcome.note, 503);
-        if (outcome.kind === "not-found")
-            throw new StackError("No container with this reference was found. It may have been removed.", 404);
-        const detail = outcome.detail;
-        return htmlResponse(
-            containerDetailPage({
-                csrf,
-                access,
-                instanceName: config.instanceName || undefined,
-                timezone: config.timeZone || undefined,
-                container: detail.container,
-                details: detail.details,
-                note: detail.note,
-                logTailLines: config.logTailLines,
-                nav: await sidebarNav("containers"),
-            }),
-        );
-    }
-
-    /**
-     * Bounded one-shot log history for a single container. Read-only, `no-store`,
-     * `tail` restricted to an allow-list; Docker stderr is never echoed (logs may
-     * hold secrets), only a fixed failure message. Works without JavaScript.
-     */
-    async function handleContainerLogs(rawId: string, tail: string | null): Promise<Response> {
-        if (!isContainerId(rawId)) return plain("This container reference is not valid.", 400);
-        const requested = tail !== null && /^\d+$/.test(tail) ? Number(tail) : undefined;
-        const tailLines = sanitizeTailLines(requested);
-        let result: Awaited<ReturnType<ContainerInspector["logs"]>>;
-        try {
-            result = await inspector.logs({ id: rawId, tailLines, maxBytes: config.logMaxBytes, timeoutMs: config.dockerTimeoutMs });
-        } catch {
-            return plain("Docker could not read these logs. Reload the page to try again.", 502);
-        }
-        if (result.timedOut) return plain("Docker did not respond in time. Reload the page to try again.", 504);
-        if (result.code !== 0) return plain("Docker could not read these logs. The container may have been removed; reload the page.", 502);
-        const text = stripAnsi(result.stdout).replace(/\s+$/, "");
-        if (!text) return plain("No recent logs for this container.", 200);
-        return plain(result.truncated ? `${text}\n\n[Output shortened: only the most recent part is kept.]` : text, 200);
-    }
+    const { renderContainers, renderContainerDetail, handleContainerLogs } = createContainerRoutes({
+        stacksRoot,
+        provider,
+        inspector,
+        access,
+        config,
+        nav: () => sidebarNav("containers"),
+    });
 
     /**
      * Database explorer card (ADR 0027). Declarative only: the panel builds a
