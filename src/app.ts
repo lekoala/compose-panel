@@ -176,7 +176,8 @@ import {
     verifyPassword,
 } from "./auth.ts";
 import type { AppConfig } from "./config.ts";
-import { BASE_HEADERS, methodNotAllowed, plain, readTextLimited, redirect, safeName, withoutBody } from "./web/http.ts";
+import { BASE_HEADERS, methodNotAllowed, plain, redirect, safeName, withoutBody } from "./web/http.ts";
+import { createRouteGuards } from "./web/route-guards.ts";
 import {
     createManagedSiteMachineRoutes,
     type ManagedSiteExecution,
@@ -352,13 +353,6 @@ const EMPTY_NEW_SITE_DRAFT: NewSiteDraft = {
     composer: false,
 };
 
-const ERROR_TITLES: Record<number, string> = {
-    400: "Request refused",
-    404: "Not found",
-    409: "Nothing was done",
-    503: "Temporarily unavailable",
-};
-
 const ORIGIN_BLOCKED_MESSAGE =
     "Sign-in was blocked because the request did not come from this panel's own page. Open the panel address directly in a browser tab: embedding the panel in another page or app is not allowed.";
 
@@ -394,9 +388,6 @@ function isAllowedOrigin(request: Request, config: AppConfig): boolean {
 
 /** The session was revoked or expired while a mutation was being prepared. */
 class SessionEndedError extends Error {}
-
-/** Outcome of the shared browser form-POST guard: the parsed form, or the refusal to return as-is. */
-type GuardedForm = { ok: true; form: URLSearchParams } | { ok: false; response: Response };
 
 /**
  * Accept only the loopback authorities (on the configured port, when the
@@ -709,77 +700,13 @@ export function createApp(options: AppOptions): App {
         return { stacks, section, stack };
     }
 
-    function sessionEnded(): Response {
-        return htmlResponse(
-            messagePage(
-                "Signed out",
-                "Your session has ended (signed out, timed out, or the panel restarted), so nothing was done. Sign in again, then retry.",
-                { href: "/login", label: "Sign in" },
-                { bare: true, instanceName: config.instanceName || undefined },
-            ),
-            401,
-        );
-    }
-
-    async function readForm(request: Request, maxBytes = config.maxBodyBytes): Promise<URLSearchParams | null> {
-        const text = await readTextLimited(request, maxBytes);
-        if (text === null) return null;
-        return new URLSearchParams(text);
-    }
-
-    /**
-     * Shared prologue of every browser form POST behind the session gate:
-     * same-origin check, bounded body read, per-session CSRF token, then a
-     * session liveness re-check after the body arrived. The order is pinned by
-     * tests/route-guards.test.ts.
-     */
-    async function guardedForm(request: Request, session: Session, options: { back: string; maxBytes?: number }): Promise<GuardedForm> {
-        const csrf = session.csrf;
-        if (!isAllowedOrigin(request, config)) return { ok: false, response: staleForm(csrf, options.back) };
-        const form = await readForm(request, options.maxBytes);
-        if (form === null) return { ok: false, response: tooLarge(csrf, options.back) };
-        if (!safeEqual(form.get("csrf") ?? "", csrf)) return { ok: false, response: staleForm(csrf, options.back) };
-        // The body may have arrived long after the session was checked.
-        if (!sessions.isActive(session.id)) return { ok: false, response: sessionEnded() };
-        return { ok: true, form };
-    }
-
-    function routeError(error: unknown, csrf?: string, stack?: string): Response {
-        const status = error instanceof StackError ? error.status : 500;
-        if (!(error instanceof StackError)) console.error("Internal error", error);
-        const message =
-            error instanceof StackError ? error.message : "An unexpected error occurred. Details were written to the server log.";
-        const back =
-            stack !== undefined && status !== 404
-                ? { href: `/stacks/${encodeURIComponent(stack)}`, label: `← Back to ${stack}` }
-                : { href: "/", label: "← Back to all stacks" };
-        return htmlResponse(messagePage(ERROR_TITLES[status] ?? "Something went wrong", message, back, { ...pageChrome(csrf) }), status);
-    }
-
-    /** A form post the panel refused before doing anything (stale page, foreign origin). */
-    function staleForm(csrf: string, back = "/"): Response {
-        return htmlResponse(
-            messagePage(
-                "Nothing was done",
-                "This page is out of date, for example because you signed in again in another tab. Go back, reload the page and try again.",
-                { href: back, label: "← Go back" },
-                { ...pageChrome(csrf) },
-            ),
-            403,
-        );
-    }
-
-    function tooLarge(csrf: string, back: string): Response {
-        return htmlResponse(
-            messagePage(
-                "Nothing was saved",
-                `The submitted content is larger than the ${Math.floor(config.maxEditBytes / 1024)} KiB limit.`,
-                { href: back, label: "← Go back" },
-                { ...pageChrome(csrf) },
-            ),
-            413,
-        );
-    }
+    const { readForm, guardedForm, routeError, sessionEnded } = createRouteGuards({
+        maxBodyBytes: config.maxBodyBytes,
+        contentLimitBytes: config.maxEditBytes,
+        isAllowedOrigin: (request) => isAllowedOrigin(request, config),
+        isSessionActive: (id) => sessions.isActive(id),
+        pageChrome,
+    });
 
     /**
      * Reuse the token already in the double-submit cookie so every open sign-in
