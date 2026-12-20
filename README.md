@@ -149,6 +149,8 @@ Then open `http://127.0.0.1:5081`.
 ```sh
 bun run test       # unit and integration tests
 bun run typecheck
+bun run build:client  # rebuild public/app.js from src/client/main.ts
+bun run check:client  # verify the committed public/app.js is up to date
 bun run test:wsl   # on Windows: the same suite on Linux through WSL
 bun run test:proxy:wsl  # on Windows: end-to-end check behind a real Caddy (TLS)
 bun run test:caddy:wsl  # on Windows: Caddy helper against a real, disposable Caddy
@@ -159,6 +161,8 @@ bun run test:git-ssh:wsl  # on Windows: real Git/OpenSSH authentication in a loo
 ```
 
 `test:wsl` needs Bun in the default WSL distribution. It copies the working tree into the Linux file system so that the signal, symlink and file-mode tests actually run. Contributors and coding agents: read [AGENTS.md](AGENTS.md) first.
+
+The committed `public/app.js` is built with the Bun version pinned in CI (`1.5.0`). `Bun.build` output is not guaranteed byte-identical across Bun versions, so run `bun run check:client` with that version (or expect a version-only diff).
 
 ## Documentation
 
