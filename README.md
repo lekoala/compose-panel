@@ -149,6 +149,8 @@ Then open `http://127.0.0.1:5081`.
 ```sh
 bun run test       # unit and integration tests
 bun run typecheck
+bun run build:client  # rebuild public/app.js from src/client/main.ts
+bun run check:client  # verify the committed public/app.js is up to date
 bun run test:wsl   # on Windows: the same suite on Linux through WSL
 bun run test:proxy:wsl  # on Windows: end-to-end check behind a real Caddy (TLS)
 bun run test:caddy:wsl  # on Windows: Caddy helper against a real, disposable Caddy

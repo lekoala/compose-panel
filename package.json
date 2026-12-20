@@ -11,7 +11,7 @@
     "typecheck": "bun check",
     "lint": "bun lint --max-warnings 0",
     "docker:build": "docker build -t compose-panel:local .",
-    "verify": "bun test && bun check && bun fmt --check && bun run lint",
+    "verify": "bun run check:client && bun test && bun check && bun fmt --check && bun run lint",
     "test:wsl": "wsl -- bash scripts/test-wsl.sh",
     "test:proxy:wsl": "wsl -- bash scripts/proxy-e2e/run.sh",
     "test:caddy:wsl": "wsl -- bash scripts/caddy-e2e.sh",
@@ -22,6 +22,8 @@
     "preview": "bun scripts/preview.ts",
     "docs:build": "bun scripts/build-docs.ts",
     "docs:preview": "bun scripts/build-docs.ts --serve",
+    "build:client": "bun scripts/build-client.ts",
+    "check:client": "bun scripts/build-client.ts --check",
     "hash-password": "bun src/scripts/hash-password.ts"
   },
   "dependencies": {},

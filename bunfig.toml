@@ -9,6 +9,8 @@ tabWidth = 4
 # are dominated by interface-required async stubs in tests.
 [lint]
 typeAware = false
+# Generated browser bundle: build artifact checked by `bun run check:client`.
+ignorePatterns = ["public/app.js"]
 
 # private/ holds local checkouts and vendored copies (for example
 # private/kiri/tree) whose tests import modules that only exist in that copy.

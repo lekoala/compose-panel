@@ -53,7 +53,11 @@ same view functions for its rows and is bounded to the dynamic zones
 ## Web layer and live regions
 The HTML is server-rendered in `src/html.ts`, with each feature moving to
 `src/features/<feature>/views.ts` as it is touched (`src/features/server/` first)
-and shared HTTP helpers and formatting in `src/web/`. `src/app.ts` keeps the
+and shared HTTP helpers and formatting in `src/web/`. The browser script is
+typed in `src/client/` and bundled unminified by `Bun.build` into the committed
+`public/app.js` (`bun run build:client`); CI runs `bun run check:client` so the
+shipped file matches its sources. The script stays a progressive enhancement:
+every page works without it. `src/app.ts` keeps the
 single `fetch` dispatcher and the guard order. Host validation comes first,
 with an exemption for the liveness probe. Public assets, login and the opt-in
 machine routes are dispatched before the browser session gate. Browser routes
