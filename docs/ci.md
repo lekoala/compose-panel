@@ -21,6 +21,14 @@ rules and fails on warnings (`--max-warnings 0` in the script). Type-aware rules
 stay off because their findings are dominated by interface-required async stubs
 in tests. See the quality gates in [AGENTS.md](../AGENTS.md).
 
+Coverage is a local, read-only diagnostic, never a CI gate: `bun run
+test:coverage` runs the suite with Bun's built-in coverage reporter and prints
+the per-file text report (any coverage output directory is set to the
+git-ignored `.temp/coverage`). There is no threshold; use the report to find
+untested paths, not to enforce a percentage. It measures the server TypeScript
+loaded by the tests; the browser bundle `public/app.js` is executed as text and
+is not instrumented the same way.
+
 All four scans explicitly pin Trivy v0.76.2 through the action's `version`
 input; the pinned trivy-action v0.36.0 otherwise defaults to Trivy v0.70.0.
 Update the scanner version in both workflows together. Updating the scanner

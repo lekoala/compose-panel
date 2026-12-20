@@ -148,6 +148,7 @@ Then open `http://127.0.0.1:5081`.
 
 ```sh
 bun run test       # unit and integration tests
+bun run test:coverage  # read-only text coverage report
 bun run typecheck
 bun run build:client  # rebuild public/app.js from src/client/main.ts
 bun run check:client  # verify the committed public/app.js is up to date
