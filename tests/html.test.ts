@@ -11,8 +11,8 @@ import {
     domainsSection,
     rolloutPage,
     infoTip,
-    newSitePage,
 } from "../src/html.ts";
+import { newSitePage } from "../src/features/new-site/views.ts";
 import { usageBar } from "../src/features/server/views.ts";
 import { escapeHtml, h } from "../src/framework/html.ts";
 import { formState } from "../src/framework/forms.ts";

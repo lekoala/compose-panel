@@ -15,8 +15,6 @@ import {
     accessPage,
     deploymentSection,
     createStackPage,
-    newSitePage,
-    newSitePreviewPage,
     managedByBadge,
     toolboxPage,
     databaseSection,
@@ -29,14 +27,13 @@ import {
     type NavigationOptions,
     type NoteKind,
     type ToolboxSourceView,
-    type NewSiteDraft,
 } from "./html.ts";
 import { createContainerRoutes } from "./features/containers/routes.ts";
 import { createAboutRoutes } from "./features/about/routes.ts";
+import { createNewSiteRoutes } from "./features/new-site/routes.ts";
 import { otherContainersSection } from "./features/containers/views.ts";
 import { serverLiveView, serverPage, type ServerImageReview } from "./features/server/views.ts";
 import { EMPTY, h, type SafeHtml } from "./framework/html.ts";
-import { formState, schemaFromParser, validateForm, type FormIssue } from "./framework/forms.ts";
 import { SelfUpdater } from "./self-update.ts";
 import { managedBy } from "./deployment.ts";
 import { createStack, StackCreationPartialError, type CreateStackRequest } from "./create-stack.ts";
@@ -90,25 +87,19 @@ import { formatSseEvent, formatSseHeartbeat, sseHeaders } from "./sse.ts";
 import { createComposeProvider, COMPOSE_LOG_TAIL_OPTIONS, isComposeServiceName, type ComposeProvider } from "./compose-provider.ts";
 import {
     isManagedSiteAttemptId,
-    MANAGED_SITE_CHANNELS,
     MANAGED_SITE_MANIFEST_FILE,
     MANAGED_SITE_MANIFEST_MAX_BYTES,
     MANAGED_SITE_PATHS,
     parseManagedSiteManifest,
-    type ManagedSiteDatabaseEngine,
     type ManagedSiteManifest,
     type ManagedSiteManifestResult,
 } from "./managed-site.ts";
 import {
-    buildManagedSite,
     generatedGatewayPort,
-    parseManagedSiteDraft,
     renderManagedSiteArtifacts,
     MANAGED_SITE_GATEWAY_CONFIG,
     MANAGED_SITE_OPCACHE_CONFIG,
-    type ManagedSiteDraft,
 } from "./managed-site-generate.ts";
-import { createManagedSite, findManagedSitePortOwner, ManagedSiteCreationPartialError } from "./create-managed-site.ts";
 import { publishManagedSiteBaseline } from "./managed-site-baseline.ts";
 import { checkManagedSiteProfile } from "./managed-site-profile.ts";
 import { checkManagedSiteDatabaseEnvFile } from "./managed-site-database.ts";
@@ -331,26 +322,6 @@ function cookieSecureFor(request: Request, config: AppConfig): boolean {
 }
 
 const ENV_NOT_REGULAR = "This stack's .env is a symbolic link or not a regular file. For safety, the panel will not run Docker with it.";
-
-const newSiteDraftSchema = schemaFromParser<NewSiteDraft, ManagedSiteDraft>((raw) => {
-    const parsed = parseManagedSiteDraft(raw);
-    return parsed.ok ? { ok: true, value: parsed.draft } : parsed;
-});
-
-/** Fresh /new-site values: only the branch has a non-empty default. */
-const EMPTY_NEW_SITE_DRAFT: NewSiteDraft = {
-    name: "",
-    siteId: "",
-    project: "",
-    port: "",
-    channel: "",
-    gitUrl: "",
-    gitRef: "refs/heads/main",
-    paths: "",
-    databaseEngine: "",
-    databaseNetwork: "",
-    composer: false,
-};
 
 const ORIGIN_BLOCKED_MESSAGE =
     "Sign-in was blocked because the request did not come from this panel's own page. Open the panel address directly in a browser tab: embedding the panel in another page or app is not allowed.";
@@ -1547,205 +1518,6 @@ export function createApp(options: AppOptions): App {
                 stack: validName ? draft.name : undefined,
             });
             return renderCreate(csrf, draft, message, status, recipe);
-        }
-    }
-
-    async function renderNewSite(csrf: string, draft?: NewSiteDraft, issues: readonly FormIssue[] = [], status = 200): Promise<Response> {
-        const form = formState(draft ?? EMPTY_NEW_SITE_DRAFT, issues, { submitted: draft !== undefined });
-        return htmlResponse(
-            newSitePage({
-                ...pageChrome(csrf),
-                csrf,
-                root: stacksRoot,
-                channels: MANAGED_SITE_CHANNELS,
-                form,
-                nav: await sidebarNav("stacks"),
-            }),
-            status,
-        );
-    }
-
-    function newSiteDraftFromForm(form: URLSearchParams): NewSiteDraft {
-        return {
-            name: form.get("name") ?? "",
-            siteId: form.get("siteId") ?? "",
-            project: form.get("project") ?? "",
-            port: form.get("port") ?? "",
-            channel: form.get("channel") ?? "",
-            gitUrl: form.get("gitUrl") ?? "",
-            gitRef: form.get("gitRef") ?? "",
-            paths: form.get("paths") ?? "",
-            databaseEngine: form.get("databaseEngine") ?? "",
-            databaseNetwork: form.get("databaseNetwork") ?? "",
-            composer: form.get("composer") === "on",
-        };
-    }
-
-    function buildNewSite(stackDir: string, raw: NewSiteDraft) {
-        const validation = validateForm(newSiteDraftSchema, raw);
-        if (!validation.ok) return { ok: false as const, issues: validation.form.issues };
-        const parsed = validation.output;
-        const built = buildManagedSite({
-            stackDir,
-            siteId: parsed.siteId,
-            project: parsed.project,
-            port: parsed.port,
-            gitUrl: parsed.gitUrl,
-            gitRef: parsed.gitRef,
-            channel: parsed.channel,
-            paths: parsed.paths,
-            ...(parsed.databaseEngine
-                ? {
-                      database: {
-                          engine: parsed.databaseEngine as ManagedSiteDatabaseEngine,
-                          network: parsed.databaseNetwork,
-                      },
-                  }
-                : {}),
-            composer: parsed.composer,
-        });
-        return built.ok ? { ok: true as const, built, draft: parsed } : { ok: false as const, issues: [{ message: built.reason }] };
-    }
-
-    async function handlePreviewSite(request: Request, session: Session): Promise<Response> {
-        const csrf = session.csrf;
-        if (process.platform === "win32") throw new StackError("Managed site creation requires a Linux host.", 501);
-        const guard = await guardedForm(request, session, { back: "/new-site" });
-        if (!guard.ok) return guard.response;
-        const form = guard.form;
-        const raw = newSiteDraftFromForm(form);
-        const built = buildNewSite(join(stacksRoot, raw.name), raw);
-        if (!built.ok) return renderNewSite(csrf, raw, built.issues, 400);
-        return htmlResponse(
-            newSitePreviewPage({
-                ...pageChrome(csrf),
-                csrf,
-                draft: {
-                    ...raw,
-                    siteId: built.draft.siteId,
-                    project: built.draft.project,
-                    port: String(built.draft.port),
-                    paths: built.draft.paths.join("\n"),
-                },
-                manifestSource: built.built.manifestSource,
-                compose: built.built.artifacts.compose,
-                gateway: built.built.artifacts.gateway,
-                opcache: built.built.artifacts.opcache,
-                nav: await sidebarNav("stacks"),
-            }),
-        );
-    }
-
-    /** Refuse a port another managed site declares or a running container publishes. */
-    async function requireSitePortFree(
-        port: number,
-        exceptStack: string | null = null,
-        exceptProject: string | null = null,
-    ): Promise<void> {
-        const declared = await findManagedSitePortOwner(stacksRoot, port, exceptStack);
-        if (declared.kind === "used") {
-            throw new StackError(`Port ${port} is already reserved by the managed site "${declared.stack}".`, 409);
-        }
-        if (declared.kind === "unavailable") throw new StackError(`${declared.reason} Nothing was created.`, 503);
-        let listed;
-        try {
-            listed = await inspector.list();
-        } catch {
-            throw new StackError("Docker did not respond, so the gateway port could not be checked. Nothing was created.", 503);
-        }
-        if (listed.code !== 0 || listed.timedOut) {
-            throw new StackError("Docker did not respond, so the gateway port could not be checked. Nothing was created.", 503);
-        }
-        let containers;
-        try {
-            containers = parseContainerLs(listed.stdout);
-        } catch {
-            throw new StackError("Docker gave an unexpected answer, so the gateway port could not be checked. Nothing was created.", 503);
-        }
-        const conflict = containers.find((container) => {
-            if (exceptProject !== null && container.project === exceptProject) return false;
-            for (const match of container.ports.matchAll(/:(\d+)->/g)) {
-                if (Number(match[1]) === port) return true;
-            }
-            return false;
-        });
-        if (conflict) {
-            throw new StackError(
-                `Port ${port} is already published by the container "${conflict.name}"${conflict.project ? ` of the project "${conflict.project}"` : ""}. Nothing was created.`,
-                409,
-            );
-        }
-    }
-
-    async function handleCreateSite(request: Request, session: Session): Promise<Response> {
-        const csrf = session.csrf;
-        if (process.platform === "win32") throw new StackError("Managed site creation requires a Linux host.", 501);
-        const guard = await guardedForm(request, session, { back: "/new-site" });
-        if (!guard.ok) return guard.response;
-        const form = guard.form;
-        const raw = newSiteDraftFromForm(form);
-        const stackDir = join(stacksRoot, raw.name);
-        const built = buildNewSite(stackDir, raw);
-        if (!built.ok) return renderNewSite(csrf, raw, built.issues, 400);
-        try {
-            // The port is the only shared resource that is not covered by the
-            // per-stack lock: serialize creations that would claim the same one.
-            const task = locks.run(`managed-site-port-${built.draft.port}`, async () => {
-                if (!sessions.isActive(session.id)) throw new SessionEndedError();
-                if (shuttingDown) throw new OperationsDisabledError();
-                if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
-                await requireSitePortFree(built.draft.port);
-                if (!sessions.isActive(session.id)) throw new SessionEndedError();
-                await createManagedSite(
-                    stacksRoot,
-                    { stackName: built.draft.name, manifestSource: built.built.manifestSource, artifacts: built.built.artifacts },
-                    provider,
-                    config.maxEditBytes,
-                    {
-                        beforePublish: () => {
-                            if (!sessions.isActive(session.id)) throw new SessionEndedError();
-                        },
-                    },
-                );
-            });
-            saves.add(task);
-            try {
-                await task;
-            } finally {
-                saves.delete(task);
-            }
-            await recordAudit({
-                event: "create",
-                result: "success",
-                actor: clientKey(request, config),
-                stack: built.draft.name,
-                detail: `managed site ${built.draft.siteId}, 127.0.0.1:${built.draft.port}`,
-            });
-            return redirect(`/stacks/${encodeURIComponent(built.draft.name)}?created=1`, 303);
-        } catch (error) {
-            if (error instanceof SessionEndedError) {
-                await recordAudit({ event: "create", result: "refused", actor: clientKey(request, config) });
-                return sessionEnded();
-            }
-            const status =
-                error instanceof StackError
-                    ? error.status
-                    : error instanceof StackBusyError || error instanceof OperationsDisabledError
-                      ? 409
-                      : 500;
-            const message =
-                error instanceof StackError || error instanceof StackBusyError || error instanceof OperationsDisabledError
-                    ? error.message
-                    : "The site could not be created. Check directory permissions and Docker availability.";
-            if (error instanceof ManagedSiteCreationPartialError)
-                console.error("Managed site creation incomplete", { stack: built.draft.name });
-            await recordAudit({
-                event: "create",
-                result: error instanceof ManagedSiteCreationPartialError ? "partial" : "refused",
-                actor: clientKey(request, config),
-                stack: built.draft.name,
-            });
-            return renderNewSite(csrf, raw, [{ message }], status);
         }
     }
 
@@ -3364,6 +3136,34 @@ export function createApp(options: AppOptions): App {
         hasActiveLocks: () => locks.hasActive(),
     });
     const { renderAbout, handleSelfUpdateCheck, handleSelfUpdateStart } = aboutRoutes;
+
+    const newSiteRoutes = createNewSiteRoutes({
+        stacksRoot,
+        provider,
+        inspector,
+        config,
+        pageChrome,
+        nav: () => sidebarNav("stacks"),
+        guardedForm,
+        locks,
+        assertSessionActive: (sessionId) => {
+            if (!sessions.isActive(sessionId)) throw new SessionEndedError();
+        },
+        isSessionEnded: (error) => error instanceof SessionEndedError,
+        sessionEnded,
+        recordAudit,
+        actor: (request) => clientKey(request, config),
+        addSave: (task) => {
+            saves.add(task);
+        },
+        removeSave: (task) => {
+            saves.delete(task);
+        },
+        isShuttingDown: () => shuttingDown,
+        isUpdatePending: () => aboutRoutes.isPending(),
+        updateRunningMessage: SELF_UPDATE_RUNNING,
+    });
+    const { renderNewSite, handlePreviewSite, handleCreateSite, requireSitePortFree } = newSiteRoutes;
 
     function operationSnapshot(operation: OperationView): string {
         return JSON.stringify({
