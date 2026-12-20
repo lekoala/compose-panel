@@ -86,7 +86,7 @@ function maskSensitive(area: HTMLTextAreaElement): void {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "btn reveal";
-    button.textContent = "Show values (" + lines + " line" + (lines === 1 ? "" : "s") + ")";
+    button.textContent = `Show values (${lines} line${lines === 1 ? "" : "s"})`;
     area.hidden = true;
     if (area.parentNode) area.parentNode.insertBefore(button, area);
     button.addEventListener("click", () => {

@@ -8,31 +8,33 @@ import { each } from "./dom.ts";
 export function wireNavDrawer(): void {
     const sidebar = document.querySelector("details.sidebar") as HTMLDetailsElement | null;
     if (!sidebar) return;
-    let mobile: MediaQueryList | null = null;
+    const drawer = sidebar;
+    let mobile: MediaQueryList | null;
     try {
         mobile = window.matchMedia("(max-width: 52rem)");
     } catch {
         mobile = null;
     }
     if (!mobile) return;
+    const query = mobile;
     function syncNavigation(): void {
-        sidebar!.open = !mobile!.matches;
+        drawer.open = !query.matches;
     }
-    const legacy = mobile as MediaQueryList & { addListener?: (listener: () => void) => void };
-    if (typeof mobile.addEventListener === "function") mobile.addEventListener("change", syncNavigation);
+    const legacy = query as MediaQueryList & { addListener?: (listener: () => void) => void };
+    if (typeof query.addEventListener === "function") query.addEventListener("change", syncNavigation);
     else if (typeof legacy.addListener === "function") legacy.addListener(syncNavigation);
     syncNavigation();
     // Dismissal only applies where the toggle exists: on desktop the
     // menu has no visible way to reopen once closed.
     document.addEventListener("keydown", (event) => {
         const e = event as KeyboardEvent;
-        if (e.key !== "Escape" || !mobile!.matches || !sidebar!.open) return;
-        sidebar!.open = false;
+        if (e.key !== "Escape" || !query.matches || !drawer.open) return;
+        drawer.open = false;
     });
     document.addEventListener("click", (event) => {
-        if (!mobile!.matches || !sidebar!.open) return;
-        if (sidebar!.contains(event.target as Node)) return;
-        sidebar!.open = false;
+        if (!query.matches || !drawer.open) return;
+        if (drawer.contains(event.target as Node)) return;
+        drawer.open = false;
     });
 }
 
@@ -55,8 +57,8 @@ export function wireInfoTips(): void {
         let top = anchor.bottom + gap;
         if (top + box.height > height - gap) top = anchor.top - box.height - gap;
         top = Math.max(gap, Math.min(top, height - box.height - gap));
-        tip.style.left = left + "px";
-        tip.style.top = top + "px";
+        tip.style.left = `${left}px`;
+        tip.style.top = `${top}px`;
     }
     each<HTMLElement>(".info-body[popover]", (tip) => {
         tip.addEventListener("toggle", (event) => {
@@ -75,6 +77,7 @@ export function wireNavSearch(): void {
     const list = document.getElementById("nav-list");
     const empty = document.getElementById("nav-empty");
     if (!input) return;
+    const searchInput = input;
     const items: HTMLElement[] = list ? Array.prototype.slice.call(list.querySelectorAll("li")) : [];
     const rows: HTMLElement[] = [];
     each<HTMLAnchorElement>("tbody tr a.stack-name", (link) => {
@@ -82,7 +85,7 @@ export function wireNavSearch(): void {
         if (row) rows.push(row);
     });
     function apply(): void {
-        const query = input!.value.trim().toLowerCase();
+        const query = searchInput.value.trim().toLowerCase();
         let shown = 0;
         items.forEach((item) => {
             const match = query === "" || (item.textContent ?? "").toLowerCase().indexOf(query) !== -1;

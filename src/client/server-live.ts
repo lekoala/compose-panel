@@ -65,6 +65,8 @@ export function wireServerLive(section: Element): void {
     const toggle = document.getElementById("server-live") as HTMLInputElement | null;
     const status = document.getElementById("server-live-status");
     if (!url || !toggle || typeof fetch !== "function") return;
+    const endpoint = url;
+    const liveToggle = toggle;
     let interval = parseInt(section.getAttribute("data-live-interval") ?? "", 10);
     if (!isFinite(interval) || interval < 1000) interval = 15000;
 
@@ -74,8 +76,8 @@ export function wireServerLive(section: Element): void {
     function statsUrl(): string {
         const stacksBody = document.getElementById("live-stacks");
         const total = stacksBody ? stacksBody.getAttribute("data-mem-total") : null;
-        if (!total) return url!;
-        return url! + (url!.indexOf("?") === -1 ? "?" : "&") + "mem=" + encodeURIComponent(total);
+        if (!total) return endpoint;
+        return `${endpoint}${endpoint.indexOf("?") === -1 ? "?" : "&"}mem=${encodeURIComponent(total)}`;
     }
     let enabled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -146,11 +148,11 @@ export function wireServerLive(section: Element): void {
                 if (response.status === 401) {
                     // The session ended: stop instead of polling forever.
                     stop();
-                    toggle!.checked = false;
+                    liveToggle.checked = false;
                     setStatus("Session ended. Reload the page to sign in again.");
                     return null;
                 }
-                if (!response.ok) throw new Error("status " + response.status);
+                if (!response.ok) throw new Error(`status ${response.status}`);
                 return response.json() as Promise<ServerPayload>;
             })
             .then((payload) => {
@@ -164,22 +166,22 @@ export function wireServerLive(section: Element): void {
                     missing(payload.attentionHtml) ||
                     missing(payload.exitedHtml);
                 if (partial) {
-                    setStatus(label ? "Live · partial update · measurements from " + label : "Live · partial update");
+                    setStatus(label ? `Live · partial update · measurements from ${label}` : "Live · partial update");
                 } else {
-                    setStatus(label ? "Live · updated " + label : "Live · updated");
+                    setStatus(label ? `Live · updated ${label}` : "Live · updated");
                 }
                 schedule();
             })
             .catch((error: unknown) => {
                 if (error && (error as { name?: string }).name === "AbortError") return;
                 // Keep the last good values visible, clearly marked as old.
-                setStatus(lastMeasured ? "Live update failed · measurements from " + lastMeasured : "Live update failed.");
+                setStatus(lastMeasured ? `Live update failed · measurements from ${lastMeasured}` : "Live update failed.");
                 schedule();
             });
     }
 
-    toggle.addEventListener("change", () => {
-        if (toggle.checked) {
+    liveToggle.addEventListener("change", () => {
+        if (liveToggle.checked) {
             enabled = true;
             tick();
         } else {

@@ -2,6 +2,11 @@
  * Build the browser script from `src/client/main.ts` into the committed
  * `public/app.js`. Unminified so the shipped file stays auditable.
  *
+ * The committed bundle is produced with the Bun version pinned in CI and the
+ * Dockerfile (1.5.0). Bun.build output is not guaranteed byte-identical across
+ * Bun versions; `--check` compares exact bytes, so a newer local Bun may report
+ * a version-only difference until the pinned version is used.
+ *
  *   bun run build:client           write public/app.js
  *   bun run build:client -- --check verify that public/app.js is up to date
  */
@@ -38,7 +43,9 @@ if (CHECK) {
         .text()
         .catch(() => null);
     if (current !== built) {
-        console.error("public/app.js is out of date. Run `bun run build:client` and commit the result.");
+        console.error(
+            `public/app.js is out of date for Bun ${Bun.version}. The committed bundle is built with the CI Bun version; run \`bun run build:client\` with that version and commit the result.`,
+        );
         process.exit(1);
     }
     console.log("public/app.js is up to date.");

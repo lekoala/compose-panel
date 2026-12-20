@@ -8,7 +8,7 @@ export function wireSelfUpdateWait(): void {
     function tick(): void {
         fetch("/health/live", { cache: "no-store" })
             .then((response) => {
-                if (!response.ok) throw new Error("status " + response.status);
+                if (!response.ok) throw new Error(`status ${response.status}`);
                 if (wentDown || Date.now() - startedAt > 20000) {
                     window.location.reload();
                     return;
@@ -35,7 +35,9 @@ export function wireMaintenanceWait(section: Element): void {
     const hint = section.querySelector("[data-maintenance-hint]") as HTMLElement | null;
     let stopped = false;
     let clock: ReturnType<typeof setInterval> | null = null;
+    // Without a wait URL there is nothing to poll; do not register page handlers.
     if (!statusUrl) return;
+    const endpoint = statusUrl;
     if (hint && hint.getAttribute("data-live-text")) hint.textContent = hint.getAttribute("data-live-text");
     function stop(): void {
         stopped = true;
@@ -58,19 +60,19 @@ export function wireMaintenanceWait(section: Element): void {
         if (!elapsed || !startedAt) return;
         const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
         const minutes = Math.floor(seconds / 60);
-        elapsed.textContent = " · running for " + (minutes > 0 ? minutes + " min " : "") + (seconds % 60) + " s";
+        elapsed.textContent = ` · running for ${minutes > 0 ? `${minutes} min ` : ""}${seconds % 60} s`;
     }
     function poll(): void {
         if (stopped) return;
         // `manual`: a sign-in redirect must not be followed and parsed.
-        fetch(statusUrl!, { cache: "no-store", redirect: "manual", headers: { Accept: "application/json" } })
+        fetch(endpoint, { cache: "no-store", redirect: "manual", headers: { Accept: "application/json" } })
             .then((response) => {
                 if (stopped) return;
                 if (response.type === "opaqueredirect" || response.status === 401 || response.status === 403) {
                     signedOut();
                     return;
                 }
-                if (!response.ok) throw new Error("status " + response.status);
+                if (!response.ok) throw new Error(`status ${response.status}`);
                 return response.json().then((payload: { status?: string; startedAt?: number }) => {
                     if (stopped) return;
                     if (payload.status !== "running" || payload.startedAt !== startedAt) showOutcome();

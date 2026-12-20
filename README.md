@@ -162,6 +162,8 @@ bun run test:git-ssh:wsl  # on Windows: real Git/OpenSSH authentication in a loo
 
 `test:wsl` needs Bun in the default WSL distribution. It copies the working tree into the Linux file system so that the signal, symlink and file-mode tests actually run. Contributors and coding agents: read [AGENTS.md](AGENTS.md) first.
 
+The committed `public/app.js` is built with the Bun version pinned in CI (`1.5.0`). `Bun.build` output is not guaranteed byte-identical across Bun versions, so run `bun run check:client` with that version (or expect a version-only diff).
+
 ## Documentation
 
 The same pages are published as a static site at <https://lekoala.github.io/compose-panel/> (built with `bun run docs:build`, deployed by `.github/workflows/pages.yml`).

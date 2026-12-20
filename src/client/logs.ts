@@ -1,10 +1,8 @@
 import { MAX_OUTPUT_CHARS } from "./dom.ts";
 import { localizeLogText } from "./time.ts";
 
-/* Read log text as one row per line: a muted header above a full-width
- * message. A prefix equal to the previous line's (a stack trace, a burst in
- * the same second) is kept for copying but not shown. textContent stays
- * exactly the original text. */
+/* A Docker log line: an optional Compose service column (`web-1  | `), then
+ * an optional timestamp. Anything else is message. */
 const LOG_PREFIX = /^(?:[A-Za-z0-9][\w.-]*\s*\| )?(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?)?/;
 
 interface LogView {
@@ -12,13 +10,17 @@ interface LogView {
     replace(text: string): void;
 }
 
+/* Render log text as one row per line: a muted header above a full-width
+ * message. A prefix equal to the previous line's (a stack trace, a burst in
+ * the same second) is kept for copying but not shown. textContent stays
+ * exactly the original text. */
 function logView(pre: HTMLElement, maxChars: number): LogView {
     let lastPrefix: string | null = null;
     let total = 0;
 
     function row(line: string, eol: boolean): HTMLElement {
         const match = LOG_PREFIX.exec(line);
-        const prefix = match ? match[0]! : "";
+        const prefix = match?.[0] ?? "";
         const shown = localizeLogText(prefix);
         const element = document.createElement("span");
         element.className = "log-line";
@@ -46,7 +48,9 @@ function logView(pre: HTMLElement, maxChars: number): LogView {
         const lines = text.split("\n");
         for (let i = 0; i < lines.length; i++) {
             if (i === lines.length - 1 && lines[i] === "") break;
-            const element = row(lines[i]!, i < lines.length - 1);
+            const line = lines[i];
+            if (line === undefined) continue;
+            const element = row(line, i < lines.length - 1);
             total += element.textContent?.length ?? 0;
             pre.appendChild(element);
         }
@@ -104,7 +108,10 @@ export function wireLogs(section: Element): void {
     let snapshotRequest = 0;
     if (!url || typeof EventSource === "undefined") return;
     if (!follow || !stop || !output) return;
-    const view = logView(output, MAX_OUTPUT_CHARS);
+    const followButton = follow;
+    const stopButton = stop;
+    const outputEl = output;
+    const view = logView(outputEl, MAX_OUTPUT_CHARS);
 
     function setStatus(text: string): void {
         if (status) status.textContent = text;
@@ -113,9 +120,9 @@ export function wireLogs(section: Element): void {
     /* Current selection, as the server validates it (ADR 0020). */
     function selection(): string {
         const params: string[] = [];
-        if (service && service.value) params.push("service=" + encodeURIComponent(service.value));
-        if (tail && tail.value) params.push("tail=" + encodeURIComponent(tail.value));
-        return params.length > 0 ? "?" + params.join("&") : "";
+        if (service && service.value) params.push(`service=${encodeURIComponent(service.value)}`);
+        if (tail && tail.value) params.push(`tail=${encodeURIComponent(tail.value)}`);
+        return params.length > 0 ? `?${params.join("&")}` : "";
     }
 
     /* History: the last lines, one bounded request, no process left running. */
@@ -149,9 +156,9 @@ export function wireLogs(section: Element): void {
             }
             source = null;
         }
-        follow!.disabled = false;
+        followButton.disabled = false;
         if (refresh) refresh.disabled = false;
-        stop!.disabled = true;
+        stopButton.disabled = true;
         if (reloadSnapshot) loadSnapshot();
     }
 
@@ -163,9 +170,9 @@ export function wireLogs(section: Element): void {
         snapshotRequest += 1;
         view.replace("");
         setStatus("Connecting…");
-        follow!.disabled = true;
+        followButton.disabled = true;
         if (refresh) refresh.disabled = true;
-        stop!.disabled = false;
+        stopButton.disabled = false;
         const stream = new EventSource(url + selection());
         source = stream;
         stream.addEventListener("replay", (event) => {
@@ -220,7 +227,7 @@ export function wireLogs(section: Element): void {
         };
     }
 
-    follow.addEventListener("click", openFollow);
+    followButton.addEventListener("click", openFollow);
     if (refresh)
         refresh.addEventListener("click", () => {
             if (!source) loadSnapshot();
@@ -233,7 +240,7 @@ export function wireLogs(section: Element): void {
             event.preventDefault();
             if (!source) loadSnapshot();
         });
-    stop.addEventListener("click", () => {
+    stopButton.addEventListener("click", () => {
         setStatus("Stopped following.");
         shutdown(false);
     });
@@ -262,12 +269,13 @@ export function wireContainerLogs(section: Element): void {
     const status = document.getElementById("container-logs-status");
     const refresh = document.getElementById("container-logs-refresh") as HTMLButtonElement | null;
     if (!url || !output || typeof fetch !== "function") return;
+    const endpoint = url;
     const view = logView(output, MAX_OUTPUT_CHARS);
     let snapshotRequest = 0;
     function load(): void {
         const request = ++snapshotRequest;
         if (status) status.textContent = "Loading recent lines…";
-        fetch(url!, { headers: { Accept: "text/plain" } })
+        fetch(endpoint, { headers: { Accept: "text/plain" } })
             .then(plainTextResponse)
             .then((text) => {
                 if (request !== snapshotRequest) return;

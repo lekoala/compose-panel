@@ -18,7 +18,7 @@ function activeIcon(): string {
 function setBusy(busy: boolean): void {
     const link = document.getElementById("favicon-svg");
     if (link) link.setAttribute("href", busy ? activeIcon() : FAVICON_IDLE);
-    document.title = busy ? "● " + BASE_TITLE : BASE_TITLE;
+    document.title = busy ? `● ${BASE_TITLE}` : BASE_TITLE;
 }
 
 const STATUS_LABELS: Record<string, string> = {
@@ -32,7 +32,7 @@ const STATUS_LABELS: Record<string, string> = {
 
 function duration(ms: number): string {
     const s = Math.max(0, Math.round(ms / 1000));
-    return s < 60 ? s + " s" : Math.floor(s / 60) + " min " + (s % 60) + " s";
+    return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
 }
 
 interface OperationSnapshot {
@@ -50,8 +50,8 @@ interface OperationSnapshot {
 function details(snap: OperationSnapshot): string {
     const parts: string[] = [];
     if (typeof snap.endedAt === "number" && typeof snap.startedAt === "number")
-        parts.push("took " + duration(snap.endedAt - snap.startedAt));
-    if (snap.exitCode !== null && snap.exitCode !== undefined) parts.push("exit code " + snap.exitCode);
+        parts.push(`took ${duration(snap.endedAt - snap.startedAt)}`);
+    if (snap.exitCode !== null && snap.exitCode !== undefined) parts.push(`exit code ${snap.exitCode}`);
     if (snap.timedOut)
         parts.push(
             snap.source
@@ -75,6 +75,8 @@ export function wireOperation(section: Element): void {
     let open = true;
     if (!url || typeof EventSource === "undefined") return;
     if (!status || !output) return;
+    const statusEl = status;
+    const outputEl = output;
     if (initialStatus !== "running") return; // Historical output is already rendered.
     if (note) note.hidden = false;
     setBusy(true);
@@ -83,7 +85,7 @@ export function wireOperation(section: Element): void {
     activeSource.addEventListener("snapshot", (event) => {
         try {
             const snap = JSON.parse((event as MessageEvent).data) as OperationSnapshot;
-            if (typeof snap.output === "string") output.textContent = snap.output;
+            if (typeof snap.output === "string") outputEl.textContent = snap.output;
             renderStatus(snap);
         } catch {
             /* keep the server-rendered content */
@@ -92,7 +94,7 @@ export function wireOperation(section: Element): void {
     activeSource.addEventListener("output", (event) => {
         try {
             const frame = JSON.parse((event as MessageEvent).data) as { text: string };
-            appendText(output, frame.text, MAX_OUTPUT_CHARS);
+            appendText(outputEl, frame.text, MAX_OUTPUT_CHARS);
         } catch {
             /* invalid frame */
         }
@@ -115,11 +117,11 @@ export function wireOperation(section: Element): void {
     function renderStatus(snap: OperationSnapshot): void {
         const state = snap.status || "unknown";
         let text: string;
-        status!.textContent = STATUS_LABELS[state] || state;
-        status!.className = "state state-" + state;
+        statusEl.textContent = STATUS_LABELS[state] || state;
+        statusEl.className = `state state-${state}`;
         if (meta) {
             text = details(snap);
-            meta.textContent = text ? " · " + text : "";
+            meta.textContent = text ? ` · ${text}` : "";
         }
         if (state !== "running") finish();
     }

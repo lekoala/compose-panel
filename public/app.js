@@ -79,7 +79,7 @@
     const link = document.getElementById("favicon-svg");
     if (link)
       link.setAttribute("href", busy ? activeIcon() : FAVICON_IDLE);
-    document.title = busy ? "● " + BASE_TITLE : BASE_TITLE;
+    document.title = busy ? `● ${BASE_TITLE}` : BASE_TITLE;
   }
   var STATUS_LABELS = {
     running: "Running",
@@ -91,14 +91,14 @@
   };
   function duration(ms) {
     const s = Math.max(0, Math.round(ms / 1000));
-    return s < 60 ? s + " s" : Math.floor(s / 60) + " min " + s % 60 + " s";
+    return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
   }
   function details(snap) {
     const parts = [];
     if (typeof snap.endedAt === "number" && typeof snap.startedAt === "number")
-      parts.push("took " + duration(snap.endedAt - snap.startedAt));
+      parts.push(`took ${duration(snap.endedAt - snap.startedAt)}`);
     if (snap.exitCode !== null && snap.exitCode !== undefined)
-      parts.push("exit code " + snap.exitCode);
+      parts.push(`exit code ${snap.exitCode}`);
     if (snap.timedOut)
       parts.push(snap.source ? "stopped waiting at the time limit — the action may still be running in the container, so check it before retrying" : "stopped at the time limit — the operation may still be applying changes, so check the stack before retrying");
     if (snap.truncated)
@@ -120,6 +120,8 @@
       return;
     if (!status || !output)
       return;
+    const statusEl = status;
+    const outputEl = output;
     if (initialStatus !== "running")
       return;
     if (note)
@@ -131,14 +133,14 @@
       try {
         const snap = JSON.parse(event.data);
         if (typeof snap.output === "string")
-          output.textContent = snap.output;
+          outputEl.textContent = snap.output;
         renderStatus(snap);
       } catch {}
     });
     activeSource.addEventListener("output", (event) => {
       try {
         const frame = JSON.parse(event.data);
-        appendText(output, frame.text, MAX_OUTPUT_CHARS);
+        appendText(outputEl, frame.text, MAX_OUTPUT_CHARS);
       } catch {}
     });
     activeSource.addEventListener("done", (event) => {
@@ -151,11 +153,11 @@
     function renderStatus(snap) {
       const state = snap.status || "unknown";
       let text;
-      status.textContent = STATUS_LABELS[state] || state;
-      status.className = "state state-" + state;
+      statusEl.textContent = STATUS_LABELS[state] || state;
+      statusEl.className = `state state-${state}`;
       if (meta) {
         text = details(snap);
-        meta.textContent = text ? " · " + text : "";
+        meta.textContent = text ? ` · ${text}` : "";
       }
       if (state !== "running")
         finish();
@@ -188,7 +190,7 @@
     let total = 0;
     function row(line, eol) {
       const match = LOG_PREFIX.exec(line);
-      const prefix = match ? match[0] : "";
+      const prefix = match?.[0] ?? "";
       const shown = localizeLogText(prefix);
       const element = document.createElement("span");
       element.className = "log-line";
@@ -218,7 +220,10 @@
       for (let i = 0;i < lines.length; i++) {
         if (i === lines.length - 1 && lines[i] === "")
           break;
-        const element = row(lines[i], i < lines.length - 1);
+        const line = lines[i];
+        if (line === undefined)
+          continue;
+        const element = row(line, i < lines.length - 1);
         total += element.textContent?.length ?? 0;
         pre.appendChild(element);
       }
@@ -273,7 +278,10 @@
       return;
     if (!follow || !stop || !output)
       return;
-    const view = logView(output, MAX_OUTPUT_CHARS);
+    const followButton = follow;
+    const stopButton = stop;
+    const outputEl = output;
+    const view = logView(outputEl, MAX_OUTPUT_CHARS);
     function setStatus(text) {
       if (status)
         status.textContent = text;
@@ -281,10 +289,10 @@
     function selection() {
       const params = [];
       if (service && service.value)
-        params.push("service=" + encodeURIComponent(service.value));
+        params.push(`service=${encodeURIComponent(service.value)}`);
       if (tail && tail.value)
-        params.push("tail=" + encodeURIComponent(tail.value));
-      return params.length > 0 ? "?" + params.join("&") : "";
+        params.push(`tail=${encodeURIComponent(tail.value)}`);
+      return params.length > 0 ? `?${params.join("&")}` : "";
     }
     function loadSnapshot() {
       if (!snapshot || typeof fetch !== "function")
@@ -313,10 +321,10 @@
         } catch {}
         source = null;
       }
-      follow.disabled = false;
+      followButton.disabled = false;
       if (refresh)
         refresh.disabled = false;
-      stop.disabled = true;
+      stopButton.disabled = true;
       if (reloadSnapshot)
         loadSnapshot();
     }
@@ -327,10 +335,10 @@
       snapshotRequest += 1;
       view.replace("");
       setStatus("Connecting…");
-      follow.disabled = true;
+      followButton.disabled = true;
       if (refresh)
         refresh.disabled = true;
-      stop.disabled = false;
+      stopButton.disabled = false;
       const stream = new EventSource(url + selection());
       source = stream;
       stream.addEventListener("replay", (event) => {
@@ -375,7 +383,7 @@
         setStatus("Connection lost. Reconnecting…");
       };
     }
-    follow.addEventListener("click", openFollow);
+    followButton.addEventListener("click", openFollow);
     if (refresh)
       refresh.addEventListener("click", () => {
         if (!source)
@@ -388,7 +396,7 @@
         if (!source)
           loadSnapshot();
       });
-    stop.addEventListener("click", () => {
+    stopButton.addEventListener("click", () => {
       setStatus("Stopped following.");
       shutdown(false);
     });
@@ -414,13 +422,14 @@
     const refresh = document.getElementById("container-logs-refresh");
     if (!url || !output || typeof fetch !== "function")
       return;
+    const endpoint = url;
     const view = logView(output, MAX_OUTPUT_CHARS);
     let snapshotRequest = 0;
     function load() {
       const request = ++snapshotRequest;
       if (status)
         status.textContent = "Loading recent lines…";
-      fetch(url, { headers: { Accept: "text/plain" } }).then(plainTextResponse).then((text) => {
+      fetch(endpoint, { headers: { Accept: "text/plain" } }).then(plainTextResponse).then((text) => {
         if (request !== snapshotRequest)
           return;
         view.replace(text);
@@ -518,7 +527,7 @@
     const button = document.createElement("button");
     button.type = "button";
     button.className = "btn reveal";
-    button.textContent = "Show values (" + lines + " line" + (lines === 1 ? "" : "s") + ")";
+    button.textContent = `Show values (${lines} line${lines === 1 ? "" : "s"})`;
     area.hidden = true;
     if (area.parentNode)
       area.parentNode.insertBefore(button, area);
@@ -547,7 +556,8 @@
     const sidebar = document.querySelector("details.sidebar");
     if (!sidebar)
       return;
-    let mobile = null;
+    const drawer = sidebar;
+    let mobile;
     try {
       mobile = window.matchMedia("(max-width: 52rem)");
     } catch {
@@ -555,27 +565,28 @@
     }
     if (!mobile)
       return;
+    const query = mobile;
     function syncNavigation() {
-      sidebar.open = !mobile.matches;
+      drawer.open = !query.matches;
     }
-    const legacy = mobile;
-    if (typeof mobile.addEventListener === "function")
-      mobile.addEventListener("change", syncNavigation);
+    const legacy = query;
+    if (typeof query.addEventListener === "function")
+      query.addEventListener("change", syncNavigation);
     else if (typeof legacy.addListener === "function")
       legacy.addListener(syncNavigation);
     syncNavigation();
     document.addEventListener("keydown", (event) => {
       const e = event;
-      if (e.key !== "Escape" || !mobile.matches || !sidebar.open)
+      if (e.key !== "Escape" || !query.matches || !drawer.open)
         return;
-      sidebar.open = false;
+      drawer.open = false;
     });
     document.addEventListener("click", (event) => {
-      if (!mobile.matches || !sidebar.open)
+      if (!query.matches || !drawer.open)
         return;
-      if (sidebar.contains(event.target))
+      if (drawer.contains(event.target))
         return;
-      sidebar.open = false;
+      drawer.open = false;
     });
   }
   function wireInfoTips() {
@@ -598,8 +609,8 @@
       if (top + box.height > height - gap)
         top = anchor.top - box.height - gap;
       top = Math.max(gap, Math.min(top, height - box.height - gap));
-      tip.style.left = left + "px";
-      tip.style.top = top + "px";
+      tip.style.left = `${left}px`;
+      tip.style.top = `${top}px`;
     }
     each(".info-body[popover]", (tip) => {
       tip.addEventListener("toggle", (event) => {
@@ -619,6 +630,7 @@
     const empty = document.getElementById("nav-empty");
     if (!input)
       return;
+    const searchInput = input;
     const items = list ? Array.prototype.slice.call(list.querySelectorAll("li")) : [];
     const rows = [];
     each("tbody tr a.stack-name", (link) => {
@@ -627,7 +639,7 @@
         rows.push(row);
     });
     function apply() {
-      const query = input.value.trim().toLowerCase();
+      const query = searchInput.value.trim().toLowerCase();
       let shown = 0;
       items.forEach((item) => {
         const match = query === "" || (item.textContent ?? "").toLowerCase().indexOf(query) !== -1;
@@ -694,6 +706,8 @@
     const status = document.getElementById("server-live-status");
     if (!url || !toggle || typeof fetch !== "function")
       return;
+    const endpoint = url;
+    const liveToggle = toggle;
     let interval = parseInt(section.getAttribute("data-live-interval") ?? "", 10);
     if (!isFinite(interval) || interval < 1000)
       interval = 15000;
@@ -701,8 +715,8 @@
       const stacksBody = document.getElementById("live-stacks");
       const total = stacksBody ? stacksBody.getAttribute("data-mem-total") : null;
       if (!total)
-        return url;
-      return url + (url.indexOf("?") === -1 ? "?" : "&") + "mem=" + encodeURIComponent(total);
+        return endpoint;
+      return `${endpoint}${endpoint.indexOf("?") === -1 ? "?" : "&"}mem=${encodeURIComponent(total)}`;
     }
     let enabled = false;
     let timer = null;
@@ -765,12 +779,12 @@
       fetch(statsUrl(), { headers: { Accept: "application/json" }, signal: controller.signal }).then((response) => {
         if (response.status === 401) {
           stop();
-          toggle.checked = false;
+          liveToggle.checked = false;
           setStatus("Session ended. Reload the page to sign in again.");
           return null;
         }
         if (!response.ok)
-          throw new Error("status " + response.status);
+          throw new Error(`status ${response.status}`);
         return response.json();
       }).then((payload) => {
         if (!payload)
@@ -780,20 +794,20 @@
         lastMeasured = label;
         const partial = missing(payload.statsHtml) || missing(payload.stacksHtml) || missing(payload.attentionHtml) || missing(payload.exitedHtml);
         if (partial) {
-          setStatus(label ? "Live · partial update · measurements from " + label : "Live · partial update");
+          setStatus(label ? `Live · partial update · measurements from ${label}` : "Live · partial update");
         } else {
-          setStatus(label ? "Live · updated " + label : "Live · updated");
+          setStatus(label ? `Live · updated ${label}` : "Live · updated");
         }
         schedule();
       }).catch((error) => {
         if (error && error.name === "AbortError")
           return;
-        setStatus(lastMeasured ? "Live update failed · measurements from " + lastMeasured : "Live update failed.");
+        setStatus(lastMeasured ? `Live update failed · measurements from ${lastMeasured}` : "Live update failed.");
         schedule();
       });
     }
-    toggle.addEventListener("change", () => {
-      if (toggle.checked) {
+    liveToggle.addEventListener("change", () => {
+      if (liveToggle.checked) {
         enabled = true;
         tick();
       } else {
@@ -819,7 +833,7 @@
     function tick() {
       fetch("/health/live", { cache: "no-store" }).then((response) => {
         if (!response.ok)
-          throw new Error("status " + response.status);
+          throw new Error(`status ${response.status}`);
         if (wentDown || Date.now() - startedAt > 20000) {
           window.location.reload();
           return;
@@ -841,6 +855,7 @@
     let clock = null;
     if (!statusUrl)
       return;
+    const endpoint = statusUrl;
     if (hint && hint.getAttribute("data-live-text"))
       hint.textContent = hint.getAttribute("data-live-text");
     function stop() {
@@ -868,12 +883,12 @@
         return;
       const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
       const minutes = Math.floor(seconds / 60);
-      elapsed.textContent = " · running for " + (minutes > 0 ? minutes + " min " : "") + seconds % 60 + " s";
+      elapsed.textContent = ` · running for ${minutes > 0 ? `${minutes} min ` : ""}${seconds % 60} s`;
     }
     function poll() {
       if (stopped)
         return;
-      fetch(statusUrl, { cache: "no-store", redirect: "manual", headers: { Accept: "application/json" } }).then((response) => {
+      fetch(endpoint, { cache: "no-store", redirect: "manual", headers: { Accept: "application/json" } }).then((response) => {
         if (stopped)
           return;
         if (response.type === "opaqueredirect" || response.status === 401 || response.status === 403) {
@@ -881,7 +896,7 @@
           return;
         }
         if (!response.ok)
-          throw new Error("status " + response.status);
+          throw new Error(`status ${response.status}`);
         return response.json().then((payload) => {
           if (stopped)
             return;
