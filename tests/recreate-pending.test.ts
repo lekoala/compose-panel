@@ -3,7 +3,7 @@ import type { CommandResult, DockerRunner } from "../src/docker.ts";
 import { createComposeProvider, hashesResolveEnvironment, parseConfigHashes, type ComposeProvider } from "../src/compose-provider.ts";
 import { parseContainerConfigStates, type ComposeService } from "../src/compose-state.ts";
 import { loadRecreatePending } from "../src/recreate-pending.ts";
-import { operationControls, servicesSection } from "../src/html.ts";
+import { operationControls, servicesSection } from "../src/features/stacks/views.ts";
 
 const H1 = "1".repeat(64);
 const H2 = "2".repeat(64);

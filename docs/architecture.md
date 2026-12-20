@@ -51,14 +51,15 @@ same view functions for its rows and is bounded to the dynamic zones
 ([ADR 0044](adr/0044-one-renderer-per-live-region.md)).
 
 ## Web layer and live regions
-The HTML is server-rendered in `src/html.ts`, with each feature moving to
-`src/features/<feature>/views.ts` as it is touched (`src/features/server/`,
-`src/features/containers/`, `src/features/about/` and `src/features/new-site/`
-so far) and shared HTTP helpers and formatting in `src/web/` (including the
-panel version label). Feature routes live beside their views, such as the
-read-only container handlers in `src/features/containers/routes.ts`, the about
-and self-update handlers in `src/features/about/routes.ts` and the preview and
-creation handlers in `src/features/new-site/routes.ts`. The browser script is
+The shared page chrome (document layout, sidebar, notes, login and message
+pages, server badges and `htmlResponse`) stays in `src/html.ts`; every feature
+view lives in `src/features/<feature>/views.ts` (`server`, `containers`,
+`about`, `new-site`, `stacks`, `toolbox`, `rollout`, `audit` and `access`).
+Shared HTTP helpers and formatting live in `src/web/` (including the panel
+version label). Self-contained route groups have their own `routes.ts`
+(`containers`, `about`, `new-site`, `audit` and `access`); the remaining
+stack-scoped handlers stay in `src/app.ts`, where they share its locks, saves,
+sessions and in-memory operation state. The browser script is
 typed in `src/client/` and bundled unminified by `Bun.build` into the committed
 `public/app.js` (`bun run build:client`); CI runs `bun run check:client` so the
 shipped file matches its sources. The script stays a progressive enhancement:

@@ -4,7 +4,7 @@ import type { ComposeProvider } from "../src/compose-provider.ts";
 import { createComposeProvider, isImageReference } from "../src/compose-provider.ts";
 import type { ComposeService } from "../src/compose-state.ts";
 import { linkFor, loadImageUpdates, normalizeReference } from "../src/updates.ts";
-import { servicesSection, updateText } from "../src/html.ts";
+import { servicesSection, updateText } from "../src/features/stacks/views.ts";
 
 const OLD = `sha256:${"a".repeat(64)}`;
 const NEW = `sha256:${"b".repeat(64)}`;

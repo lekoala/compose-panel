@@ -1,17 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { documentHtml, htmlResponse, infoTip, renderSidebar } from "../src/html.ts";
 import {
-    documentHtml,
-    healthSummaryBadge,
-    htmlResponse,
-    logsPanel,
-    operationPanel,
-    renderSidebar,
-    servicesSection,
     databaseSection,
     domainsSection,
-    rolloutPage,
-    infoTip,
-} from "../src/html.ts";
+    healthSummaryBadge,
+    logsPanel,
+    operationPanel,
+    servicesSection,
+} from "../src/features/stacks/views.ts";
+import { rolloutPage } from "../src/features/rollout/views.ts";
 import { newSitePage } from "../src/features/new-site/views.ts";
 import { usageBar } from "../src/features/server/views.ts";
 import { escapeHtml, h } from "../src/framework/html.ts";

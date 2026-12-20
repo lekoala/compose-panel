@@ -1,38 +1,30 @@
+import { documentHtml, htmlResponse, loginPage, messagePage, note } from "./html.ts";
+import { createContainerRoutes } from "./features/containers/routes.ts";
+import { createAboutRoutes } from "./features/about/routes.ts";
+import { createNewSiteRoutes } from "./features/new-site/routes.ts";
+import { createAuditRoutes } from "./features/audit/routes.ts";
+import { createAccessRoutes } from "./features/access/routes.ts";
+import { otherContainersSection } from "./features/containers/views.ts";
 import {
-    documentHtml,
+    createStackPage,
+    databaseSection,
+    deploymentSection,
+    domainsSection,
     editPage,
     healthSummaryBadge,
-    htmlResponse,
-    loginPage,
     logsPanel,
-    messagePage,
-    note,
+    managedByBadge,
     operationControls,
     operationPanel,
     servicesSection,
     stateBadge,
-    auditPage,
-    accessPage,
-    deploymentSection,
-    createStackPage,
-    managedByBadge,
-    toolboxPage,
-    databaseSection,
-    domainsSection,
-    rolloutPage,
-    type RolloutReadinessView,
     type AttachedDomain,
     type PublishedUpstream,
-    type NavSection,
-    type NavigationOptions,
-    type NoteKind,
-    type ToolboxSourceView,
-} from "./html.ts";
-import { createContainerRoutes } from "./features/containers/routes.ts";
-import { createAboutRoutes } from "./features/about/routes.ts";
-import { createNewSiteRoutes } from "./features/new-site/routes.ts";
-import { otherContainersSection } from "./features/containers/views.ts";
+} from "./features/stacks/views.ts";
+import { toolboxPage, type ToolboxSourceView } from "./features/toolbox/views.ts";
+import { rolloutPage, type RolloutReadinessView } from "./features/rollout/views.ts";
 import { serverLiveView, serverPage, type ServerImageReview } from "./features/server/views.ts";
+import type { NavSection, NavigationOptions, NoteKind } from "./html.ts";
 import { EMPTY, h, type SafeHtml } from "./framework/html.ts";
 import { SelfUpdater } from "./self-update.ts";
 import { managedBy } from "./deployment.ts";
@@ -82,7 +74,7 @@ import { MaintenanceBusyError, StackBusyError, StackLocks } from "./locks.ts";
 import { listBackups, pruneBackups } from "./backups.ts";
 import { anchorDir, FileSafetyError, randomSuffix, readFileSafe, writeFileAtomic } from "./fs-safe.ts";
 import { LogManager, stripAnsi } from "./logs.ts";
-import { AuditLog, AuditError } from "./audit.ts";
+import { AuditLog } from "./audit.ts";
 import { formatSseEvent, formatSseHeartbeat, sseHeaders } from "./sse.ts";
 import { createComposeProvider, COMPOSE_LOG_TAIL_OPTIONS, isComposeServiceName, type ComposeProvider } from "./compose-provider.ts";
 import {
@@ -148,7 +140,7 @@ import {
     type PendingDeployAttemptRead,
 } from "./managed-site-deploy.ts";
 import { createManagedSiteProbe } from "./managed-site-probe.ts";
-import { buildAccessReport, type Access } from "./access.ts";
+import type { Access } from "./access.ts";
 import type { DockerRunner } from "./docker.ts";
 import {
     CSRF_COOKIE,
@@ -851,53 +843,23 @@ export function createApp(options: AppOptions): App {
         );
     }
 
-    async function renderAudit(csrf: string, requested: string | null): Promise<Response> {
-        const periods = await audit.listPeriods();
-        const selected = requested !== null && periods.includes(requested) ? requested : (periods[0] ?? null);
-        let entries: Awaited<ReturnType<typeof audit.readPeriod>> = [];
-        if (selected) {
-            try {
-                entries = await audit.readPeriod(selected, config.audit.maxReadLines);
-            } catch (error) {
-                if (error instanceof AuditError) throw new StackError(error.message, 404);
-                throw error;
-            }
-        }
-        return htmlResponse(
-            auditPage({
-                csrf,
-                access,
-                instanceName: config.instanceName || undefined,
-                timezone: config.timeZone || undefined,
-                periods,
-                selected,
-                entries,
-                nav: await sidebarNav("audit"),
-            }),
-        );
-    }
+    const { renderAudit } = createAuditRoutes({
+        audit,
+        maxReadLines: config.audit.maxReadLines,
+        access,
+        instanceName: config.instanceName || undefined,
+        timezone: config.timeZone || undefined,
+        nav: () => sidebarNav("audit"),
+    });
 
-    async function renderAccess(csrf: string, request: Request): Promise<Response> {
-        const report = buildAccessReport({
-            port: config.port,
-            proxyOrigins: config.proxyOrigins,
-            allowLoopback: config.allowLoopback,
-            cookieSecure: config.cookieSecure,
-            devMode: config.devMode,
-            allowOpaqueOrigin: config.allowOpaqueOrigin,
-            currentAccess: accessOf(request, config),
-        });
-        return htmlResponse(
-            accessPage({
-                csrf,
-                access,
-                instanceName: config.instanceName || undefined,
-                timezone: config.timeZone || undefined,
-                report,
-                nav: await sidebarNav("access"),
-            }),
-        );
-    }
+    const { renderAccess } = createAccessRoutes({
+        config,
+        access,
+        instanceName: config.instanceName || undefined,
+        timezone: config.timeZone || undefined,
+        nav: () => sidebarNav("access"),
+        currentAccess: (request) => accessOf(request, config),
+    });
 
     async function renderServer(csrf: string, request: Request, imageReview: ServerImageReview | null = null): Promise<Response> {
         // Reuse the same classification as the container views (ADR 0014) so a
