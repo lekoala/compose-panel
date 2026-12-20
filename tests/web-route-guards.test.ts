@@ -52,7 +52,7 @@ describe("guardedForm", () => {
     });
 
     test("refuses an oversized body with 413 without checking the token", async () => {
-        const guard = await guards({ maxBodyBytes: 32 }).guardedForm(formRequest(`csrf=csrf-token&padding=${"x".repeat(100)}`), session, {
+        const guard = await guards({ maxBodyBytes: 32 }).guardedForm(formRequest(`csrf=wrong&padding=${"x".repeat(100)}`), session, {
             back: "/",
         });
         expect(guard.ok).toBe(false);
