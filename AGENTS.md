@@ -28,7 +28,8 @@ Read `README.md`, `docs/product.md`, `docs/architecture.md`, `docs/security.md`,
 - Language: code, comments, identifiers, tests, UI strings and documentation in English.
 - Make one coherent, testable change per PR. A mechanical migration may land in
   one PR, but keep security-sensitive changes in their own PR. Explain why every
-  new dependency is necessary.
+  new dependency is necessary; follow the builtin-first policy in
+  [ADR 0067](docs/adr/0067-builtin-first.md).
 - No speculative abstractions, event buses or plugin systems.
 - Add regression tests for every nontrivial bug or security issue.
 - Do not test user-facing copy with unit tests. Displayed wording is not a behavior contract and must stay free to be edited; the code is the source of truth. Tests must assert behavior, not exact UI strings.
