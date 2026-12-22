@@ -69,7 +69,7 @@ Two mistakes must be avoided:
   - `docker system df` is **never collected automatically**; it is read on
     demand, behind a short in-memory cache (about five minutes). A future live
     refresh must never trigger it.
-  - (Amended in Unreleased.) Because it is only read on request, it has its
+  - (Amended in 0.7.2.) Because it is only read on request, it has its
     own, longer deadline (`COMPOSE_PANEL_DISK_USAGE_TIMEOUT_MS`, 30 s): on a
     host with a large build cache it can exceed the 10-second diagnostics
     deadline, and every retry restarts the same daemon work.

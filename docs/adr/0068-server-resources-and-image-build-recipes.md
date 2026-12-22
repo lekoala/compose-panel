@@ -1,6 +1,6 @@
 # ADR 0068 - Server resources and local image build recipes
 
-Status: accepted (Unreleased). Amends
+Status: accepted (2026-12-22). Amends
 [ADR 0040](0040-docker-storage-maintenance.md) and
 [ADR 0064](0064-explicit-image-reclamation.md): unused local volumes may be
 removed by explicit selection and review. Volumes are still never pruned in
