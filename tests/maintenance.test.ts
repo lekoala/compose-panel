@@ -753,6 +753,44 @@ describe("explicit volume removal", () => {
         expect(maintenance.lastVolumeRemoval()!.items[0]!.outcome).toBe("removed");
     });
 
+    for (const failure of ["slow", "unavailable"] as const) {
+        test(`a ${failure} inventory read is unknown, stops the loop and removes nothing`, async () => {
+            const calls: string[][] = [];
+            let reads = 0;
+            const maintenance = new HostMaintenance(
+                new StackLocks(),
+                async (args) => {
+                    calls.push(args);
+                    if (isInspect(args)) return ok(inspectStdout(args));
+                    return ok();
+                },
+                {
+                    timeoutMs: 1000,
+                    maxBytes: 1024,
+                    previewTimeoutMs: 1000,
+                    previewTtlMs: 60_000,
+                    loadImageStorage: async () => emptyResult(),
+                    loadVolumeStorage: async () => {
+                        reads += 1;
+                        if (reads === 1) return { volumes: classifyVolumes([]), failure };
+                        return {
+                            volumes: classifyVolumes([volumeRow({ name: "demo_data" }), volumeRow({ name: "other_data" })]),
+                            failure: null,
+                        };
+                    },
+                },
+            );
+            maintenance.startVolumeRemoval([volumeSelection("demo_data"), volumeSelection("other_data")]);
+            await waitFor(() => maintenance.lastVolumeRemoval()?.status !== "running");
+            expect(reads).toBe(1);
+            expect(calls).toEqual([]);
+            const view = maintenance.lastVolumeRemoval()!;
+            expect(view.status).toBe("unknown");
+            expect(view.items.map((item) => item.outcome)).toEqual(["skipped", "skipped"]);
+            expect(view.items[1]!.detail).toContain("Not processed");
+        });
+    }
+
     test("a timeout is unknown, stops the loop and marks the rest not processed", async () => {
         const calls: string[][] = [];
         const { maintenance, locks } = manager(

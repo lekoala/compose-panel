@@ -589,7 +589,9 @@ export class HostMaintenance {
                         outcome: "skipped",
                         detail: "The current volume state could not be read, so nothing was removed.",
                     });
-                    continue;
+                    markUnprocessed(index + 1, "Not processed because the current volume state could not be read.");
+                    view.status = "unknown";
+                    break;
                 }
                 const entry = fresh.volumes.volumes.find((volume) => volume.name === requestedName);
                 if (!entry) {
