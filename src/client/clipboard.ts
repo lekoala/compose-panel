@@ -6,9 +6,9 @@ export function wireCopyButtons(): void {
         button.hidden = false;
         if (button.getAttribute("data-copy-wired") === "1") return;
         button.setAttribute("data-copy-wired", "1");
+        const original = button.textContent || "Copy";
         button.addEventListener("click", () => {
             const text = button.getAttribute("data-copy") ?? "";
-            const original = button.textContent || "Copy";
             const done = () => {
                 button.textContent = "Copied";
                 setTimeout(() => {
