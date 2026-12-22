@@ -189,13 +189,15 @@ the canonical `sha256:<64 hex>` identity, and projects/classifies volume rows
 image-removal run or one selected volume-removal run at a time through the
 same fixed runner, keeps outcomes in memory and never persists or replays
 them. Each removal run propagates one
-global deadline, revalidates each selected image ID or volume name before its
-fixed Docker call and records a result per entry.
+global deadline, revalidates each selected image ID or volume identity before its
+fixed Docker call and records a result per entry. A reviewed volume identity is
+its exact name plus Docker's creation timestamp; the timestamp is compared
+again immediately before removal because Docker has no atomic compare-and-delete.
 
 `POST /server/maintenance` requires the session, Origin, CSRF and the
 confirmation field; selected image or volume removal uses its own POST route
 with the session, Origin, CSRF and reviewed canonical IDs or exact volume
-names. Both reserve the engine synchronously and redirect; the Server page
+identities. Both reserve the engine synchronously and redirect; the Server page
 then shows the running or finished result. A run keeps going
 when the browser disconnects. The card polls `GET /server/maintenance/status`
 while a run is going and reloads when it ends; there is no dedicated SSE
@@ -207,7 +209,7 @@ engine lock.
 is refused while any stack is locked, and every stack mutation is refused while
 maintenance runs. `hasActive()` includes maintenance, so the panel self-update
 is refused during a run. Containers and networks are never touched; volumes
-are limited to the exact unused local names of ADR 0068, and
+are limited to the reviewed unused local identities of ADR 0068, and
 `docker system prune` is not offered. The panel only sees the daemon behind its
 socket, not a separate runner or Docker-in-Docker daemon. See
 [ADR 0040](adr/0040-docker-storage-maintenance.md),

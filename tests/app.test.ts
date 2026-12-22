@@ -4798,10 +4798,12 @@ describe("Docker maintenance (ADR 0040)", () => {
     });
 
     test("lists volumes, reviews exact names and removes only a selected unused local volume", async () => {
+        const createdAt = "2026-12-22T12:00:00Z";
         const calls: string[][] = [];
         const app = appWith(async (args) => {
             calls.push(args);
             if (args[0] === "system") return { ...emptyOk, stdout: VOLUME_LISTING };
+            if (args[0] === "volume" && args[1] === "inspect") return { ...emptyOk, stdout: `demo_data#${createdAt}\n` };
             if (args[0] === "volume" && args[1] === "rm") return { ...emptyOk, stdout: "demo_data" };
             return emptyOk;
         });
@@ -4826,10 +4828,10 @@ describe("Docker maintenance (ADR 0040)", () => {
         expect(review.status).toBe(200);
         const reviewHtml = await review.text();
         expect(reviewHtml).toContain('action="/server/volumes/remove"');
-        expect(reviewHtml).toContain('name="volume" value="demo_data"');
-        expect(calls.some((args) => args[0] === "volume")).toBe(false);
+        expect(reviewHtml).toContain(`name="volume" value="demo_data#${createdAt}"`);
+        expect(calls.some((args) => args[0] === "volume" && args[1] === "rm")).toBe(false);
 
-        const removed = await postImage(app, session, "/server/volumes/remove", { csrf, volume: "demo_data", confirm: "1" });
+        const removed = await postImage(app, session, "/server/volumes/remove", { csrf, volume: `demo_data#${createdAt}`, confirm: "1" });
         expect(removed.status).toBe(303);
         expect(removed.headers.get("location")).toBe("/server?estimate=1#maintenance");
         await until(() => app.maintenance.lastVolumeRemoval()?.status !== "running");

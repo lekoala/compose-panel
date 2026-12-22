@@ -74,10 +74,11 @@ import {
     IMAGE_REMOVAL_MAX,
     VOLUME_REMOVAL_MAX,
     VolumeRemovalSelectionError,
+    type VolumeRemovalSelection,
 } from "./host-maintenance.ts";
 import { IMAGE_BUILD_RECIPES } from "./image-catalog.ts";
 import { collectServerAddresses } from "./server-addresses.ts";
-import { isVolumeName, loadImageStorage, loadVolumeStorage } from "./image-storage.ts";
+import { isVolumeCreatedAt, isVolumeName, loadImageStorage, loadVolumeStorage, VOLUME_IDENTITY_SEPARATOR } from "./image-storage.ts";
 import { isMaintenanceScope } from "./maintenance.ts";
 import { MaintenanceBusyError, StackBusyError, StackLocks } from "./locks.ts";
 import { listBackups, pruneBackups } from "./backups.ts";
@@ -1099,10 +1100,33 @@ export function createApp(options: AppOptions): App {
         return { names: unique };
     }
 
+    function selectedVolumeIdentities(form: URLSearchParams): { volumes: VolumeRemovalSelection[] } | { error: string } {
+        const raw = form
+            .getAll("volume")
+            .map((value) => value.trim())
+            .filter(Boolean);
+        if (raw.length === 0) return { error: "Select at least one volume." };
+        if (raw.length > VOLUME_REMOVAL_MAX) return { error: `Select at most ${VOLUME_REMOVAL_MAX} volumes at a time.` };
+        const volumes: VolumeRemovalSelection[] = [];
+        const seen = new Set<string>();
+        for (const value of raw) {
+            const first = value.indexOf(VOLUME_IDENTITY_SEPARATOR);
+            if (first <= 0 || first !== value.lastIndexOf(VOLUME_IDENTITY_SEPARATOR))
+                return { error: "The volume selection is not valid." };
+            const name = value.slice(0, first);
+            const createdAt = value.slice(first + 1);
+            if (!isVolumeName(name) || !isVolumeCreatedAt(createdAt) || seen.has(name))
+                return { error: "The volume selection is not valid." };
+            seen.add(name);
+            volumes.push({ name, createdAt });
+        }
+        return { volumes };
+    }
+
     /**
-     * Revalidate the selected volume names against a fresh listing and show
-     * their exact identity and cumulative size before removal. Nothing is
-     * removed here.
+     * Revalidate the selected volume names against a fresh listing, read their
+     * creation timestamps and show their exact identity and cumulative size
+     * before removal. Nothing is removed here.
      */
     async function handleVolumeRemovalReview(request: Request, session: Session): Promise<Response> {
         const csrf = session.csrf;
@@ -1132,6 +1156,10 @@ export function createApp(options: AppOptions): App {
             }
             selected.push(entry);
         }
+        const creationTimes = await maintenance.inspectVolumeCreationTimes(selection.names);
+        if (!creationTimes) {
+            return await refuse("The exact volume identities could not be read. Inspect volumes again.", 409);
+        }
         let bytes: number | null = 0;
         for (const entry of selected) {
             if (entry.sizeBytes === null) {
@@ -1140,13 +1168,20 @@ export function createApp(options: AppOptions): App {
             }
             bytes += entry.sizeBytes;
         }
-        const items = selected.map((entry) => ({ name: entry.name, project: entry.project }));
+        const items: ServerVolumeReview["items"] = [];
+        for (const entry of selected) {
+            const createdAt = creationTimes.get(entry.name);
+            if (!createdAt) {
+                return await refuse("The exact volume identities could not be read. Inspect volumes again.", 409);
+            }
+            items.push({ name: entry.name, project: entry.project, createdAt });
+        }
         return await renderServer(csrf, request, null, { items, bytes });
     }
 
     /**
-     * Start an explicit per-volume removal after review. Every name is
-     * revalidated inside the engine lock before its fixed Docker command.
+     * Start an explicit per-volume removal after review. Every exact identity
+     * is revalidated inside the engine lock before its fixed Docker command.
      */
     async function handleVolumeRemovalStart(request: Request, session: Session): Promise<Response> {
         const guard = await guardedForm(request, session, { back: "/server" });
@@ -1157,7 +1192,7 @@ export function createApp(options: AppOptions): App {
             await recordAudit({ event: "maintenance", result: "refused", actor, action: "volumes", detail: message });
             throw new StackError(`${message} Nothing was removed.`, status);
         };
-        const selection = selectedVolumeNames(form);
+        const selection = selectedVolumeIdentities(form);
         if ("error" in selection) return await refuse(selection.error, 400);
         if (form.get("confirm") !== "1") return await refuse("This volume removal was not confirmed.", 400);
         if (shuttingDown) return await refuse("The panel is shutting down.", 503);
@@ -1166,7 +1201,7 @@ export function createApp(options: AppOptions): App {
             ? "Docker maintenance is already running. Wait for it to finish."
             : "An action or save is still running. Wait for it to finish, then start maintenance.";
         try {
-            maintenance.startVolumeRemoval(selection.names);
+            maintenance.startVolumeRemoval(selection.volumes);
         } catch (error) {
             if (error instanceof VolumeRemovalSelectionError) return await refuse(error.message, 400);
             if (error instanceof MaintenanceDisabledError) return await refuse("The panel is shutting down.", 503);

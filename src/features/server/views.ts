@@ -1,12 +1,13 @@
 import { CONTAINER_CATEGORY_LABELS, type ClassifiedContainer } from "../../container-state.ts";
 import { documentHtml, infoTip, note, type NavigationOptions } from "../../html.ts";
 import type { ImageRemovalView, MaintenancePreviewView, MaintenanceView, VolumeRemovalView } from "../../host-maintenance.ts";
-import type {
-    ImageStorageReport,
-    ImageStorageState,
-    VolumeStorageEntry,
-    VolumeStorageReport,
-    VolumeStorageState,
+import {
+    VOLUME_IDENTITY_SEPARATOR,
+    type ImageStorageReport,
+    type ImageStorageState,
+    type VolumeStorageEntry,
+    type VolumeStorageReport,
+    type VolumeStorageState,
 } from "../../image-storage.ts";
 import {
     statDisplayName,
@@ -277,7 +278,7 @@ export interface ServerImageReview {
 }
 
 export interface ServerVolumeReview {
-    items: { name: string; project: string | null }[];
+    items: { name: string; project: string | null; createdAt: string }[];
     bytes: number | null;
 }
 
@@ -287,12 +288,12 @@ function volumeReviewBlock(review: ServerVolumeReview, csrf: string): SafeHtml {
     const size = review.bytes === null ? "cumulative size unknown" : `${formatBytes(review.bytes)} cumulative size`;
     const names = h`${review.items.map((item) => {
         const project = item.project ? h` <span class="muted">stack ${item.project}</span>` : "";
-        return h`<li><code>${item.name}</code>${project}</li>`;
+        return h`<li><code>${item.name}</code>${project} <span class="muted">created ${item.createdAt}</span></li>`;
     })}`;
     return h`<section class="card" id="volume-review"><h2>Confirm volume removal</h2>${note(
         "warn",
-        "Removing a volume permanently deletes its data. Docker removes these exact names only after a fresh check that no container uses them; nothing is forced and there is no backup.",
-    )}<p><strong>${count}</strong> ${plural} selected · ${size}</p><ul>${names}</ul><form method="post" action="/server/volumes/remove" class="form inline-form"><input type="hidden" name="csrf" value="${csrf}">${review.items.map((item) => h`<input type="hidden" name="volume" value="${item.name}">`)}<input type="hidden" name="confirm" value="1"><button type="submit" class="btn btn-danger" data-busy-label="Starting…">Remove ${count} ${plural}</button></form><p class="muted"><a href="/server?estimate=1#maintenance">Cancel and inspect again</a></p></section>`;
+        "Removing a volume permanently deletes its data. Docker removes these exact identities only after fresh checks that no container uses them and their creation timestamps still match; nothing is forced and there is no backup.",
+    )}<p><strong>${count}</strong> ${plural} selected · ${size}</p><ul>${names}</ul><form method="post" action="/server/volumes/remove" class="form inline-form"><input type="hidden" name="csrf" value="${csrf}">${review.items.map((item) => h`<input type="hidden" name="volume" value="${item.name}${VOLUME_IDENTITY_SEPARATOR}${item.createdAt}">`)}<input type="hidden" name="confirm" value="1"><button type="submit" class="btn btn-danger" data-busy-label="Starting…">Remove ${count} ${plural}</button></form><p class="muted"><a href="/server?estimate=1#maintenance">Cancel and inspect again</a></p></section>`;
 }
 
 function imageReviewBlock(review: ServerImageReview, csrf: string): SafeHtml {

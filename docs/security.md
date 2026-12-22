@@ -707,11 +707,11 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
   all otherwise-eligible images Unknown. A short ID is display-only. Every
   decision and Docker command uses one canonical `sha256:<64 hex>` identity.
 - The browser only names the fixed `build-cache` scope, canonical image IDs or
-  exact volume names selected from the reviewed listing. The server rebuilds
-  every argument array, with a hard-coded one-week age floor for the build
-  cache, the fixed `docker` executable and no shell. No filter, amount, label,
-  arbitrary image reference or volume option from a request reaches the command
-  line.
+  reviewed volume identities (exact name plus Docker creation timestamp). The
+  server rebuilds every argument array, with a hard-coded one-week age floor
+  for the build cache, the fixed `docker` executable and no shell. No filter,
+  amount, label, arbitrary image reference or volume option from a request
+  reaches the command line.
 - The build-cache scope runs with `BUILDX_BUILDER=default`, so a host that has
   Buildx installed cannot be redirected to a remote BuildKit builder through
   the inherited environment or the current builder selection. The default
@@ -724,15 +724,19 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
   classification is skipped without a Docker call. `--no-prune` is mandatory so
   untagged parent images are not removed implicitly, and `--force` is never
   passed. A Docker refusal is a per-image **Refused** result.
-- Volume removal posts exact names to a confirmation step that reclassifies
-  them and shows each name before removal. A selectable volume must currently
-  have zero Docker container references, driver `local`, scope `local` and a
-  name accepted by the panel's conservative local-name grammar; entries are
-  never preselected because removal deletes data. Immediately before each
-  `docker volume rm <name>`, the panel reads the inventory again and the name
-  passed to Docker comes from the fresh listing, never from the request. A
-  missing, used, non-local or invalid entry is skipped without a Docker call.
-  `--force` and `docker volume prune` are never passed.
+- Volume removal posts exact names plus Docker creation timestamps to a
+  confirmation step that reclassifies the volumes, re-reads those timestamps
+  and shows each name before removal. A selectable volume must currently have
+  zero Docker container references, driver `local`, scope `local` and a name
+  accepted by the panel's conservative local-name grammar; entries are never
+  preselected because removal deletes data. Immediately before each
+  `docker volume rm <name>`, the panel reads the inventory and inspects the
+  creation timestamp again; the name passed to Docker comes from the fresh
+  listing, never from the request. A missing, used, non-local, invalid,
+  unreadable or replaced entry is skipped without a Docker call. Docker exposes
+  no atomic compare-and-delete, so this timestamp check narrows but cannot
+  eliminate the final replacement race. `--force` and `docker volume prune` are
+  never passed.
 - Containers and networks are never removed, and `docker system prune` is not
   offered. The panel acts only on the daemon its socket is connected to.
 - The image-removal and volume-removal POSTs require an active session, an
@@ -747,7 +751,7 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
 - One run is server-side and bounded by `COMPOSE_PANEL_MAINTENANCE_TIMEOUT_MS`.
   For image removal that is one global budget propagated to the listing and
   every declared/protected resolution; volume removal revalidates only the
-  volume inventory. Each Docker command gets the remaining time capped by its
+  volume inventory and creation identity. Each Docker command gets the remaining time capped by its
   own timeout and none starts once the deadline passes. Reaching it marks remaining selected entries **Skipped**
   and the run **Unknown**. Unprocessed, skipped, refused, removed and unknown
   outcomes are reported per selected entry; the engine lock is kept only on an

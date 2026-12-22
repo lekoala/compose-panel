@@ -7,11 +7,13 @@ import type { CommandResult } from "../src/docker.ts";
 import {
     classifyImages,
     classifyVolumes,
+    isVolumeCreatedAt,
     isVolumeName,
     loadImageStorage,
     loadVolumeStorage,
     parseStorageListing,
     readDesiredImageIds,
+    readVolumeCreationTimes,
     StorageListingParseError,
     type ImageListingRow,
 } from "../src/image-storage.ts";
@@ -504,6 +506,51 @@ describe("lightweight volume listing", () => {
         };
         const result = await loadVolumeStorage({ runner, timeoutMs: 1000, maxBytes: 1024, deadline: Date.now() - 1 }, NOW);
         expect(result.failure).toBe("slow");
+        expect(called).toBe(0);
+    });
+});
+
+describe("volume creation identities", () => {
+    const ok = (stdout = ""): CommandResult => ({ code: 0, stdout, stderr: "", timedOut: false, truncated: false });
+    const stamp = "2026-12-22T12:00:00Z";
+
+    test("reads exact creation timestamps with one fixed inspect command", async () => {
+        const calls: string[][] = [];
+        const runner = async (args: string[]): Promise<CommandResult> => {
+            calls.push(args);
+            return ok(`demo_data#${stamp}\nother_data#${stamp}\n`);
+        };
+        const result = await readVolumeCreationTimes(runner, ["demo_data", "other_data"], { timeoutMs: 1000 });
+        expect(calls).toEqual([["volume", "inspect", "--format", "{{.Name}}#{{.CreatedAt}}", "demo_data", "other_data"]]);
+        expect(result?.get("demo_data")).toBe(stamp);
+        expect(result?.get("other_data")).toBe(stamp);
+    });
+
+    test("refuses malformed, incomplete or unexpected identities", async () => {
+        for (const stdout of [
+            `demo_data#${stamp}\n`,
+            `demo_data#not-a-date\nother_data#${stamp}\n`,
+            `demo_data#${stamp}\nforeign_data#${stamp}\n`,
+            `demo_data#${stamp}#extra\nother_data#${stamp}\n`,
+        ]) {
+            const result = await readVolumeCreationTimes(async () => ok(stdout), ["demo_data", "other_data"], { timeoutMs: 1000 });
+            expect(result).toBeNull();
+        }
+        expect(isVolumeCreatedAt(stamp)).toBe(true);
+        expect(isVolumeCreatedAt("2026-12-22 12:00:00 +0000")).toBe(false);
+    });
+
+    test("honours an expired deadline before calling Docker", async () => {
+        let called = 0;
+        const result = await readVolumeCreationTimes(
+            async (): Promise<CommandResult> => {
+                called += 1;
+                return ok();
+            },
+            ["demo_data"],
+            { deadline: Date.now() - 1 },
+        );
+        expect(result).toBeNull();
         expect(called).toBe(0);
     });
 });

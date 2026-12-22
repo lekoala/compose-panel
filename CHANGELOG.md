@@ -11,9 +11,9 @@
   them; they are run deliberately in an operator SSH session.
 - Docker volumes: the detailed storage inspection now lists volume size,
   current container references and Compose project labels. Exact unused local
-  volumes can be selected (never preselected), reviewed and removed one name
-  at a time after fresh revalidation, with per-volume results, no `--force`,
-  no bulk prune and no scheduler ([ADR 0068](docs/adr/0068-server-resources-and-image-build-recipes.md)).
+  volumes can be selected (never preselected), reviewed by name and creation
+  timestamp, and removed one at a time after fresh identity revalidation, with
+  per-volume results, no `--force`, no bulk prune and no scheduler ([ADR 0068](docs/adr/0068-server-resources-and-image-build-recipes.md)).
 - Toolchain: Bun 1.5.0 (image `oven/bun:1.5.0-slim`, CI, release and Pages
   workflows, `engines.bun >=1.5.0`), `@types/bun` 1.5.0. The base image digest
   and every pinned `bun-version` move together. The Bun 1.5 breaking changes

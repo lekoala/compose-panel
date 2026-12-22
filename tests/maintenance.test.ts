@@ -610,6 +610,15 @@ describe("explicit image removal", () => {
 });
 
 describe("explicit volume removal", () => {
+    const VOLUME_CREATED = "2026-12-22T12:00:00Z";
+    const volumeSelection = (name: string, createdAt = VOLUME_CREATED) => ({ name, createdAt });
+    const inspectStdout = (args: string[], createdAt = VOLUME_CREATED) =>
+        `${args
+            .slice(4)
+            .map((name) => `${name}#${createdAt}`)
+            .join("\n")}\n`;
+    const isInspect = (args: string[]) => args[0] === "volume" && args[1] === "inspect";
+
     test("removes each selected unused local volume after fresh revalidation, without force", async () => {
         const calls: string[][] = [];
         const current = storage([], new Set(), [
@@ -621,6 +630,7 @@ describe("explicit volume removal", () => {
             new StackLocks(),
             async (args) => {
                 calls.push(args);
+                if (isInspect(args)) return ok(inspectStdout(args));
                 return ok("demo_data");
             },
             {
@@ -632,10 +642,12 @@ describe("explicit volume removal", () => {
                 onVolumeRemovalFinish: (view) => finished.push(view),
             },
         );
-        maintenance.startVolumeRemoval(["demo_data", "other_cache"]);
+        maintenance.startVolumeRemoval([volumeSelection("demo_data"), volumeSelection("other_cache")]);
         await waitFor(() => maintenance.lastVolumeRemoval()?.status !== "running");
         expect(calls).toEqual([
+            ["volume", "inspect", "--format", "{{.Name}}#{{.CreatedAt}}", "demo_data"],
             ["volume", "rm", "demo_data"],
+            ["volume", "inspect", "--format", "{{.Name}}#{{.CreatedAt}}", "other_cache"],
             ["volume", "rm", "other_cache"],
         ]);
         expect(calls.some((args) => args.includes("--force") || args.includes("-f"))).toBe(false);
@@ -654,13 +666,34 @@ describe("explicit volume removal", () => {
             1024,
             async () => storage([], new Set(), [volumeRow({ name: "demo_data", links: 1 })]),
         );
-        maintenance.startVolumeRemoval(["demo_data"]);
+        maintenance.startVolumeRemoval([volumeSelection("demo_data")]);
         await waitFor(() => maintenance.lastVolumeRemoval()?.status !== "running");
         expect(calls).toEqual([]);
         const view = maintenance.lastVolumeRemoval()!;
         expect(view.status).toBe("succeeded");
         expect(view.items[0]!.outcome).toBe("skipped");
         expect(view.items[0]!.detail).toContain("container still references");
+    });
+
+    test("skips a replacement volume whose creation time changed after review", async () => {
+        const calls: string[][] = [];
+        const { maintenance } = manager(
+            async (args) => {
+                calls.push(args);
+                if (isInspect(args)) return ok(inspectStdout(args, "2026-12-22T12:00:01Z"));
+                return ok();
+            },
+            new StackLocks(),
+            1024,
+            async () => storage([], new Set(), [volumeRow({ name: "demo_data" })]),
+        );
+        maintenance.startVolumeRemoval([volumeSelection("demo_data")]);
+        await waitFor(() => maintenance.lastVolumeRemoval()?.status !== "running");
+        expect(calls).toEqual([["volume", "inspect", "--format", "{{.Name}}#{{.CreatedAt}}", "demo_data"]]);
+        const view = maintenance.lastVolumeRemoval()!;
+        expect(view.status).toBe("succeeded");
+        expect(view.items[0]!.outcome).toBe("skipped");
+        expect(view.items[0]!.detail).toContain("identity changed");
     });
 
     test("uses the volume-only listing for revalidation when one is available", async () => {
@@ -671,6 +704,7 @@ describe("explicit volume removal", () => {
             new StackLocks(),
             async (args) => {
                 calls.push(args);
+                if (isInspect(args)) return ok(inspectStdout(args));
                 return ok();
             },
             {
@@ -688,11 +722,14 @@ describe("explicit volume removal", () => {
                 },
             },
         );
-        maintenance.startVolumeRemoval(["demo_data"]);
+        maintenance.startVolumeRemoval([volumeSelection("demo_data")]);
         await waitFor(() => maintenance.lastVolumeRemoval()?.status !== "running");
         expect(fullReads).toBe(0);
         expect(volumeReads).toBe(1);
-        expect(calls).toEqual([["volume", "rm", "demo_data"]]);
+        expect(calls).toEqual([
+            ["volume", "inspect", "--format", "{{.Name}}#{{.CreatedAt}}", "demo_data"],
+            ["volume", "rm", "demo_data"],
+        ]);
     });
 
     test("volume removal does not depend on the declared-image set being complete", async () => {
@@ -700,15 +737,19 @@ describe("explicit volume removal", () => {
         const { maintenance } = manager(
             async (args) => {
                 calls.push(args);
+                if (isInspect(args)) return ok(inspectStdout(args));
                 return ok();
             },
             new StackLocks(),
             1024,
             async () => storage([], null, [volumeRow({ name: "demo_data" })]),
         );
-        maintenance.startVolumeRemoval(["demo_data"]);
+        maintenance.startVolumeRemoval([volumeSelection("demo_data")]);
         await waitFor(() => maintenance.lastVolumeRemoval()?.status !== "running");
-        expect(calls).toEqual([["volume", "rm", "demo_data"]]);
+        expect(calls).toEqual([
+            ["volume", "inspect", "--format", "{{.Name}}#{{.CreatedAt}}", "demo_data"],
+            ["volume", "rm", "demo_data"],
+        ]);
         expect(maintenance.lastVolumeRemoval()!.items[0]!.outcome).toBe("removed");
     });
 
@@ -717,15 +758,16 @@ describe("explicit volume removal", () => {
         const { maintenance, locks } = manager(
             async (args) => {
                 calls.push(args);
+                if (isInspect(args)) return ok(inspectStdout(args));
                 return { ...ok(), timedOut: true };
             },
             new StackLocks(),
             1024,
             async () => storage([], new Set(), [volumeRow({ name: "demo_data" }), volumeRow({ name: "other_data" })]),
         );
-        maintenance.startVolumeRemoval(["demo_data", "other_data"]);
+        maintenance.startVolumeRemoval([volumeSelection("demo_data"), volumeSelection("other_data")]);
         await waitFor(() => maintenance.lastVolumeRemoval()?.status !== "running");
-        expect(calls).toHaveLength(1);
+        expect(calls).toHaveLength(2);
         const view = maintenance.lastVolumeRemoval()!;
         expect(view.status).toBe("unknown");
         expect(view.items.map((item) => item.outcome)).toEqual(["unknown", "skipped"]);
@@ -737,9 +779,10 @@ describe("explicit volume removal", () => {
         const { maintenance } = manager(async () => ok());
         expect(() => maintenance.startVolumeRemoval([])).toThrow(VolumeRemovalSelectionError);
         for (const name of ["x", "_data", "bad/name", "bad name", "-data"]) {
-            expect(() => maintenance.startVolumeRemoval([name])).toThrow(VolumeRemovalSelectionError);
+            expect(() => maintenance.startVolumeRemoval([volumeSelection(name)])).toThrow(VolumeRemovalSelectionError);
         }
-        const tooMany = Array.from({ length: VOLUME_REMOVAL_MAX + 1 }, (_, index) => `vol${index}`);
+        expect(() => maintenance.startVolumeRemoval([volumeSelection("demo_data", "not-a-date")])).toThrow(VolumeRemovalSelectionError);
+        const tooMany = Array.from({ length: VOLUME_REMOVAL_MAX + 1 }, (_, index) => volumeSelection(`vol${index}`));
         expect(() => maintenance.startVolumeRemoval(tooMany)).toThrow(VolumeRemovalSelectionError);
     });
 
@@ -747,21 +790,22 @@ describe("explicit volume removal", () => {
         let release: (() => void) | null = null;
         const gate = new Promise<void>((resolve) => (release = resolve));
         const { maintenance } = manager(
-            async () => {
+            async (args) => {
                 await gate;
+                if (isInspect(args)) return ok(inspectStdout(args));
                 return ok();
             },
             new StackLocks(),
             1024,
             async () => storage([], new Set(), [volumeRow({ name: "demo_data" })]),
         );
-        maintenance.startVolumeRemoval(["demo_data"]);
+        maintenance.startVolumeRemoval([volumeSelection("demo_data")]);
         expect(() => maintenance.start("build-cache")).toThrow(MaintenanceBusyError);
-        expect(() => maintenance.startVolumeRemoval(["demo_data"])).toThrow(MaintenanceBusyError);
+        expect(() => maintenance.startVolumeRemoval([volumeSelection("demo_data")])).toThrow(MaintenanceBusyError);
         release!();
         await maintenance.shutdown(1000);
         expect(maintenance.lastVolumeRemoval()!.status).toBe("succeeded");
-        expect(() => maintenance.startVolumeRemoval(["demo_data"])).toThrow(MaintenanceDisabledError);
+        expect(() => maintenance.startVolumeRemoval([volumeSelection("demo_data")])).toThrow(MaintenanceDisabledError);
     });
 });
 

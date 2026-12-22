@@ -161,7 +161,9 @@ async function removeImages(ids: string[]): Promise<HostMaintenance> {
 
 async function removeVolumes(names: string[]): Promise<HostMaintenance> {
     const maintenance = createMaintenance();
-    maintenance.startVolumeRemoval(names);
+    const identities = await maintenance.inspectVolumeCreationTimes(names);
+    if (!identities) throw new Error("volume identities could not be inspected");
+    maintenance.startVolumeRemoval(names.map((name) => ({ name, createdAt: identities.get(name)! })));
     const deadline = Date.now() + 240_000;
     while (maintenance.lastVolumeRemoval()?.status === "running") {
         if (Date.now() > deadline) throw new Error("volume removal did not finish");

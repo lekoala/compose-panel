@@ -1,6 +1,9 @@
 import { composeEnvironment, type CommandResult, type DockerRunner } from "./docker.ts";
 import {
+    isVolumeCreatedAt,
     isVolumeName,
+    MAX_VOLUME_INSPECT,
+    readVolumeCreationTimes,
     type ImageStorageReport,
     type ImageStorageResult,
     type VolumeStorageReport,
@@ -49,6 +52,12 @@ export interface ImageRemovalView {
 }
 
 export type VolumeRemovalOutcome = ImageRemovalOutcome;
+
+/** Exact reviewed volume identity: the mutable name plus Docker's creation timestamp. */
+export interface VolumeRemovalSelection {
+    name: string;
+    createdAt: string;
+}
 
 export interface VolumeRemovalItem {
     name: string;
@@ -110,7 +119,7 @@ export class VolumeRemovalSelectionError extends Error {
 /** Upper bound on one explicit image removal selection. */
 export const IMAGE_REMOVAL_MAX = 64;
 /** Upper bound on one explicit volume removal selection. */
-export const VOLUME_REMOVAL_MAX = 64;
+export const VOLUME_REMOVAL_MAX = MAX_VOLUME_INSPECT;
 
 export interface HostMaintenanceOptions {
     timeoutMs: number;
@@ -250,24 +259,29 @@ export class HostMaintenance {
     }
 
     /**
-     * Start one explicit volume removal. Names are revalidated against a fresh
-     * listing immediately before each fixed `docker volume rm <name>`; never
-     * forced, never in bulk and never from a shell.
+     * Start one explicit volume removal. The exact reviewed identities are
+     * revalidated against a fresh listing immediately before each fixed
+     * `docker volume rm <name>`; never forced, never in bulk and never from a shell.
      */
-    startVolumeRemoval(names: string[]): VolumeRemovalView {
+    startVolumeRemoval(selection: readonly VolumeRemovalSelection[]): VolumeRemovalView {
         if (this.disabled) throw new MaintenanceDisabledError();
-        const unique = [...new Set(names)];
-        if (unique.length === 0) throw new VolumeRemovalSelectionError("No volume was selected.");
-        if (unique.length > VOLUME_REMOVAL_MAX)
+        if (selection.length === 0) throw new VolumeRemovalSelectionError("No volume was selected.");
+        if (selection.length > VOLUME_REMOVAL_MAX)
             throw new VolumeRemovalSelectionError(`Select at most ${VOLUME_REMOVAL_MAX} volumes at a time.`);
-        if (!unique.every(isVolumeName)) throw new VolumeRemovalSelectionError("The volume selection is not valid.");
+        const unique = new Map<string, VolumeRemovalSelection>();
+        for (const item of selection) {
+            if (!isVolumeName(item.name) || !isVolumeCreatedAt(item.createdAt) || unique.has(item.name))
+                throw new VolumeRemovalSelectionError("The volume selection is not valid.");
+            unique.set(item.name, item);
+        }
+        const volumes = [...unique.values()];
         const release = this.locks.tryAcquireMaintenance();
         if (!release) throw new MaintenanceBusyError();
         const view: VolumeRemovalView = {
             status: "running",
             startedAt: Date.now(),
             endedAt: null,
-            selectedCount: unique.length,
+            selectedCount: volumes.length,
             items: [],
         };
         this.currentVolumes = view;
@@ -277,7 +291,7 @@ export class HostMaintenance {
             released = true;
             release();
         };
-        const task = this.executeVolumeRemoval(view, unique, releaseOnce);
+        const task = this.executeVolumeRemoval(view, volumes, releaseOnce);
         this.volumeTask = task;
         void task.finally(() => {
             if (this.volumeTask === task) this.volumeTask = null;
@@ -340,6 +354,17 @@ export class HostMaintenance {
         } catch {
             return null;
         }
+    }
+
+    /** Read creation timestamps for a reviewed volume selection. Any doubt is null, never a partial identity. */
+    async inspectVolumeCreationTimes(names: readonly string[]): Promise<Map<string, string> | null> {
+        const deadline = Date.now() + this.options.previewTimeoutMs;
+        return await readVolumeCreationTimes(
+            this.runner,
+            names,
+            { deadline, timeoutMs: this.options.previewTimeoutMs },
+            this.options.maxBytes,
+        );
     }
 
     /** Refuse new maintenance synchronously. A running one keeps going. */
@@ -528,12 +553,12 @@ export class HostMaintenance {
         return { volumes: result.volumes, failure: result.failure };
     }
 
-    private async executeVolumeRemoval(view: VolumeRemovalView, names: string[], release: () => void): Promise<void> {
+    private async executeVolumeRemoval(view: VolumeRemovalView, volumes: VolumeRemovalSelection[], release: () => void): Promise<void> {
         let keepLock = false;
         const deadline = view.startedAt + this.options.timeoutMs;
         const markUnprocessed = (fromIndex: number, detail: string) => {
-            for (const remainingName of names.slice(fromIndex)) {
-                view.items.push({ name: remainingName, project: null, outcome: "skipped", detail });
+            for (const remaining of volumes.slice(fromIndex)) {
+                view.items.push({ name: remaining.name, project: null, outcome: "skipped", detail });
             }
         };
         const markBudgetExhausted = (fromIndex: number) => {
@@ -541,7 +566,8 @@ export class HostMaintenance {
             view.status = "unknown";
         };
         try {
-            for (const [index, requestedName] of names.entries()) {
+            for (const [index, requested] of volumes.entries()) {
+                const requestedName = requested.name;
                 if (Date.now() >= deadline) {
                     markBudgetExhausted(index);
                     break;
@@ -582,6 +608,39 @@ export class HostMaintenance {
                         project: entry.project,
                         outcome: "skipped",
                         detail: `Skipped because ${reason}.`,
+                    });
+                    continue;
+                }
+                let creationTimes: Map<string, string> | null = null;
+                try {
+                    creationTimes = await readVolumeCreationTimes(
+                        this.runner,
+                        [requestedName],
+                        { deadline, timeoutMs: this.options.previewTimeoutMs },
+                        this.options.maxBytes,
+                    );
+                } catch {
+                    creationTimes = null;
+                }
+                if (Date.now() >= deadline) {
+                    markBudgetExhausted(index);
+                    break;
+                }
+                if (!creationTimes) {
+                    view.items.push({
+                        name: requestedName,
+                        project: entry.project,
+                        outcome: "skipped",
+                        detail: "The exact volume identity could not be read, so nothing was removed.",
+                    });
+                    continue;
+                }
+                if (creationTimes.get(requestedName) !== requested.createdAt) {
+                    view.items.push({
+                        name: requestedName,
+                        project: entry.project,
+                        outcome: "skipped",
+                        detail: "The volume identity changed since its review, so nothing was removed.",
                     });
                     continue;
                 }

@@ -170,9 +170,21 @@ export interface StorageListing {
 }
 
 const VOLUME_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,255}$/;
+const VOLUME_CREATED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+/** Upper bound shared by one volume review/inspect selection. */
+export const MAX_VOLUME_INSPECT = 64;
+const VOLUME_INSPECT_MAX_BYTES = 16 * 1024;
+
+/** Separator between the two parts of a reviewed volume identity. Neither part can contain it. */
+export const VOLUME_IDENTITY_SEPARATOR = "#";
 
 export function isVolumeName(value: string): boolean {
     return VOLUME_NAME.test(value);
+}
+
+/** Docker's RFC 3339 creation timestamp, kept as an exact identity string rather than parsed into a date. */
+export function isVolumeCreatedAt(value: string): boolean {
+    return value.length <= 64 && VOLUME_CREATED_AT.test(value);
 }
 
 function linksReferenced(value: unknown): number | null {
@@ -347,6 +359,44 @@ function expired(budget: ResolutionBudget): boolean {
 function callTimeout(budget: ResolutionBudget): number | undefined {
     const remaining = remainingMs(budget);
     return remaining === null ? undefined : Math.max(1, remaining);
+}
+
+/**
+ * Read Docker's creation timestamps for exact validated volume names. The
+ * timestamp is the closest stable identity the local volume API exposes: a
+ * replacement under the same name is expected to receive a new one. Any
+ * incomplete or malformed answer is null, never a partial identity map.
+ */
+export async function readVolumeCreationTimes(
+    runner: DockerRunner,
+    names: readonly string[],
+    budget: ResolutionBudget = {},
+    maxBytes: number = VOLUME_INSPECT_MAX_BYTES,
+): Promise<Map<string, string> | null> {
+    const unique = [...new Set(names)];
+    if (unique.length === 0 || unique.length > MAX_VOLUME_INSPECT || !unique.every(isVolumeName) || expired(budget)) return null;
+    let result;
+    try {
+        result = await runner(["volume", "inspect", "--format", `{{.Name}}${VOLUME_IDENTITY_SEPARATOR}{{.CreatedAt}}`, ...unique], {
+            timeoutMs: callTimeout(budget),
+            maxBytes: Math.min(maxBytes, VOLUME_INSPECT_MAX_BYTES),
+        });
+    } catch {
+        return null;
+    }
+    if (result.timedOut || result.code !== 0 || result.truncated) return null;
+    const lines = result.stdout.trimEnd().split("\n").filter(Boolean);
+    if (lines.length !== unique.length) return null;
+    const identities = new Map<string, string>();
+    for (const line of lines) {
+        const first = line.indexOf(VOLUME_IDENTITY_SEPARATOR);
+        if (first <= 0 || first !== line.lastIndexOf(VOLUME_IDENTITY_SEPARATOR)) return null;
+        const name = line.slice(0, first);
+        const createdAt = line.slice(first + 1);
+        if (!isVolumeName(name) || !isVolumeCreatedAt(createdAt) || identities.has(name)) return null;
+        identities.set(name, createdAt);
+    }
+    return unique.every((name) => identities.has(name)) ? identities : null;
 }
 
 export interface DesiredImageRead {

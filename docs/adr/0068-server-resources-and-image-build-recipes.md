@@ -57,7 +57,7 @@ The first recipe builds `frappe-lms:local` with Frappe LMS and payments on the
 `version-16` branches, using the reviewed layered Frappe Docker build. Branch
 names are part of the reviewed recipe and are not operator input.
 
-### Volumes are visible, then removable only one exact name at a time
+### Volumes are visible, then removable only one reviewed identity at a time
 
 The existing `docker system df -v --format '{{json .}}'` read also projects
 volume rows: exact name, driver, scope, size, container reference count,
@@ -80,15 +80,18 @@ preselected.
 
 Removal follows the image-reclamation shape:
 
-1. the operator selects exact names and reviews them, with cumulative size;
-2. the confirmation starts one bounded run under the global engine lock;
-3. immediately before each command, the panel reads the volume inventory again
-   and skips the entry when it is missing, in use, non-local, invalid or
-   unreadable;
+1. the operator selects exact names and reviews them with cumulative size and
+   Docker's creation timestamp for each volume;
+2. the confirmation carries that name plus creation timestamp and starts one
+   bounded run under the global engine lock;
+3. immediately before each command, the panel reads the volume inventory and
+   inspects the creation timestamp again. It skips the entry when it is
+   missing, in use, non-local, invalid, unreadable or no longer the reviewed
+   volume;
 4. the command is exactly `docker volume rm <name>`, one name at a time, with
    no `--force`, no shell and no bulk prune;
-5. every selected name receives a Removed, Skipped, Refused or Unknown result;
-   a timeout or unconfirmed exit stops the loop and is never success.
+5. every selected identity receives a Removed, Skipped, Refused or Unknown
+   result; a timeout or unconfirmed exit stops the loop and is never success.
 
 The global maintenance timeout is the budget of the whole volume-removal run,
 as it already is for selected image removal. The run is in memory, audited as
@@ -106,8 +109,11 @@ inspect their contents, back them up, rename them, remove bind mounts or offer
   remote catalog download.
 - Volume data loss remains possible because that is the operator's explicit
   purpose when selecting removal. The two-step review, non-preselection,
-  point-in-time warning and immediate revalidation narrow accidental removal,
-  but they do not replace a backup.
+  point-in-time warning and immediate identity revalidation narrow accidental
+  removal, but they do not replace a backup. Docker exposes no atomic
+  compare-and-delete for volumes, and its creation timestamp is only a
+  best-effort identity rather than a unique object id; a replacement racing
+  the final command can never be excluded completely.
 - Full volume management, volume creation, content inspection, bulk cleanup,
   network/registry management and operating-system administration stay out of
   scope.
@@ -136,8 +142,8 @@ inspect their contents, back them up, rename them, remove bind mounts or offer
 
 Unit tests cover interface filtering and ordering, recipe integrity, storage
 listing volume parsing, volume classification and exact-name validation.
-Maintenance tests cover per-name revalidation, no-force argument arrays,
-skips, timeouts, single-flight behavior and shutdown. Route tests cover the
+Maintenance tests cover per-identity revalidation, replacement detection,
+no-force argument arrays, skips, timeouts, single-flight behavior and shutdown. Route tests cover the
 review and removal guard matrix, and application tests cover the HTML flow
 without contacting a real daemon. `bun run verify` is the quality gate.
 
