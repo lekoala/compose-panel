@@ -62,6 +62,18 @@ need a separate host component and its own ADR. See
 same view functions for its rows and is bounded to the dynamic zones
 ([ADR 0044](adr/0044-one-renderer-per-live-region.md)).
 
+## Local image build catalog
+`src/image-catalog.ts` reads one fixed host directory,
+`<stacksRoot>/.compose-panel/image-catalog/`, on each Server page render. One
+lowercase TOML file is one recipe. The parser enforces a strict field set and
+field byte limits; the loader enforces filename grammar and file count through
+the existing safe-file helpers. Symlinked directories or files are not
+followed. Valid recipes are escaped and displayed with copy buttons, malformed
+files become warnings, and no route ever executes a script or writes the
+catalog. The operator owns the files on the host; `examples/image-catalog/` is
+only a copyable example. See
+[ADR 0068](adr/0068-server-resources-and-image-build-recipes.md).
+
 ## Web layer and live regions
 The shared page chrome (document layout, sidebar, notes, login and message
 pages, server badges and `htmlResponse`) stays in `src/html.ts`; every feature

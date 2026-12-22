@@ -6,9 +6,11 @@
   selectable fields with optional clipboard copy, classified only as public or
   private ranges; no outbound IP probe or reachability claim
   ([ADR 0068](docs/adr/0068-server-resources-and-image-build-recipes.md)).
-- Local image build catalog: reviewed build scripts are visible and copyable
-  on the Server page, starting with Frappe LMS 16. The panel never executes
-  them; they are run deliberately in an operator SSH session.
+- Local image build catalog: the administrator can add one TOML file per
+  recipe under the stacks directory; valid scripts are visible and copyable on
+  the Server page, with malformed files reported as warnings. Frappe LMS 16 is
+  only a documented example. The panel never executes scripts; they are run
+  deliberately in an operator SSH session.
 - Docker volumes: the detailed storage inspection now lists volume size,
   current container references and Compose project labels. Exact unused local
   volumes can be selected (never preselected), reviewed by name and creation

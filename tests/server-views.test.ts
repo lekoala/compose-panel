@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { serverLiveView, serverPage } from "../src/features/server/views.ts";
 import type { ClassifiedStat, EngineInfo, Insights } from "../src/insights.ts";
+import type { ImageBuildCatalog } from "../src/image-catalog.ts";
 
 const INFO: EngineInfo = {
     operatingSystem: "Linux",
@@ -34,6 +35,16 @@ function stat(overrides: Partial<ClassifiedStat> = {}): ClassifiedStat {
     };
 }
 
+function catalog(overrides: Partial<ImageBuildCatalog> = {}): ImageBuildCatalog {
+    return {
+        directory: "/opt/stacks/.compose-panel/image-catalog",
+        recipes: [],
+        problems: [],
+        unavailable: null,
+        ...overrides,
+    };
+}
+
 function insights(overrides: Partial<Insights> = {}): Insights {
     return {
         info: INFO,
@@ -63,7 +74,7 @@ test("the first render and the live refresh share their rows", () => {
         disk: null,
         maintenance: { last: null, imagesLast: null, volumesLast: null, preview: null },
         serverAddresses: [],
-        imageRecipes: [],
+        imageCatalog: catalog(),
     }).markup;
     const live = serverLiveView(view, INFO.memoryTotalBytes);
     expect(tbody(page, "live-stats")).toBe(live.statsHtml!);
@@ -116,7 +127,7 @@ test("server addresses are rendered escaped with a selectable value and progress
         disk: null,
         maintenance: { last: null, imagesLast: null, volumesLast: null, preview: null },
         serverAddresses: [{ address: hostile, family: "IPv4", interfaceName: "ens3", scope: "public" }],
-        imageRecipes: [],
+        imageCatalog: catalog(),
     }).markup;
     expect(page).not.toContain("<script>alert");
     expect(page).toContain("&lt;script&gt;");
@@ -133,18 +144,20 @@ test("the image catalog renders build scripts as text, never markup", () => {
         disk: null,
         maintenance: { last: null, imagesLast: null, volumesLast: null, preview: null },
         serverAddresses: [],
-        imageRecipes: [
-            {
-                id: "test",
-                label: "Test image",
-                summary: "summary",
-                image: "test:local",
-                sourceUrl: "https://example.com/source",
-                script,
-                verify: "docker image inspect test:local",
-                notes: [],
-            },
-        ],
+        imageCatalog: catalog({
+            recipes: [
+                {
+                    id: "test",
+                    label: "Test image",
+                    summary: "summary",
+                    image: "test:local",
+                    sourceUrl: "https://example.com/source",
+                    script,
+                    verify: "docker image inspect test:local",
+                    notes: [],
+                },
+            ],
+        }),
     }).markup;
     expect(page).toContain('id="image-catalog"');
     expect(page).not.toContain("<script>alert");

@@ -12,8 +12,8 @@ The operator repeatedly needs three small pieces of server information while
 composing a stack by hand:
 
 - the host address to use in SSH commands and DNS or firewall decisions;
-- a remembered, reviewed way to rebuild a local image whose upstream published
-  image is unusable (the concrete case is Frappe LMS 16);
+- a remembered, operator-maintained way to rebuild a local image whose
+  upstream published image is unusable (the concrete example is Frappe LMS 16);
 - the volumes Docker reports, including their size and whether a container
   currently uses them, because a failed trial can leave data behind.
 
@@ -39,23 +39,34 @@ clipboard button as a convenience; without JavaScript the operator can select
 the field. There is no outbound IP lookup, host command, DNS lookup, firewall
 probe or reachability verdict.
 
-### A build recipe is reviewed text, not an executable catalog entry
+### Build recipes are host-maintained TOML data, not executable catalog entries
 
-`src/image-catalog.ts` may contain a small set of reviewed local-image build
-recipes. A recipe is source-reviewed text: id, label, summary, target image,
-upstream source, complete shell script, verification command and notes. The
-Server page displays the script and offers clipboard copy.
+`<stacksRoot>/.compose-panel/image-catalog/` may contain one lowercase
+`<recipe-id>.toml` file per local-image build recipe. The filename is the id.
+Required fields are `label`, `image` and `script`; optional fields are
+`summary`, `sourceUrl`, `verify` and `notes`. Multiline TOML literal strings
+keep shell backslashes unchanged. The operator maintains these files directly
+on the host; the panel has no editor, upload, remote fetch or application
+catalogue.
+
+The Server page reads that fixed directory when rendering. It accepts at most
+32 regular files, bounded file and field sizes, exact filename grammar and a
+strict field set. Symlinked directories or files are refused, malformed entries
+are reported as warnings beside the valid entries, and every value is escaped
+as display text. File order is filename order so maintenance stays predictable.
 
 The panel never executes the script. The operator copies it into an SSH session
 on the Docker host, reviews the upstream repository and runs it there. A recipe
 therefore adds no process, secret, build, pull or queue capability to the
-panel. There is no remote catalog, no user-supplied script source, no
-provisioning flow and no lifecycle after the image exists. Once built, the
-image is referenced by an ordinary Compose file the operator owns.
+panel. There is no provisioning flow and no lifecycle after the image exists.
+Once built, the image is referenced by an ordinary Compose file the operator
+owns.
 
-The first recipe builds `frappe-lms:local` with Frappe LMS and payments on the
-`version-16` branches, using the reviewed layered Frappe Docker build. Branch
-names are part of the reviewed recipe and are not operator input.
+`examples/image-catalog/frappe-lms-16.toml` is a documented example the
+operator can copy and edit, not supported built-in knowledge. It builds
+`frappe-lms:local` with Frappe LMS and payments on the `version-16` branches,
+using the layered Frappe Docker build. Branch names are part of that example
+and are never operator input to the panel.
 
 ### Volumes are visible, then removable only one reviewed identity at a time
 
@@ -104,12 +115,13 @@ them, remove bind mounts or offer `docker volume prune`.
 
 ## Consequences
 
-- The operator can copy the server address and the Frappe LMS build procedure
-  from the panel without turning either into a host command executed by the
-  panel.
-- A local image build recipe rots like documentation and is reviewed in source
-  control. Adding one is a deliberate product decision, not configuration or a
-  remote catalog download.
+- The operator can copy the server address or a locally maintained build
+  procedure from the panel without turning either into a host command executed
+  by the panel.
+- A local image build recipe is host data controlled by the same administrator
+  who already owns the Compose files. Adding or changing one needs no panel
+  release, while remaining visible, bounded and copy-only. The example can rot
+  like any documentation; it is not a promise of upstream support.
 - Volume data loss remains possible because that is the operator's explicit
   purpose when selecting removal. The two-step review, non-preselection,
   point-in-time warning and immediate identity revalidation narrow accidental
@@ -126,12 +138,15 @@ them, remove bind mounts or offer `docker volume prune`.
 
 ## Alternatives considered
 
-- **Run catalog build scripts from the panel**: rejected. Even source-reviewed
-  scripts would add a long-running build executor, secret-file handling,
-  resource control and failure recovery to the panel. Copying the script keeps
-  the operator's SSH shell as the execution boundary.
-- **A writable or remote image catalog**: rejected. It becomes an application
-  catalogue and script distribution mechanism.
+- **Run catalog build scripts from the panel**: rejected. Even local scripts
+  would add a long-running build executor, secret-file handling, resource
+  control and failure recovery to the panel. Copying the script keeps the
+  operator's SSH shell as the execution boundary.
+- **A remote image catalog**: rejected. It becomes a script distribution
+  mechanism outside the administrator's host and review.
+- **A panel-side recipe editor**: rejected for this need. Fixed host files are
+  easy to copy and maintain with the same access used to run the build, without
+  adding another mutation and validation surface to the panel.
 - **An outbound "what is my IP" probe**: rejected. It adds a network dependency
   and reports only one egress address, not the interface facts the operator
   needs.
@@ -143,12 +158,14 @@ them, remove bind mounts or offer `docker volume prune`.
 
 ## Verification
 
-Unit tests cover interface filtering and ordering, recipe integrity, storage
+Unit tests cover interface filtering and ordering, recipe TOML parsing and
+bounds, catalog directory safety, the Frappe example's integrity, storage
 listing volume parsing, volume classification and exact-name validation.
 Maintenance tests cover per-identity revalidation, replacement detection,
-no-force argument arrays, skips, timeouts, single-flight behavior and shutdown. Route tests cover the
-review and removal guard matrix, and application tests cover the HTML flow
-without contacting a real daemon. `bun run verify` is the quality gate.
+no-force argument arrays, skips, timeouts, single-flight behavior and shutdown.
+Route tests cover the review and removal guard matrix, and application tests
+cover the HTML flow without contacting a real daemon. `bun run verify` is the
+quality gate.
 
 The isolated disposable-daemon integration test
 `tests/maintenance-linux.test.ts` covers the real inventory, a skipped in-use

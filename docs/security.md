@@ -677,11 +677,14 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
   reachability probe. Interface values are untrusted display data and pass the
   same HTML escaping as every dynamic value; clipboard copy is progressive
   JavaScript, with the selectable field remaining the no-JavaScript path.
-- Image build recipes are constants reviewed in source control. They are
-  rendered as escaped text and copied only as text. The panel has no route or
-  runner that executes them, accepts a script, writes one, substitutes
-  parameters or fetches a remote catalog. Running one remains an explicit
-  operator action in an SSH session outside the panel.
+- Image build recipes are host-maintained TOML data in the fixed
+  `<stacksRoot>/.compose-panel/image-catalog/` directory. Files are regular,
+  lowercase-named, bounded in count and size, parsed with a strict field set
+  and length limits; symlinked or malformed entries are refused or reported
+  rather than partially trusted. All values are rendered as escaped text and
+  copied only as text. The panel has no route or runner that executes them,
+  writes one, substitutes parameters or fetches a remote catalog. Running one
+  remains an explicit operator action in an SSH session outside the panel.
 
 ## Docker storage maintenance (ADR 0040, amended by ADR 0064 and ADR 0068)
 - Available to the authenticated administrator like any other mutation; no

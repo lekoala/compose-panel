@@ -76,6 +76,28 @@ Rules that must stay true:
   never reach a stack. Other variables (e.g. `COMPOSE_PROJECT_NAME`,
   `DOCKER_HOST`) pass through by design.
 
+## Local image build recipes
+
+The Server page reads one fixed catalog directory below the stacks directory:
+`<stacks directory>/.compose-panel/image-catalog/`. Add one lowercase
+`<recipe-id>.toml` file per image build recipe; `label`, `image` and `script`
+are required, while `summary`, `sourceUrl`, `verify` and `notes` are optional.
+The directory is read when the page renders, so no panel restart is needed
+after editing it. Invalid files are reported on the page without hiding valid
+recipes. The panel only displays and copies scripts; run one deliberately in
+your SSH session after reviewing it.
+
+```sh
+sudo install -d -m 0700 /opt/stacks/.compose-panel/image-catalog
+sudo cp examples/image-catalog/frappe-lms-16.toml \
+  /opt/stacks/.compose-panel/image-catalog/
+sudo editor /opt/stacks/.compose-panel/image-catalog/frappe-lms-16.toml
+```
+
+`examples/image-catalog/frappe-lms-16.toml` is only a copyable example, not a
+supported or automatically updated recipe. Keep the multiline TOML literal
+strings (`''' ... '''`) so shell backslashes reach the script unchanged.
+
 ## Private registries
 
 The panel never stores or displays registry credentials. Its Docker CLI reads

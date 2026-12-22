@@ -76,7 +76,7 @@ import {
     VolumeRemovalSelectionError,
     type VolumeRemovalSelection,
 } from "./host-maintenance.ts";
-import { IMAGE_BUILD_RECIPES } from "./image-catalog.ts";
+import { readImageBuildCatalog } from "./image-catalog.ts";
 import { collectServerAddresses } from "./server-addresses.ts";
 import {
     isVolumeCreatedAt,
@@ -917,7 +917,7 @@ export function createApp(options: AppOptions): App {
         const params = new URL(request.url).searchParams;
         // The maintenance preview follows the same rule: read only when asked.
         // Both reads run together, so asking for both costs one deadline, not two.
-        const [disk, preview] = await Promise.all([
+        const [disk, preview, imageCatalog] = await Promise.all([
             params.get("disk") === "1"
                 ? diskCache.read(inspector, Date.now(), config.diskUsageTtlMs, {
                       timeoutMs: config.diskUsageTimeoutMs,
@@ -925,6 +925,7 @@ export function createApp(options: AppOptions): App {
                   })
                 : null,
             params.get("estimate") === "1" || imageReview !== null || volumeReview !== null ? maintenance.preview() : null,
+            readImageBuildCatalog(stacksRoot),
         ]);
         return htmlResponse(
             serverPage({
@@ -934,7 +935,7 @@ export function createApp(options: AppOptions): App {
                 timezone: config.timeZone || undefined,
                 insights,
                 serverAddresses: collectServerAddresses(),
-                imageRecipes: IMAGE_BUILD_RECIPES,
+                imageCatalog,
                 disk,
                 maintenance: {
                     last: maintenance.last(),

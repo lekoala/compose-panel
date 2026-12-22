@@ -28,6 +28,7 @@ import {
 } from "../src/managed-site-backup-trigger.ts";
 import { MAINTENANCE_PREVIEW_ARGV } from "../src/maintenance.ts";
 import { VOLUME_SELECTION_FORM_BYTES } from "../src/image-storage.ts";
+import { imageCatalogDirectory } from "../src/image-catalog.ts";
 import { MANAGED_SITE_GATEWAY_CONFIG, MANAGED_SITE_OPCACHE_CONFIG, renderManagedSiteArtifacts } from "../src/managed-site-generate.ts";
 import type { SelfUpdater } from "../src/self-update.ts";
 import {
@@ -4239,6 +4240,30 @@ describe("server page", () => {
         expect(html).toContain("demo-app-1");
         expect(html).not.toContain("leak");
         expect(html).not.toContain("http://internal");
+    });
+
+    test("reads local image recipes from the catalog directory", async () => {
+        const directory = imageCatalogDirectory(root);
+        await mkdir(directory, { recursive: true });
+        try {
+            await writeFile(
+                join(directory, "test-image.toml"),
+                String.raw`label = "Test image"
+image = "test:local"
+script = '''
+echo build
+'''
+`,
+            );
+            const app = makeApp({}, undefined, serverProvider(), undefined, root, serverInspector({ list: containerFixture() }));
+            const session = await login(app);
+            const html = await (await authed(app, "/server", session)).text();
+            expect(html).toContain("Test image");
+            expect(html).toContain("echo build");
+            expect(html).toContain("test:local");
+        } finally {
+            await rm(directory, { recursive: true, force: true });
+        }
     });
 
     test("names containers from the container list, in the page and in Live, even when stats only give an ID", async () => {

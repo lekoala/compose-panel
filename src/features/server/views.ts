@@ -22,7 +22,7 @@ import {
 } from "../../insights.ts";
 import { MAINTENANCE_SCOPES, type MaintenanceScope } from "../../maintenance.ts";
 import { formatBytes, formatPercent } from "../../web/format.ts";
-import type { ImageBuildRecipe } from "../../image-catalog.ts";
+import type { ImageBuildCatalog, ImageBuildRecipe } from "../../image-catalog.ts";
 import type { ServerAddress } from "../../server-addresses.ts";
 import { EMPTY, h, type SafeHtml } from "../../framework/html.ts";
 
@@ -357,12 +357,26 @@ function serverAddressCard(addresses: ServerAddress[]): SafeHtml {
 }
 
 function recipeBlock(recipe: ImageBuildRecipe): SafeHtml {
-    const source = recipe.sourceUrl.startsWith("https://") ? recipe.sourceUrl : "#";
-    return h`<details class="image-recipe" id="recipe-${recipe.id}"><summary><strong>${recipe.label}</strong> <span class="muted">builds <code>${recipe.image}</code></span></summary><p>${recipe.summary}</p><ul>${recipe.notes.map((text) => h`<li>${text}</li>`)}</ul><div class="copy-toolbar">${copyButton(recipe.script, "Copy build script")}</div><pre class="output">${recipe.script}</pre><h4>Verify</h4><div class="copy-toolbar">${copyButton(recipe.verify, "Copy verification")}</div><pre class="output">${recipe.verify}</pre><p class="muted">Source: <a href="${source}" rel="noopener noreferrer">${recipe.sourceUrl}</a></p></details>`;
+    const source = recipe.sourceUrl?.startsWith("https://") ? recipe.sourceUrl : null;
+    const summary = recipe.summary === "" ? "" : h`<p>${recipe.summary}</p>`;
+    const notes = recipe.notes.length === 0 ? "" : h`<ul>${recipe.notes.map((text) => h`<li>${text}</li>`)}</ul>`;
+    const verify =
+        recipe.verify === null
+            ? ""
+            : h`<h4>Verify</h4><div class="copy-toolbar">${copyButton(recipe.verify, "Copy verification")}</div><pre class="output">${recipe.verify}</pre>`;
+    const sourceBlock = source === null ? "" : h`<p class="muted">Source: <a href="${source}" rel="noopener noreferrer">${source}</a></p>`;
+    return h`<details class="image-recipe" id="recipe-${recipe.id}"><summary><strong>${recipe.label}</strong> <span class="muted">builds <code>${recipe.image}</code></span></summary>${summary}${notes}<div class="copy-toolbar">${copyButton(recipe.script, "Copy build script")}</div><pre class="output">${recipe.script}</pre>${verify}${sourceBlock}</details>`;
 }
 
-function imageCatalogCard(recipes: readonly ImageBuildRecipe[]): SafeHtml {
-    return h`<section class="card" id="image-catalog"><h2>Local image build catalog${infoTip("Reviewed build scripts kept in the panel source. They are shown and copied here, never executed by the panel.")}</h2><p class="muted">Choose a recipe, copy its script and run it in an SSH session on the Docker host. The resulting local image can then be referenced by a Compose stack. A recipe is shell code: review the current upstream source before running it.</p>${recipes.map(recipeBlock)}</section>`;
+function imageCatalogCard(catalog: ImageBuildCatalog): SafeHtml {
+    const problems = catalog.unavailable
+        ? note("warn", catalog.unavailable)
+        : h`${catalog.problems.map((problem) => note("warn", `${problem.file}: ${problem.reason}`))}`;
+    const recipes =
+        catalog.recipes.length === 0
+            ? h`<p class="muted">No local recipes yet. Add one <code>.toml</code> file per image in <code>${catalog.directory}</code>, then reload this page. <a href="https://github.com/lekoala/compose-panel/blob/master/examples/image-catalog/frappe-lms-16.toml" target="_blank" rel="noopener noreferrer">Example recipe file</a></p>`
+            : h`${catalog.recipes.map(recipeBlock)}`;
+    return h`<section class="card" id="image-catalog"><h2>Local image build catalog${infoTip("TOML files maintained by the administrator in a local directory. They are shown and copied here, never executed by the panel.")}</h2><p class="muted">Choose a recipe, copy its script and run it in an SSH session on the Docker host. The resulting local image can then be referenced by a Compose stack. A recipe is shell code: review the current upstream source before running it.</p>${problems}${recipes}</section>`;
 }
 
 function volumeRemovalStatus(view: VolumeRemovalView): SafeHtml {
@@ -400,7 +414,7 @@ export interface ServerPageOptions {
     nav?: NavigationOptions;
     insights: Insights;
     serverAddresses: ServerAddress[];
-    imageRecipes: readonly ImageBuildRecipe[];
+    imageCatalog: ImageBuildCatalog;
     /** Disk usage when requested with ?disk=1; null shows the on-demand link. */
     disk: DiskUsage | null;
     /**
@@ -496,7 +510,7 @@ ${note("info", `${card.title}: pruning is running.`)}
           ? volumeReviewBlock(options.volumeReview, options.csrf)
           : "";
 
-    const body = h`<p class="crumbs"><a href="/">← All stacks</a></p><div class="page-head"><h1>Server${infoTip("Only what Docker reports. Server load, uptime, filesystems and system updates are not shown.")}</h1></div><div class="server-toolbar" data-server-live data-server-stats="/server/stats" data-live-interval="15000"><label class="live-toggle"><input type="checkbox" id="server-live"> Live (every 15 s)</label><span class="muted">Updated <time id="live-read-at" datetime="${new Date(insights.readAt).toISOString()}" data-local-time="full">${new Date(insights.readAt).toISOString().slice(0, 19).replace("T", " ")} UTC</time></span><span id="server-live-status" class="muted" role="status" aria-live="polite"></span><a class="btn btn-quiet" href="/server">Refresh</a></div><p class="lead">What runs on this Docker engine and what it uses.</p>${insights.notes.map((text) => note("warn", text))}${serverAddressCard(options.serverAddresses)}${engineCard}${topCard}${stacksCard}${attentionCard}${diskSection}${imageCatalogCard(options.imageRecipes)}${reviewCard}${maintenanceCard}`;
+    const body = h`<p class="crumbs"><a href="/">← All stacks</a></p><div class="page-head"><h1>Server${infoTip("Only what Docker reports. Server load, uptime, filesystems and system updates are not shown.")}</h1></div><div class="server-toolbar" data-server-live data-server-stats="/server/stats" data-live-interval="15000"><label class="live-toggle"><input type="checkbox" id="server-live"> Live (every 15 s)</label><span class="muted">Updated <time id="live-read-at" datetime="${new Date(insights.readAt).toISOString()}" data-local-time="full">${new Date(insights.readAt).toISOString().slice(0, 19).replace("T", " ")} UTC</time></span><span id="server-live-status" class="muted" role="status" aria-live="polite"></span><a class="btn btn-quiet" href="/server">Refresh</a></div><p class="lead">What runs on this Docker engine and what it uses.</p>${insights.notes.map((text) => note("warn", text))}${serverAddressCard(options.serverAddresses)}${engineCard}${topCard}${stacksCard}${attentionCard}${diskSection}${imageCatalogCard(options.imageCatalog)}${reviewCard}${maintenanceCard}`;
     return documentHtml("Server", body, {
         logoutCsrf: options.csrf,
         access: options.access,
