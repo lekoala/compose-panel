@@ -1,11 +1,30 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
+
+This minor release adds bounded Server resource operations, a host-maintained
+local image build catalog and reviewed unused-volume cleanup. It also moves the
+toolchain to Bun 1.5, refreshes image security pins, and includes a client,
+form and HTML hardening pass without adding a runtime dependency.
+
+### Upgrade notes
+
+- No configuration migration or stack file change is required. Existing Compose
+  directories, containers, images and volumes are untouched by upgrading the
+  panel.
+- Building the image or running the development gates now requires Bun 1.5.0
+  or newer. The published image already contains it.
+- Local image build recipes are opt-in host files below
+  `<stacks directory>/.compose-panel/image-catalog/`; the Frappe LMS file in
+  `examples/image-catalog/` is a copyable example and is not installed or
+  updated automatically.
+
+### Server resources and Docker storage
 
 - Server resources: the Server page shows non-loopback interface addresses in
   selectable fields with optional clipboard copy, classified only as public or
-  private ranges; no outbound IP probe or reachability claim
-  ([ADR 0068](docs/adr/0068-server-resources-and-image-build-recipes.md)).
+  private ranges; no outbound IP probe or reachability claim. The full IPv6
+  link-local `fe80::/10` range is hidden ([ADR 0068](docs/adr/0068-server-resources-and-image-build-recipes.md)).
 - Local image build catalog: the administrator can add one TOML file per
   recipe under the stacks directory; valid scripts are visible and copyable on
   the Server page, with malformed files reported as warnings. Frappe LMS 16 is
@@ -16,16 +35,30 @@
   volumes can be selected (never preselected), reviewed by name and creation
   timestamp, and removed one at a time after fresh identity revalidation, with
   per-volume results, no `--force`, no bulk prune and no scheduler ([ADR 0068](docs/adr/0068-server-resources-and-image-build-recipes.md)).
-- Toolchain: Bun 1.5.0 (image `oven/bun:1.5.0-slim`, CI, release and Pages
-  workflows, `engines.bun >=1.5.0`), `@types/bun` 1.5.0. The base image digest
-  and every pinned `bun-version` move together. The Bun 1.5 breaking changes
-  were reviewed: tests already await async matchers and use no module mocks;
-  `bun check` and `bun fmt --check` pass unchanged.
-- Quality gates: `bun lint` is a release command in Bun 1.5 and now runs in
-  `bun run verify` and CI with the default rules, failing on warnings. The
-  first run's findings (dead assignments, unused imports, an untyped container
-  row, unnecessary escapes) were fixed; type-aware rules stay off because their
-  findings are dominated by interface-required async stubs in tests.
+- A volume removal run whose inventory becomes unreadable stops as `unknown`
+  and marks the rest unprocessed instead of continuing or reporting success.
+
+### Interface hardening and architecture
+
+- The browser script moved from a hand-maintained `public/app.js` to strict
+  TypeScript modules under `src/client/`, bundled unminified by `Bun.build`;
+  CI and `bun run verify` prove the committed bundle matches its sources.
+  Copy buttons now restore their original distinct labels after repeated
+  clicks.
+- Server-rendered pages use the dependency-free safe HTML template framework:
+  dynamic strings are escaped by construction, page assets are carried with
+  fragments, and feature views live under `src/features/` instead of the shared
+  chrome module.
+- Browser form POSTs share one tested guard prologue for Origin, bounded body
+  size, CSRF and session liveness; the route-guard matrix pins every refusal
+  order and proves refused requests have no Docker or filesystem side effect.
+- The managed-site form uses the structural Standard Schema contract through
+  the framework adapter, redisplaying raw values with a top summary and inline
+  field errors. Log snapshot rendering was hardened at the same time.
+- ADR 0067 records the builtin-first dependency policy: runtime dependencies
+  stay at zero by default, Bun native APIs are preferred, and `src/framework`
+  plus `src/client` stay dependency-free. A read-only `bun run test:coverage`
+  diagnostic is available locally, without a CI threshold.
 
 ### Security
 
@@ -42,6 +75,22 @@
   CVE-2026-97048, CVE-2026-97049, CVE-2026-97050 and CVE-2026-97053 findings at
   both plugin paths until 2027-02-19 (ADR 0066); the existing CVE-2026-78661
   and CVE-2026-17106 exceptions stay as decided.
+
+### Toolchain and validation
+
+- Toolchain: Bun 1.5.0 (image `oven/bun:1.5.0-slim`, CI, release and Pages
+  workflows, `engines.bun >=1.5.0`), `@types/bun` 1.5.0. The base image digest
+  and every pinned `bun-version` move together. The Bun 1.5 breaking changes
+  were reviewed: tests already await async matchers and use no module mocks;
+  `bun check` and `bun fmt --check` pass unchanged.
+- Quality gates: `bun lint` is a release command in Bun 1.5 and now runs in
+  `bun run verify` and CI with the default rules, failing on warnings. The
+  first run's findings (dead assignments, unused imports, an untyped container
+  row, unnecessary escapes) were fixed; type-aware rules stay off because their
+  findings are dominated by interface-required async stubs in tests.
+- The disposable maintenance lab covers real image and volume inventory,
+  explicit image removal, unused-volume removal and in-use protection. It
+  remains opt-in and is not run against production Docker resources.
 
 ## 0.8.0
 

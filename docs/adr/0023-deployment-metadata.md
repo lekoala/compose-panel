@@ -36,7 +36,7 @@ from the image and its configured `Config.Image` reference, which keeps the
 local update check working. There is no repository digest or build date to
 recover. A
 Compose service label with the same key overrides the inherited one, so this
-fallback reflects the container's effective label. (Amended in Unreleased; the
+fallback reflects the container's effective label. (Amended in 0.4.0; the
 deployed version was missing on such daemons before.)
 
 ## Verification

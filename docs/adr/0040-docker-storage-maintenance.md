@@ -43,7 +43,7 @@ their images. Reclaimed size is best effort, never a claim of zero.
 Nothing is scheduled: recurring cleanup stays a host timer, outside the panel
 and outside its guarantees.
 
-### Amendment (Unreleased): estimate before pruning
+### Amendment (0.7.2): estimate before pruning
 
 Each confirmation was blind: the only figure was the reclaimed size, after the
 run. The card now offers an on-demand estimate of what each scope would remove,
@@ -63,7 +63,7 @@ read with one fixed command, `docker system df -v --format {{json .}}`, and
   age and retention information absent from the listing. An unreadable size
   makes the total unknown, and an unreadable date excludes the record.
 
-### Amendment (Unreleased): follow a run on the card
+### Amendment (0.7.2): follow a run on the card
 
 Starting a run redirects to the maintenance card, which carries the only
 running note. While the run is going, the card polls `GET
