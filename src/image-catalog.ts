@@ -19,7 +19,8 @@ export interface ImageBuildRecipe {
     notes: string[];
 }
 
-const FRAPPE_LMS_SCRIPT = `set -eu
+const FRAPPE_LMS_SCRIPT = `(
+set -eu
 
 workdir=$(mktemp -d)
 trap 'rm -rf "$workdir"' EXIT
@@ -47,6 +48,7 @@ DOCKER_BUILDKIT=1 docker build \\
   --tag=frappe-lms:local \\
   --file=images/layered/Containerfile \\
   "$workdir/frappe_docker"
+)
 `;
 
 const FRAPPE_LMS_VERIFY = `docker run --rm frappe-lms:local ls /home/frappe/frappe-bench/apps/
