@@ -173,7 +173,10 @@ const VOLUME_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,255}$/;
 const VOLUME_CREATED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 /** Upper bound shared by one volume review/inspect selection. */
 export const MAX_VOLUME_INSPECT = 64;
-const VOLUME_INSPECT_MAX_BYTES = 16 * 1024;
+/** A maximum-size inspect answer is a little over 20 KiB; keep the read bounded just above it. */
+const VOLUME_INSPECT_MAX_BYTES = 24 * 1024;
+/** Bounded body allowance for one maximum-size volume review or confirmation form. */
+export const VOLUME_SELECTION_FORM_BYTES = 24 * 1024;
 
 /** Separator between the two parts of a reviewed volume identity. Neither part can contain it. */
 export const VOLUME_IDENTITY_SEPARATOR = "#";

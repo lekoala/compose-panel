@@ -736,7 +736,9 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
   unreadable or replaced entry is skipped without a Docker call. Docker exposes
   no atomic compare-and-delete, so this timestamp check narrows but cannot
   eliminate the final replacement race. `--force` and `docker volume prune` are
-  never passed.
+  never passed. A run selects at most 64 volumes; the review/removal forms and
+  identity inspection answer each have a bounded 24 KiB allowance sized for
+  that maximum batch.
 - Containers and networks are never removed, and `docker system prune` is not
   offered. The panel acts only on the daemon its socket is connected to.
 - The image-removal and volume-removal POSTs require an active session, an

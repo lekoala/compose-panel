@@ -94,10 +94,13 @@ Removal follows the image-reclamation shape:
    result; a timeout or unconfirmed exit stops the loop and is never success.
 
 The global maintenance timeout is the budget of the whole volume-removal run,
-as it already is for selected image removal. The run is in memory, audited as
-counts, never scheduled and never replayed. The panel does not create volumes,
-inspect their contents, back them up, rename them, remove bind mounts or offer
-`docker volume prune`.
+as it already is for selected image removal. One run selects at most 64
+volumes. Because confirmation carries every identity, the review and removal
+forms use their own bounded 24 KiB allowance and the identity inspection read
+is capped at 24 KiB, both sized for a maximum batch rather than left unlimited.
+The run is in memory, audited as counts, never scheduled and never replayed.
+The panel does not create volumes, inspect their contents, back them up, rename
+them, remove bind mounts or offer `docker volume prune`.
 
 ## Consequences
 

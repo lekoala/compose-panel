@@ -11,6 +11,7 @@ import {
     isVolumeName,
     loadImageStorage,
     loadVolumeStorage,
+    MAX_VOLUME_INSPECT,
     parseStorageListing,
     readDesiredImageIds,
     readVolumeCreationTimes,
@@ -524,6 +525,23 @@ describe("volume creation identities", () => {
         expect(calls).toEqual([["volume", "inspect", "--format", "{{.Name}}#{{.CreatedAt}}", "demo_data", "other_data"]]);
         expect(result?.get("demo_data")).toBe(stamp);
         expect(result?.get("other_data")).toBe(stamp);
+    });
+
+    test("a maximum-size selection answer fits the capture bound", async () => {
+        const createdAt = `2026-12-22T12:00:00.${"1".repeat(38)}+01:00`;
+        const names = Array.from({ length: MAX_VOLUME_INSPECT }, (_, index) => `v${String(index).padStart(255, "0")}`);
+        const stdout = `${names.map((name) => `${name}#${createdAt}`).join("\n")}\n`;
+        let captureLimit = 0;
+        const result = await readVolumeCreationTimes(
+            async (_args, options) => {
+                captureLimit = options?.maxBytes ?? 0;
+                return ok(stdout);
+            },
+            names,
+            { timeoutMs: 1000 },
+        );
+        expect(result?.size).toBe(MAX_VOLUME_INSPECT);
+        expect(Buffer.byteLength(stdout)).toBeLessThan(captureLimit);
     });
 
     test("refuses malformed, incomplete or unexpected identities", async () => {

@@ -27,6 +27,7 @@ import {
     type ManagedSiteBackupTriggerState,
 } from "../src/managed-site-backup-trigger.ts";
 import { MAINTENANCE_PREVIEW_ARGV } from "../src/maintenance.ts";
+import { VOLUME_SELECTION_FORM_BYTES } from "../src/image-storage.ts";
 import { MANAGED_SITE_GATEWAY_CONFIG, MANAGED_SITE_OPCACHE_CONFIG, renderManagedSiteArtifacts } from "../src/managed-site-generate.ts";
 import type { SelfUpdater } from "../src/self-update.ts";
 import {
@@ -4841,6 +4842,59 @@ describe("Docker maintenance (ADR 0040)", () => {
         const view = app.maintenance.lastVolumeRemoval()!;
         expect(view.status).toBe("succeeded");
         expect(view.items[0]).toMatchObject({ name: "demo_data", project: "demo", outcome: "removed" });
+    });
+
+    test("accepts a maximum-size volume batch within its bounded form limit", async () => {
+        const createdAt = `2026-12-22T12:00:00.${"1".repeat(38)}+01:00`;
+        const names = Array.from({ length: 64 }, (_, index) => `v${String(index).padStart(255, "0")}`);
+        const listing = JSON.stringify({
+            Images: [],
+            Containers: [],
+            Volumes: names.map((name) => ({ Name: name, Driver: "local", Scope: "local", Links: "0", Size: "1MB", Labels: "" })),
+            BuildCache: [],
+        });
+        const calls: string[][] = [];
+        const app = appWith(async (args) => {
+            calls.push(args);
+            if (args[0] === "system") return { ...emptyOk, stdout: listing };
+            if (args[0] === "volume" && args[1] === "inspect") {
+                return {
+                    ...emptyOk,
+                    stdout: `${args
+                        .slice(4)
+                        .map((name) => `${name}#${createdAt}`)
+                        .join("\n")}\n`,
+                };
+            }
+            if (args[0] === "volume" && args[1] === "rm") return { ...emptyOk, stdout: args[2] ?? "" };
+            return emptyOk;
+        });
+        const session = await login(app);
+        const csrf = await csrfOf(app, session);
+
+        const reviewBody = new URLSearchParams();
+        reviewBody.set("csrf", csrf);
+        for (const name of names) reviewBody.append("volume", name);
+        expect(reviewBody.toString().length).toBeGreaterThan(8192);
+        expect(reviewBody.toString().length).toBeLessThan(VOLUME_SELECTION_FORM_BYTES);
+        const review = await postImage(app, session, "/server/volumes/review", { csrf, volume: names });
+        expect(review.status).toBe(200);
+
+        const identities = names.map((name) => `${name}#${createdAt}`);
+        const confirmationBody = new URLSearchParams();
+        confirmationBody.set("csrf", csrf);
+        for (const identity of identities) confirmationBody.append("volume", identity);
+        confirmationBody.set("confirm", "1");
+        expect(confirmationBody.toString().length).toBeGreaterThan(8192);
+        expect(confirmationBody.toString().length).toBeLessThan(VOLUME_SELECTION_FORM_BYTES);
+        const removed = await postImage(app, session, "/server/volumes/remove", { csrf, volume: identities, confirm: "1" });
+        expect(removed.status).toBe(303);
+        await until(() => app.maintenance.lastVolumeRemoval()?.status !== "running");
+        const view = app.maintenance.lastVolumeRemoval()!;
+        expect(view.status).toBe("succeeded");
+        expect(view.items).toHaveLength(64);
+        expect(view.items.every((item) => item.outcome === "removed")).toBe(true);
+        expect(calls.filter((args) => args[0] === "volume" && args[1] === "rm")).toHaveLength(64);
     });
 
     test("refuses a volume review selection that is in use or invalid and starts nothing", async () => {

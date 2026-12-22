@@ -78,7 +78,14 @@ import {
 } from "./host-maintenance.ts";
 import { IMAGE_BUILD_RECIPES } from "./image-catalog.ts";
 import { collectServerAddresses } from "./server-addresses.ts";
-import { isVolumeCreatedAt, isVolumeName, loadImageStorage, loadVolumeStorage, VOLUME_IDENTITY_SEPARATOR } from "./image-storage.ts";
+import {
+    isVolumeCreatedAt,
+    isVolumeName,
+    loadImageStorage,
+    loadVolumeStorage,
+    VOLUME_IDENTITY_SEPARATOR,
+    VOLUME_SELECTION_FORM_BYTES,
+} from "./image-storage.ts";
 import { isMaintenanceScope } from "./maintenance.ts";
 import { MaintenanceBusyError, StackBusyError, StackLocks } from "./locks.ts";
 import { listBackups, pruneBackups } from "./backups.ts";
@@ -1130,7 +1137,7 @@ export function createApp(options: AppOptions): App {
      */
     async function handleVolumeRemovalReview(request: Request, session: Session): Promise<Response> {
         const csrf = session.csrf;
-        const guard = await guardedForm(request, session, { back: "/server" });
+        const guard = await guardedForm(request, session, { back: "/server", maxBytes: VOLUME_SELECTION_FORM_BYTES });
         if (!guard.ok) return guard.response;
         const form = guard.form;
         const actor = clientKey(request, config);
@@ -1184,7 +1191,7 @@ export function createApp(options: AppOptions): App {
      * is revalidated inside the engine lock before its fixed Docker command.
      */
     async function handleVolumeRemovalStart(request: Request, session: Session): Promise<Response> {
-        const guard = await guardedForm(request, session, { back: "/server" });
+        const guard = await guardedForm(request, session, { back: "/server", maxBytes: VOLUME_SELECTION_FORM_BYTES });
         if (!guard.ok) return guard.response;
         const form = guard.form;
         const actor = clientKey(request, config);

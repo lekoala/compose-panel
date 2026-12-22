@@ -72,7 +72,7 @@ budgets; they are not feature switches, and no operator file needs them.
 | `COMPOSE_PANEL_AUDIT_RETAIN_FILES` | `31` | Period files kept. |
 | `COMPOSE_PANEL_AUDIT_MAX_FILE_BYTES` | 10 MiB | Size cap of one audit file. |
 | `COMPOSE_PANEL_AUDIT_MAX_READ_LINES` | `2000` | Lines rendered for one period. |
-| `COMPOSE_PANEL_MAX_BODY_BYTES` | 8 KiB | Maximum accepted request body. |
+| `COMPOSE_PANEL_MAX_BODY_BYTES` | 8 KiB | Default browser form body limit; editing and bounded batch routes use their own documented caps. |
 | `COMPOSE_PANEL_MAX_EDIT_BYTES` | 1 MiB | Maximum Compose or `.env` draft. |
 | `COMPOSE_PANEL_BACKUP_RETAIN` | `10` | Previous `compose.yaml`/`.env` copies kept per stack. |
 | `COMPOSE_PANEL_DOCKER_TIMEOUT_MS` | 5 s | General Docker command deadline. |
