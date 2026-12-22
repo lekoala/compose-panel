@@ -50,9 +50,10 @@ form and HTML hardening pass without adding a runtime dependency.
   fragments, and feature views live under `src/features/` instead of the shared
   chrome module.
 - Browser form POSTs behind the session gate share one tested guard prologue
-  for Origin, bounded body size, CSRF and session liveness; the route-guard
-  matrix pins every refusal order and proves refused requests make no Docker
-  call and leave the stacks directory unchanged.
+  for Origin, bounded body size, CSRF and session liveness. Route-guard tests
+  cover individual guard failures and two combined-failure cases, asserting the
+  expected statuses, no Docker calls, and unchanged non-audit files under the
+  stacks directory.
 - The managed-site form uses the structural Standard Schema contract through
   the framework adapter, redisplaying raw values with a top summary and inline
   field errors. Log snapshot rendering was hardened at the same time.
