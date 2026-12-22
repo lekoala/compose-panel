@@ -34,9 +34,16 @@ function normalizedFamily(value: string | number): "IPv4" | "IPv6" | null {
     return null;
 }
 
+function ipv6LinkLocal(address: string): boolean {
+    const firstHextet = address.toLowerCase().split("%", 1)[0]?.split(":", 1)[0] ?? "";
+    if (!/^[0-9a-f]{1,4}$/.test(firstHextet)) return false;
+    const value = Number.parseInt(firstHextet, 16);
+    return value >= 0xfe80 && value <= 0xfebf;
+}
+
 function ipv6Private(address: string): boolean {
     const lower = address.toLowerCase();
-    return lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd") || lower === "::1";
+    return ipv6LinkLocal(address) || lower.startsWith("fc") || lower.startsWith("fd") || lower === "::1";
 }
 
 function scopeOf(family: "IPv4" | "IPv6", address: string): ServerAddressScope {
@@ -60,7 +67,7 @@ export function collectServerAddresses(interfaces: NodeJS.Dict<NetworkInterfaceI
             const family = normalizedFamily(entry.family);
             if (!family || entry.internal) continue;
             const address = entry.address.trim();
-            if (!address || (family === "IPv6" && address.toLowerCase().startsWith("fe80:"))) continue;
+            if (!address || (family === "IPv6" && ipv6LinkLocal(address))) continue;
             const scope = scopeOf(family, address);
             const key = `${family}:${address}`;
             if (seen.has(key)) continue;

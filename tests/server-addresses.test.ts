@@ -35,6 +35,16 @@ describe("server address collection", () => {
         expect(addresses.find((entry) => entry.address === "100.64.1.2")?.scope).toBe("private");
     });
 
+    test("filters the full IPv6 link-local range, boundaries, uppercase forms and zone suffixes", () => {
+        const linkLocal = ["fe80::1", "fe81::1", "fe90::1", "febf::1", "FE80::1", "fe80::1%ens3"].map((address) =>
+            iface({ address, family: "IPv6" }),
+        );
+        const addresses = collectServerAddresses({
+            ens3: [...linkLocal, iface({ address: "fec0::1", family: "IPv6" }), iface({ address: "2001:db8::10", family: "IPv6" })],
+        });
+        expect(addresses.map((entry) => entry.address)).toEqual(["2001:db8::10", "fec0::1"]);
+    });
+
     test("deduplicates repeated addresses and accepts numeric families", () => {
         const addresses = collectServerAddresses({
             eth0: [iface({ address: "198.51.100.20", family: 4 })],
