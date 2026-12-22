@@ -1,7 +1,13 @@
 import { CONTAINER_CATEGORY_LABELS, type ClassifiedContainer } from "../../container-state.ts";
 import { documentHtml, infoTip, note, type NavigationOptions } from "../../html.ts";
-import type { ImageRemovalView, MaintenancePreviewView, MaintenanceView } from "../../host-maintenance.ts";
-import type { ImageStorageReport, ImageStorageState } from "../../image-storage.ts";
+import type { ImageRemovalView, MaintenancePreviewView, MaintenanceView, VolumeRemovalView } from "../../host-maintenance.ts";
+import type {
+    ImageStorageReport,
+    ImageStorageState,
+    VolumeStorageEntry,
+    VolumeStorageReport,
+    VolumeStorageState,
+} from "../../image-storage.ts";
 import {
     statDisplayName,
     type AttentionItem,
@@ -15,6 +21,8 @@ import {
 } from "../../insights.ts";
 import { MAINTENANCE_SCOPES, type MaintenanceScope } from "../../maintenance.ts";
 import { formatBytes, formatPercent } from "../../web/format.ts";
+import type { ImageBuildRecipe } from "../../image-catalog.ts";
+import type { ServerAddress } from "../../server-addresses.ts";
 import { EMPTY, h, type SafeHtml } from "../../framework/html.ts";
 
 const ATTENTION_LABELS: Record<AttentionReason, string> = {
@@ -158,6 +166,12 @@ const IMAGE_STATE_LABELS: Record<ImageStorageState, string> = {
     unknown: "Unknown",
 };
 
+const VOLUME_STATE_LABELS: Record<VolumeStorageState, string> = {
+    used: "In use",
+    unused: "Not in use",
+    unknown: "Unknown",
+};
+
 const IMAGE_REMOVAL_OUTCOMES: Record<string, string> = {
     removed: "Removed",
     skipped: "Skipped",
@@ -204,6 +218,37 @@ function imageTableHead(): SafeHtml {
     return h`<thead><tr><th></th><th>Image</th><th class="num">Size</th><th>Status</th></tr></thead>`;
 }
 
+function volumeRows(volumes: VolumeStorageReport): SafeHtml {
+    if (volumes.volumes.length === 0) return emptyRow(6, "No local volumes.");
+    return h`${volumes.volumes.map((entry) => volumeRow(entry))}`;
+}
+
+function volumeRow(entry: VolumeStorageEntry): SafeHtml {
+    const box = entry.removable
+        ? h`<input type="checkbox" name="volume" value="${entry.name}" aria-label="Select volume ${entry.name}">`
+        : "";
+    const kind = entry.anonymous ? "anonymous" : "named";
+    const project = entry.project ? h`<span>${entry.project}</span>` : h`<span class="muted">—</span>`;
+    return h`<tr><td>${box}</td><td><code>${entry.name}</code><div class="muted">${kind} · ${entry.driver || "unknown driver"}</div></td><td>${project}</td><td class="num">${bytesText(entry.sizeBytes)}</td><td>${entry.links === null ? h`<span class="muted">—</span>` : entry.links}</td><td>${VOLUME_STATE_LABELS[entry.state]}</td></tr>`;
+}
+
+function volumeStorageSummary(report: VolumeStorageReport): SafeHtml {
+    const states: VolumeStorageState[] = ["used", "unused", "unknown"];
+    return h`<div class="stats" aria-label="Docker volumes">${states.map((state) => {
+        const count = report.summary[state];
+        return h`<div class="stat"><span class="stat-value">${bytesText(count.bytes)}</span><span class="stat-label">${VOLUME_STATE_LABELS[state]} (${count.count})</span></div>`;
+    })}</div>`;
+}
+
+function volumeSection(report: VolumeStorageReport, csrf: string, running: boolean): SafeHtml {
+    const table = h`<div class="table-wrap"><table class="table"><thead><tr><th></th><th>Volume</th><th>Stack</th><th class="num">Size</th><th class="num">Containers</th><th>Status</th></tr></thead><tbody>${volumeRows(report)}</tbody></table></div>`;
+    const removal =
+        report.removableNames.length > 0
+            ? h`<form method="post" action="/server/volumes/review" class="form"><input type="hidden" name="csrf" value="${csrf}">${table}<p class="muted">Only volumes Docker reports as not in use can be selected. They are not preselected: removing one deletes its data permanently. The review step shows the exact list before anything is removed.</p><button type="submit" class="btn" data-busy-label="Checking…"${running ? h` disabled` : ""}>Review selected volumes</button></form>`
+            : table;
+    return h`<h3>Volumes</h3>${volumeStorageSummary(report)}${note("warn", "“Not in use” only means no container references the volume right now. It can still contain the only copy of important data.")}${removal}`;
+}
+
 function estimateBlock(view: MaintenancePreviewView | null, csrf: string, running: boolean): SafeHtml {
     const href = "/server?estimate=1#maintenance";
     if (view === null) return h`<p><a class="btn" href="${href}">Inspect Docker storage</a></p>`;
@@ -223,12 +268,31 @@ function estimateBlock(view: MaintenancePreviewView | null, csrf: string, runnin
         reclaimable.count > 0
             ? h`<form method="post" action="/server/images/review" class="form"><input type="hidden" name="csrf" value="${csrf}">${table}<p class="muted">Reclaimable images are preselected. The review step shows the exact list and cumulative image size before anything is removed.</p><button type="submit" class="btn" data-busy-label="Checking…"${running ? h` disabled` : ""}>Review removal</button></form>`
             : table;
-    return h`<div class="table-wrap"><table class="table"><thead><tr><th>Scope</th><th>Estimated items</th><th class="num">Estimated space</th></tr></thead><tbody><tr><td>${MAINTENANCE_CARDS["build-cache"].title}</td><td>${build.count}</td><td class="num">${buildSpace}</td></tr></tbody></table></div><p class="muted">Estimated${readAt} from Docker's rounded disk usage figures. Actual results can differ. · <a href="${href}">Inspect again</a></p><h3>Local images</h3>${imageStorageSummary(images)}${warning}${imageSection}`;
+    return h`<div class="table-wrap"><table class="table"><thead><tr><th>Scope</th><th>Estimated items</th><th class="num">Estimated space</th></tr></thead><tbody><tr><td>${MAINTENANCE_CARDS["build-cache"].title}</td><td>${build.count}</td><td class="num">${buildSpace}</td></tr></tbody></table></div><p class="muted">Estimated${readAt} from Docker's rounded disk usage figures. Actual results can differ. · <a href="${href}">Inspect again</a></p><h3>Local images</h3>${imageStorageSummary(images)}${warning}${imageSection}${volumeSection(view.preview.volumes, csrf, running)}`;
 }
 
 export interface ServerImageReview {
     items: { id: string; references: string[] }[];
     bytes: number | null;
+}
+
+export interface ServerVolumeReview {
+    items: { name: string; project: string | null }[];
+    bytes: number | null;
+}
+
+function volumeReviewBlock(review: ServerVolumeReview, csrf: string): SafeHtml {
+    const count = review.items.length;
+    const plural = count === 1 ? "volume" : "volumes";
+    const size = review.bytes === null ? "cumulative size unknown" : `${formatBytes(review.bytes)} cumulative size`;
+    const names = h`${review.items.map((item) => {
+        const project = item.project ? h` <span class="muted">stack ${item.project}</span>` : "";
+        return h`<li><code>${item.name}</code>${project}</li>`;
+    })}`;
+    return h`<section class="card" id="volume-review"><h2>Confirm volume removal</h2>${note(
+        "warn",
+        "Removing a volume permanently deletes its data. Docker removes these exact names only after a fresh check that no container uses them; nothing is forced and there is no backup.",
+    )}<p><strong>${count}</strong> ${plural} selected · ${size}</p><ul>${names}</ul><form method="post" action="/server/volumes/remove" class="form inline-form"><input type="hidden" name="csrf" value="${csrf}">${review.items.map((item) => h`<input type="hidden" name="volume" value="${item.name}">`)}<input type="hidden" name="confirm" value="1"><button type="submit" class="btn btn-danger" data-busy-label="Starting…">Remove ${count} ${plural}</button></form><p class="muted"><a href="/server?estimate=1#maintenance">Cancel and inspect again</a></p></section>`;
 }
 
 function imageReviewBlock(review: ServerImageReview, csrf: string): SafeHtml {
@@ -272,6 +336,61 @@ ${note("info", `Image removal: removing ${view.selectedCount} selected ${plural}
     return h`${note(kind, text)}<p class="muted">Started ${timeTag(view.startedAt)}${view.endedAt === null ? "" : h` · ended ${timeTag(view.endedAt)}`}</p><form method="get" action="/server"><button type="submit" class="btn btn-quiet">Refresh status</button></form>${table}`;
 }
 
+function copyButton(value: string, label = "Copy"): SafeHtml {
+    return h`<button type="button" class="btn btn-quiet copy-button" data-copy="${value}" hidden>${label}</button>`;
+}
+
+function serverAddressRows(addresses: ServerAddress[]): SafeHtml {
+    return h`${addresses.map(
+        (entry) =>
+            h`<tr><td><code>${entry.address}</code></td><td>${entry.family}</td><td><code>${entry.interfaceName}</code></td><td>${entry.scope}</td><td><input class="copy-value" readonly value="${entry.address}" aria-label="${entry.family} address ${entry.address}">${copyButton(entry.address)}</td></tr>`,
+    )}`;
+}
+
+function serverAddressCard(addresses: ServerAddress[]): SafeHtml {
+    const table =
+        addresses.length === 0
+            ? h`<p class="muted">No non-loopback address was found in the panel network namespace.</p>`
+            : h`<div class="table-wrap"><table class="table"><thead><tr><th>Address</th><th>Family</th><th>Interface</th><th>Scope</th><th>Copy</th></tr></thead><tbody>${serverAddressRows(addresses)}</tbody></table></div>`;
+    return h`<section class="card"><h2>Server addresses${infoTip("Read from the network namespace of the panel. With the documented host-network deployment, these are the host interfaces; virtual Docker bridges are hidden.")}</h2>${table}<p class="muted">Select the address field manually when JavaScript or clipboard access is unavailable.</p></section>`;
+}
+
+function recipeBlock(recipe: ImageBuildRecipe): SafeHtml {
+    const source = recipe.sourceUrl.startsWith("https://") ? recipe.sourceUrl : "#";
+    return h`<details class="image-recipe" id="recipe-${recipe.id}"><summary><strong>${recipe.label}</strong> <span class="muted">builds <code>${recipe.image}</code></span></summary><p>${recipe.summary}</p><ul>${recipe.notes.map((text) => h`<li>${text}</li>`)}</ul><div class="copy-toolbar">${copyButton(recipe.script, "Copy build script")}</div><pre class="output">${recipe.script}</pre><h4>Verify</h4><div class="copy-toolbar">${copyButton(recipe.verify, "Copy verification")}</div><pre class="output">${recipe.verify}</pre><p class="muted">Source: <a href="${source}" rel="noopener noreferrer">${recipe.sourceUrl}</a></p></details>`;
+}
+
+function imageCatalogCard(recipes: readonly ImageBuildRecipe[]): SafeHtml {
+    return h`<section class="card" id="image-catalog"><h2>Local image build catalog${infoTip("Reviewed build scripts kept in the panel source. They are shown and copied here, never executed by the panel.")}</h2><p class="muted">Choose a recipe, copy its script and run it in an SSH session on the Docker host. The resulting local image can then be referenced by a Compose stack. A recipe is shell code: review the current upstream source before running it.</p>${recipes.map(recipeBlock)}</section>`;
+}
+
+function volumeRemovalStatus(view: VolumeRemovalView): SafeHtml {
+    const plural = view.selectedCount === 1 ? "volume" : "volumes";
+    if (view.status === "running") {
+        return h`<div data-maintenance-wait="/server/maintenance/status" data-started-at="${view.startedAt}">
+${note("info", `Volume removal: removing ${view.selectedCount} selected ${plural}.`)}
+<p class="muted">Started ${timeTag(view.startedAt)}<span data-maintenance-elapsed></span>. <span data-maintenance-hint data-live-text="This page shows the outcome when it ends." data-signed-out-text="Your session ended: sign in again to see the outcome.">Reload to see the outcome.</span></p>
+<form method="get" action="/server#maintenance"><button type="submit" class="btn btn-quiet">Refresh status</button></form>
+</div>`;
+    }
+    const kind = view.status === "succeeded" ? "success" : view.status === "failed" ? "error" : "warn";
+    const text =
+        view.status === "succeeded"
+            ? `Volume removal finished for ${view.selectedCount} selected ${plural}.`
+            : view.status === "failed"
+              ? "Volume removal failed before a definite result."
+              : "The volume removal outcome is unknown because Docker did not confirm every command. Check the volume list before retrying.";
+    const rows = h`${view.items.map((item) => {
+        const name = item.name || "unknown";
+        return h`<tr><td><code>${name}</code></td><td>${item.project ?? ""}</td><td>${IMAGE_REMOVAL_OUTCOMES[item.outcome] ?? item.outcome}</td><td>${item.detail ?? ""}</td></tr>`;
+    })}`;
+    const table =
+        view.items.length === 0
+            ? ""
+            : h`<div class="table-wrap"><table class="table"><thead><tr><th>Volume</th><th>Stack</th><th>Result</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    return h`${note(kind, text)}<p class="muted">Started ${timeTag(view.startedAt)}${view.endedAt === null ? "" : h` · ended ${timeTag(view.endedAt)}`}</p><form method="get" action="/server"><button type="submit" class="btn btn-quiet">Refresh status</button></form>${table}`;
+}
+
 export interface ServerPageOptions {
     csrf: string;
     access?: string;
@@ -279,6 +398,8 @@ export interface ServerPageOptions {
     timezone?: string;
     nav?: NavigationOptions;
     insights: Insights;
+    serverAddresses: ServerAddress[];
+    imageRecipes: readonly ImageBuildRecipe[];
     /** Disk usage when requested with ?disk=1; null shows the on-demand link. */
     disk: DiskUsage | null;
     /**
@@ -288,10 +409,13 @@ export interface ServerPageOptions {
     maintenance: {
         last: MaintenanceView | null;
         imagesLast: ImageRemovalView | null;
+        volumesLast: VolumeRemovalView | null;
         preview: MaintenancePreviewView | null;
     };
     /** Confirmation step before an explicit image removal (ADR 0064). */
     imageReview?: ServerImageReview | null;
+    /** Confirmation step before an explicit volume removal. */
+    volumeReview?: ServerVolumeReview | null;
 }
 
 /**
@@ -332,7 +456,8 @@ export function serverPage(options: ServerPageOptions): SafeHtml {
 
     const last = options.maintenance.last;
     const imagesLast = options.maintenance.imagesLast;
-    const running = last?.status === "running" || imagesLast?.status === "running";
+    const volumesLast = options.maintenance.volumesLast;
+    const running = last?.status === "running" || imagesLast?.status === "running" || volumesLast?.status === "running";
     let status: SafeHtml = h`<p class="muted">No maintenance has run since the panel started.</p>`;
     if (last) {
         const card = MAINTENANCE_CARDS[last.scope];
@@ -362,10 +487,15 @@ ${note("info", `${card.title}: pruning is running.`)}
         return h`<details class="confirm"><summary><span class="btn btn-danger">${card.button}</span></summary><div class="confirm-panel">${note("warn", card.warning)}<form method="post" action="/server/maintenance" class="form inline-form"><input type="hidden" name="csrf" value="${options.csrf}"><input type="hidden" name="scope" value="${scope}"><input type="hidden" name="confirm" value="1"><button type="submit" class="btn btn-danger" data-busy-label="Starting…"${running ? h` disabled` : ""}>${card.confirm}</button></form></div></details>`;
     })}`;
     const imageStatus = imagesLast ? imageRemovalStatus(imagesLast) : "";
-    const maintenanceCard = h`<section class="card" id="maintenance"><h2>Docker maintenance${infoTip("The build-cache prune is fixed; images are removed only after you select and review exact Docker IDs. Volumes are never removed and nothing runs on a schedule.")}</h2><p class="muted">Prune the build cache or remove selected local images on the engine this panel is connected to. Running and stopped containers keep their images; volumes are never removed. The build cache is limited to data older than 7 days, and a run keeps running if you close the page.</p>${estimateBlock(options.maintenance.preview, options.csrf, running)}${status}${imageStatus}<div class="op-list">${forms}</div></section>`;
-    const reviewCard = options.imageReview ? imageReviewBlock(options.imageReview, options.csrf) : "";
+    const volumeStatus = volumesLast ? volumeRemovalStatus(volumesLast) : "";
+    const maintenanceCard = h`<section class="card" id="maintenance"><h2>Docker maintenance${infoTip("The build-cache prune is fixed; images and volumes are removed only after you select and review exact entries. Nothing runs on a schedule.")}</h2><p class="muted">Prune the build cache, remove selected local images, or remove selected unused local volumes on the engine this panel is connected to. Running and stopped containers keep their images; a volume can only be selected while Docker reports it unused. The build cache is limited to data older than 7 days, and a run keeps running if you close the page.</p>${estimateBlock(options.maintenance.preview, options.csrf, running)}${status}${imageStatus}${volumeStatus}<div class="op-list">${forms}</div></section>`;
+    const reviewCard = options.imageReview
+        ? imageReviewBlock(options.imageReview, options.csrf)
+        : options.volumeReview
+          ? volumeReviewBlock(options.volumeReview, options.csrf)
+          : "";
 
-    const body = h`<p class="crumbs"><a href="/">← All stacks</a></p><div class="page-head"><h1>Server${infoTip("Only what Docker reports. Server load, uptime, filesystems and system updates are not shown.")}</h1></div><div class="server-toolbar" data-server-live data-server-stats="/server/stats" data-live-interval="15000"><label class="live-toggle"><input type="checkbox" id="server-live"> Live (every 15 s)</label><span class="muted">Updated <time id="live-read-at" datetime="${new Date(insights.readAt).toISOString()}" data-local-time="full">${new Date(insights.readAt).toISOString().slice(0, 19).replace("T", " ")} UTC</time></span><span id="server-live-status" class="muted" role="status" aria-live="polite"></span><a class="btn btn-quiet" href="/server">Refresh</a></div><p class="lead">What runs on this Docker engine and what it uses.</p>${insights.notes.map((text) => note("warn", text))}${engineCard}${topCard}${stacksCard}${attentionCard}${diskSection}${reviewCard}${maintenanceCard}`;
+    const body = h`<p class="crumbs"><a href="/">← All stacks</a></p><div class="page-head"><h1>Server${infoTip("Only what Docker reports. Server load, uptime, filesystems and system updates are not shown.")}</h1></div><div class="server-toolbar" data-server-live data-server-stats="/server/stats" data-live-interval="15000"><label class="live-toggle"><input type="checkbox" id="server-live"> Live (every 15 s)</label><span class="muted">Updated <time id="live-read-at" datetime="${new Date(insights.readAt).toISOString()}" data-local-time="full">${new Date(insights.readAt).toISOString().slice(0, 19).replace("T", " ")} UTC</time></span><span id="server-live-status" class="muted" role="status" aria-live="polite"></span><a class="btn btn-quiet" href="/server">Refresh</a></div><p class="lead">What runs on this Docker engine and what it uses.</p>${insights.notes.map((text) => note("warn", text))}${serverAddressCard(options.serverAddresses)}${engineCard}${topCard}${stacksCard}${attentionCard}${diskSection}${imageCatalogCard(options.imageRecipes)}${reviewCard}${maintenanceCard}`;
     return documentHtml("Server", body, {
         logoutCsrf: options.csrf,
         access: options.access,

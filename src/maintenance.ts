@@ -7,8 +7,10 @@ import { parseHumanBytes } from "./insights.ts";
  * The browser only ever names the build-cache scope. Images are no longer
  * removed by an opaque `image prune`: `image-storage.ts` classifies each local
  * image and the operator selects explicit Docker IDs, revalidated at removal
- * time. Volumes are never pruned, and `docker system prune` is deliberately
- * not offered because it would also remove stopped containers and networks.
+ * time. Volumes are never pruned in bulk (exact unused local volume removal
+ * is the separate reviewed flow of ADR 0068), and `docker system prune` is
+ * deliberately not offered because it would also remove stopped containers
+ * and networks.
  */
 export const MAINTENANCE_SCOPES = ["build-cache"] as const;
 export type MaintenanceScope = (typeof MAINTENANCE_SCOPES)[number];

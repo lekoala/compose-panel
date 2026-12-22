@@ -3,7 +3,9 @@
 Status: accepted. Image scopes are amended by
 [ADR 0064](0064-explicit-image-reclamation.md): images are selected and removed
 by immutable ID after classification and review; the build-cache prune is
-unchanged. (2026-11-20).
+unchanged. (2026-11-20). Unused local volumes may be removed only by the
+explicit exact-name flow in [ADR 0068](0068-server-resources-and-image-build-recipes.md);
+there is still no bulk volume prune.
 
 ## Context
 
@@ -28,7 +30,8 @@ runs server-side, survives a closed tab, is bounded by a timeout and an output
 cap, and is never replayed; its outcome is shown on the next page load. A
 timeout or an exit Docker did not confirm is unknown, never success.
 
-Volumes, containers and networks are never removed, and `docker system prune`
+Containers and networks are never removed, volumes are never pruned in bulk
+(exact unused local volume removal is amended by ADR 0068), and `docker system prune`
 is not offered. The panel only acts on the daemon its socket reaches, never on
 a separate runner or a Docker-in-Docker daemon.
 
@@ -78,7 +81,8 @@ JavaScript, the Refresh status button does the same by hand.
   process matters.
 - Docker applies its own notion of image age, so a recently pulled older image
   can be kept longer than expected — slower reclaim, but never overreach.
-- Different filters, volume cleanup and `system prune` remain host work.
+- Different filters, bulk volume cleanup and `system prune` remain host work; exact
+unused local volume removal is bounded by ADR 0068.
 
 ## Verification and rollback
 

@@ -670,7 +670,20 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
 - The optional Live refresh polls `GET /server/stats` (authenticated, `no-store`, JSON) which reads only the container list and `docker stats` — never `docker info` and never `docker system df`. Polling is client-side, sequential, paused while the tab is hidden and stopped on `401`; the server starts no background collection.
 - Stack aggregation reuses the strict ADR 0014 classification: external and standalone containers are visible but never added to a managed stack on a name resemblance. A stack's CPU is a cumulative figure that may exceed 100 %, network/block I/O are cumulative counters (not rates), and disk usage is Docker-managed storage only — not total host disk usage.
 
-## Docker storage maintenance (ADR 0040, amended by ADR 0064)
+## Server addresses and image build recipes (ADR 0068)
+
+- Server addresses come only from `os.networkInterfaces()` in the panel
+  process. The page makes no outbound IP lookup, DNS query, host command or
+  reachability probe. Interface values are untrusted display data and pass the
+  same HTML escaping as every dynamic value; clipboard copy is progressive
+  JavaScript, with the selectable field remaining the no-JavaScript path.
+- Image build recipes are constants reviewed in source control. They are
+  rendered as escaped text and copied only as text. The panel has no route or
+  runner that executes them, accepts a script, writes one, substitutes
+  parameters or fetches a remote catalog. Running one remains an explicit
+  operator action in an SSH session outside the panel.
+
+## Docker storage maintenance (ADR 0040, amended by ADR 0064 and ADR 0068)
 - Available to the authenticated administrator like any other mutation; no
   feature flag. The card and the routes are always present, but nothing runs
   without an explicit authorized POST. No Docker call is made on page load
@@ -693,11 +706,12 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
   reference or an unresolved rollback tag makes the relevant set incomplete and
   all otherwise-eligible images Unknown. A short ID is display-only. Every
   decision and Docker command uses one canonical `sha256:<64 hex>` identity.
-- The browser only names the fixed `build-cache` scope or canonical image IDs
-  selected from the reviewed listing. The server rebuilds every argument array,
-  with a hard-coded one-week age floor for the build cache, the fixed `docker`
-  executable and no shell. No filter, amount, label or arbitrary image reference
-  from a request reaches the command line.
+- The browser only names the fixed `build-cache` scope, canonical image IDs or
+  exact volume names selected from the reviewed listing. The server rebuilds
+  every argument array, with a hard-coded one-week age floor for the build
+  cache, the fixed `docker` executable and no shell. No filter, amount, label,
+  arbitrary image reference or volume option from a request reaches the command
+  line.
 - The build-cache scope runs with `BUILDX_BUILDER=default`, so a host that has
   Buildx installed cannot be redirected to a remote BuildKit builder through
   the inherited environment or the current builder selection. The default
@@ -710,11 +724,20 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
   classification is skipped without a Docker call. `--no-prune` is mandatory so
   untagged parent images are not removed implicitly, and `--force` is never
   passed. A Docker refusal is a per-image **Refused** result.
-- Volumes, containers and networks are never removed, and `docker system prune`
-  is not offered. The panel acts only on the daemon its socket is connected to.
-- The image-removal POST requires an active session, an allowed Origin, a
-  matching CSRF token, no pending self-update and no active stack mutation. The
-  engine is reserved synchronously before the redirect, so a double submit
+- Volume removal posts exact names to a confirmation step that reclassifies
+  them and shows each name before removal. A selectable volume must currently
+  have zero Docker container references, driver `local`, scope `local` and a
+  name accepted by the panel's conservative local-name grammar; entries are
+  never preselected because removal deletes data. Immediately before each
+  `docker volume rm <name>`, the panel reads the inventory again and the name
+  passed to Docker comes from the fresh listing, never from the request. A
+  missing, used, non-local or invalid entry is skipped without a Docker call.
+  `--force` and `docker volume prune` are never passed.
+- Containers and networks are never removed, and `docker system prune` is not
+  offered. The panel acts only on the daemon its socket is connected to.
+- The image-removal and volume-removal POSTs require an active session, an
+  allowed Origin, a matching CSRF token, no pending self-update and no active
+  stack mutation. The engine is reserved synchronously before the redirect, so a double submit
   cannot start two runs. The build-cache POST additionally requires its
   confirmation field.
 - `StackLocks` makes maintenance mutually exclusive with every stack mutation
@@ -723,12 +746,12 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
   is refused while a run is active.
 - One run is server-side and bounded by `COMPOSE_PANEL_MAINTENANCE_TIMEOUT_MS`.
   For image removal that is one global budget propagated to the listing and
-  every declared/protected resolution; each Docker command gets the remaining
-  time capped by its own timeout and none starts once the deadline passes.
-  Reaching it marks remaining selected images **Skipped** and the run
-  **Unknown**. Unprocessed, skipped, refused, removed and unknown outcomes are
-  reported per selected image; the engine lock is kept only on an unconfirmed
-  exit. Nothing is replayed after a crash.
+  every declared/protected resolution; volume removal revalidates only the
+  volume inventory. Each Docker command gets the remaining time capped by its
+  own timeout and none starts once the deadline passes. Reaching it marks remaining selected entries **Skipped**
+  and the run **Unknown**. Unprocessed, skipped, refused, removed and unknown
+  outcomes are reported per selected entry; the engine lock is kept only on an
+  unconfirmed exit. Nothing is replayed after a crash.
 - The audit line records counts, action, status and exit code, never command
   output. Reclaimed size stays best effort: an unparsed or truncated summary is
   unknown, never zero.

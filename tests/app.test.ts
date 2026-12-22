@@ -4772,6 +4772,90 @@ describe("Docker maintenance (ADR 0040)", () => {
         expect((await postImage(app, session, "/server/images/remove", { csrf, image: OLD_ID })).status).toBe(400);
         expect(app.maintenance.lastImageRemoval()).toBeNull();
     });
+
+    const VOLUME_LISTING = JSON.stringify({
+        Images: [],
+        Containers: [],
+        Volumes: [
+            {
+                Name: "demo_data",
+                Driver: "local",
+                Scope: "local",
+                Links: "0",
+                Size: "100MB",
+                Labels: "com.docker.compose.project=demo,com.docker.compose.volume=data",
+            },
+            {
+                Name: "used_data",
+                Driver: "local",
+                Scope: "local",
+                Links: "1",
+                Size: "50MB",
+                Labels: "com.docker.compose.project=demo,com.docker.compose.volume=used",
+            },
+        ],
+        BuildCache: [],
+    });
+
+    test("lists volumes, reviews exact names and removes only a selected unused local volume", async () => {
+        const calls: string[][] = [];
+        const app = appWith(async (args) => {
+            calls.push(args);
+            if (args[0] === "system") return { ...emptyOk, stdout: VOLUME_LISTING };
+            if (args[0] === "volume" && args[1] === "rm") return { ...emptyOk, stdout: "demo_data" };
+            return emptyOk;
+        });
+        const session = await login(app);
+        const csrf = await csrfOf(app, session);
+
+        const page = await (await authed(app, "/server?estimate=1", session)).text();
+        expect(page).toContain('action="/server/volumes/review"');
+        const volumeForm = page.slice(
+            page.indexOf('action="/server/volumes/review"'),
+            page.indexOf("</form>", page.indexOf('action="/server/volumes/review"')),
+        );
+        expect(volumeForm).toContain('name="csrf"');
+        expect(page).toContain('name="volume" value="demo_data"');
+        expect(page).toContain("demo_data");
+        expect(page).toContain("used_data");
+        // Volumes are destructive and are never preselected.
+        expect(page).not.toContain('name="volume" value="demo_data" checked');
+        expect(page).not.toContain('name="volume" value="used_data"');
+
+        const review = await postImage(app, session, "/server/volumes/review", { csrf, volume: "demo_data" });
+        expect(review.status).toBe(200);
+        const reviewHtml = await review.text();
+        expect(reviewHtml).toContain('action="/server/volumes/remove"');
+        expect(reviewHtml).toContain('name="volume" value="demo_data"');
+        expect(calls.some((args) => args[0] === "volume")).toBe(false);
+
+        const removed = await postImage(app, session, "/server/volumes/remove", { csrf, volume: "demo_data", confirm: "1" });
+        expect(removed.status).toBe(303);
+        expect(removed.headers.get("location")).toBe("/server?estimate=1#maintenance");
+        await until(() => app.maintenance.lastVolumeRemoval()?.status !== "running");
+        expect(calls).toContainEqual(["volume", "rm", "demo_data"]);
+        expect(calls.some((args) => args.includes("--force") || args.includes("-f"))).toBe(false);
+        expect(calls.some((args) => args[2] === "used_data")).toBe(false);
+        const view = app.maintenance.lastVolumeRemoval()!;
+        expect(view.status).toBe("succeeded");
+        expect(view.items[0]).toMatchObject({ name: "demo_data", project: "demo", outcome: "removed" });
+    });
+
+    test("refuses a volume review selection that is in use or invalid and starts nothing", async () => {
+        const calls: string[][] = [];
+        const app = appWith(async (args) => {
+            calls.push(args);
+            if (args[0] === "system") return { ...emptyOk, stdout: VOLUME_LISTING };
+            return emptyOk;
+        });
+        const session = await login(app);
+        const csrf = await csrfOf(app, session);
+        expect((await postImage(app, session, "/server/volumes/review", { csrf, volume: "used_data" })).status).toBe(409);
+        expect((await postImage(app, session, "/server/volumes/review", { csrf, volume: "bad/name" })).status).toBe(400);
+        expect((await postImage(app, session, "/server/volumes/remove", { csrf, volume: "demo_data" })).status).toBe(400);
+        expect(calls.some((args) => args[0] === "volume")).toBe(false);
+        expect(app.maintenance.lastVolumeRemoval()).toBeNull();
+    });
 });
 
 describe("self-update (ADR 0018)", () => {

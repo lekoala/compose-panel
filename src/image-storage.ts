@@ -60,6 +60,32 @@ export interface ImageStorageCount {
     bytes: number | null;
 }
 
+export type VolumeStorageState = "used" | "unused" | "unknown";
+
+export interface VolumeListingRow {
+    name: string;
+    driver: string;
+    scope: string;
+    /** Number of containers using the volume; null when Docker's count is unreadable. */
+    links: number | null;
+    sizeBytes: number | null;
+    /** Compose project label when present and readable. */
+    project: string | null;
+    anonymous: boolean;
+}
+
+export interface VolumeStorageEntry extends VolumeListingRow {
+    state: VolumeStorageState;
+    /** True only for an unused local volume whose exact name is safe to pass back to Docker. */
+    removable: boolean;
+}
+
+export interface VolumeStorageReport {
+    volumes: VolumeStorageEntry[];
+    summary: Record<VolumeStorageState, ImageStorageCount>;
+    removableNames: string[];
+}
+
 export interface ImageStorageReport {
     images: ImageStorageEntry[];
     summary: Record<ImageStorageState, ImageStorageCount>;
@@ -69,9 +95,15 @@ export interface ImageStorageReport {
     desiredComplete: boolean;
 }
 
+export interface VolumeStorageResult {
+    volumes: VolumeStorageReport;
+    failure: "unavailable" | "slow" | "invalid" | null;
+}
+
 export interface ImageStorageResult {
     buildCache: ScopeEstimate;
     images: ImageStorageReport;
+    volumes: VolumeStorageReport;
     failure: "unavailable" | "slow" | "invalid" | null;
 }
 
@@ -133,10 +165,46 @@ function isProtected(repository: string, tag: string): boolean {
 
 export interface StorageListing {
     rows: ImageListingRow[];
+    volumes: VolumeListingRow[];
     buildCache: ScopeEstimate;
 }
 
-/** Parse `docker system df -v --format '{{json .}}'` into image rows and a build-cache estimate. */
+const VOLUME_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,255}$/;
+
+export function isVolumeName(value: string): boolean {
+    return VOLUME_NAME.test(value);
+}
+
+function linksReferenced(value: unknown): number | null {
+    const raw = text(value).trim();
+    if (!/^\d+$/.test(raw)) return null;
+    return Number(raw);
+}
+
+function labelMap(value: string): Map<string, string> {
+    const labels = new Map<string, string>();
+    for (const part of value.split(",")) {
+        const index = part.indexOf("=");
+        if (index <= 0) continue;
+        labels.set(part.slice(0, index), part.slice(index + 1));
+    }
+    return labels;
+}
+
+function parseVolumeRow(entry: Record<string, unknown>): VolumeListingRow {
+    const labels = labelMap(text(entry.Labels));
+    return {
+        name: text(entry.Name),
+        driver: text(entry.Driver),
+        scope: text(entry.Scope),
+        links: linksReferenced(entry.Links),
+        sizeBytes: parseHumanBytes(text(entry.Size)),
+        project: labels.get("com.docker.compose.project") || null,
+        anonymous: labels.has("com.docker.volume.anonymous"),
+    };
+}
+
+/** Parse `docker system df -v --format '{{json .}}'` into image rows, volumes and a build-cache estimate. */
 export function parseStorageListing(stdout: string, now: number): StorageListing {
     let parsed: unknown;
     try {
@@ -156,6 +224,8 @@ export function parseStorageListing(stdout: string, now: number): StorageListing
             uniqueBytes: parseHumanBytes(text(image.UniqueSize)),
         });
     }
+    const volumes: VolumeListingRow[] = [];
+    for (const entry of list(listing.Volumes)) volumes.push(parseVolumeRow(entry));
     const buildCache: ScopeEstimate = emptyCount();
     for (const entry of list(listing.BuildCache)) {
         if (text(entry.InUse) === "true" || text(entry.Shared) === "true") continue;
@@ -163,7 +233,7 @@ export function parseStorageListing(stdout: string, now: number): StorageListing
         if (time === null || now - time < MIN_AGE_MS) continue;
         addCount(buildCache, parseHumanBytes(text(entry.Size)));
     }
-    return { rows, buildCache };
+    return { rows, volumes, buildCache };
 }
 
 /**
@@ -232,6 +302,27 @@ export function classifyImages(
     };
     images.sort((a, b) => order[a.state] - order[b.state] || (a.references[0] ?? "").localeCompare(b.references[0] ?? ""));
     return { images, summary, reclaimableIds, desiredComplete };
+}
+
+/** Classify volumes by Docker's current container reference count only. Unused means unused right now, never unimportant. */
+export function classifyVolumes(rows: VolumeListingRow[]): VolumeStorageReport {
+    const summary: Record<VolumeStorageState, ImageStorageCount> = {
+        used: emptyCount(),
+        unused: emptyCount(),
+        unknown: emptyCount(),
+    };
+    const volumes: VolumeStorageEntry[] = [];
+    const removableNames: string[] = [];
+    for (const row of rows) {
+        const state: VolumeStorageState = row.links === null ? "unknown" : row.links > 0 ? "used" : "unused";
+        const removable = state === "unused" && row.driver === "local" && row.scope === "local" && isVolumeName(row.name);
+        addCount(summary[state], row.sizeBytes);
+        if (removable) removableNames.push(row.name);
+        volumes.push({ ...row, state, removable });
+    }
+    const order: Record<VolumeStorageState, number> = { used: 0, unused: 1, unknown: 2 };
+    volumes.sort((a, b) => order[a.state] - order[b.state] || a.name.localeCompare(b.name));
+    return { volumes, summary, removableNames };
 }
 
 export interface ResolutionBudget {
@@ -404,6 +495,43 @@ async function readProtectedImageIds(
     }
 }
 
+export interface VolumeStorageDependencies {
+    runner: DockerRunner;
+    timeoutMs: number;
+    maxBytes: number;
+    /** Shared deadline for the listing read. */
+    deadline?: number;
+}
+
+/**
+ * Read only the volume portion of Docker's detailed storage listing. Volume
+ * removal revalidation uses this lighter read: unlike image classification it
+ * does not need every stack's effective Compose configuration.
+ */
+export async function loadVolumeStorage(deps: VolumeStorageDependencies, now: number = Date.now()): Promise<VolumeStorageResult> {
+    const failure = (code: "unavailable" | "slow" | "invalid"): VolumeStorageResult => ({ volumes: classifyVolumes([]), failure: code });
+    const budget: ResolutionBudget = { deadline: deps.deadline, timeoutMs: deps.timeoutMs };
+    if (expired(budget)) return failure("slow");
+    let result;
+    try {
+        result = await deps.runner(MAINTENANCE_PREVIEW_ARGV, {
+            timeoutMs: callTimeout(budget) ?? deps.timeoutMs,
+            maxBytes: deps.maxBytes,
+            env: { ...composeEnvironment(), BUILDX_BUILDER: "default" },
+        });
+    } catch {
+        return failure("unavailable");
+    }
+    if (result.timedOut) return failure("slow");
+    if (result.code !== 0 || result.truncated) return failure("unavailable");
+    try {
+        const listing = parseStorageListing(result.stdout, now);
+        return { volumes: classifyVolumes(listing.volumes), failure: null };
+    } catch {
+        return failure("invalid");
+    }
+}
+
 export interface ImageStorageDependencies {
     runner: DockerRunner;
     provider: ComposeProvider;
@@ -423,6 +551,7 @@ export async function loadImageStorage(deps: ImageStorageDependencies, now: numb
     const failure = (code: "unavailable" | "slow" | "invalid"): ImageStorageResult => ({
         buildCache: { count: 0, bytes: 0 },
         images: empty,
+        volumes: classifyVolumes([]),
         failure: code,
     });
     const budget: ResolutionBudget = { deadline: deps.deadline, timeoutMs: deps.timeoutMs };
@@ -466,6 +595,7 @@ export async function loadImageStorage(deps: ImageStorageDependencies, now: numb
     return {
         buildCache: listing.buildCache,
         images: classifyImages(listing.rows, { now, desiredIds, protectedIds, protectedComplete }),
+        volumes: classifyVolumes(listing.volumes),
         failure: null,
     };
 }

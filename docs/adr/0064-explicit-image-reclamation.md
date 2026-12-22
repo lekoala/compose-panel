@@ -100,7 +100,9 @@ disk-usage TTL and dropped when a storage operation finishes.
   recorded in the audit log as counts. Nothing is replayed after a crash.
 
 The build-cache prune keeps its fixed command, one-week floor, confirmation
-step and audit behavior. Volumes, containers and networks are never removed.
+step and audit behavior. Containers and networks are never removed. Volumes
+are outside this image classifier; [ADR 0068](0068-server-resources-and-image-build-recipes.md)
+separately admits exact-name removal of unused local volumes, never a bulk prune.
 
 ## Consequences
 

@@ -23,7 +23,7 @@ import {
 } from "./features/stacks/views.ts";
 import { toolboxPage, type ToolboxSourceView } from "./features/toolbox/views.ts";
 import { rolloutPage, type RolloutReadinessView } from "./features/rollout/views.ts";
-import { serverLiveView, serverPage, type ServerImageReview } from "./features/server/views.ts";
+import { serverLiveView, serverPage, type ServerImageReview, type ServerVolumeReview } from "./features/server/views.ts";
 import type { NavSection, NavigationOptions, NoteKind } from "./html.ts";
 import { EMPTY, h, type SafeHtml } from "./framework/html.ts";
 import { SelfUpdater } from "./self-update.ts";
@@ -67,8 +67,17 @@ import { createDiskUsageCache, loadInsights } from "./insights.ts";
 import { StackConflictError, StackPartialError, StackValidationError, readEditableStack, saveEditableStack } from "./editor.ts";
 import { OperationManager, OperationsDisabledError, isOperationAction, type AppActionOutcome, type OperationView } from "./operations.ts";
 import { ImageCheckBusyError, ImageCheckDisabledError, ImageCheckManager, ImageCheckRefusedError, summarizeCheck } from "./image-check.ts";
-import { HostMaintenance, ImageRemovalSelectionError, MaintenanceDisabledError, IMAGE_REMOVAL_MAX } from "./host-maintenance.ts";
-import { loadImageStorage } from "./image-storage.ts";
+import {
+    HostMaintenance,
+    ImageRemovalSelectionError,
+    MaintenanceDisabledError,
+    IMAGE_REMOVAL_MAX,
+    VOLUME_REMOVAL_MAX,
+    VolumeRemovalSelectionError,
+} from "./host-maintenance.ts";
+import { IMAGE_BUILD_RECIPES } from "./image-catalog.ts";
+import { collectServerAddresses } from "./server-addresses.ts";
+import { isVolumeName, loadImageStorage, loadVolumeStorage } from "./image-storage.ts";
 import { isMaintenanceScope } from "./maintenance.ts";
 import { MaintenanceBusyError, StackBusyError, StackLocks } from "./locks.ts";
 import { listBackups, pruneBackups } from "./backups.ts";
@@ -531,6 +540,16 @@ export function createApp(options: AppOptions): App {
                 },
                 now,
             ),
+        loadVolumeStorage: (runner, now, deadline) =>
+            loadVolumeStorage(
+                {
+                    runner,
+                    timeoutMs: config.diskUsageTimeoutMs,
+                    maxBytes: config.dockerMaxBytes,
+                    deadline,
+                },
+                now,
+            ),
         onFinish: (view) => {
             diskCache.clear();
             void recordAudit({
@@ -555,6 +574,16 @@ export function createApp(options: AppOptions): App {
                 event: "maintenance",
                 result: view.status,
                 action: "images",
+                detail: `removed ${count("removed")}, skipped ${count("skipped")}, refused ${count("refused")}, unknown ${count("unknown")}`,
+            });
+        },
+        onVolumeRemovalFinish: (view) => {
+            diskCache.clear();
+            const count = (outcome: string) => view.items.filter((item) => item.outcome === outcome).length;
+            void recordAudit({
+                event: "maintenance",
+                result: view.status,
+                action: "volumes",
                 detail: `removed ${count("removed")}, skipped ${count("skipped")}, refused ${count("refused")}, unknown ${count("unknown")}`,
             });
         },
@@ -861,7 +890,12 @@ export function createApp(options: AppOptions): App {
         currentAccess: (request) => accessOf(request, config),
     });
 
-    async function renderServer(csrf: string, request: Request, imageReview: ServerImageReview | null = null): Promise<Response> {
+    async function renderServer(
+        csrf: string,
+        request: Request,
+        imageReview: ServerImageReview | null = null,
+        volumeReview: ServerVolumeReview | null = null,
+    ): Promise<Response> {
         // Reuse the same classification as the container views (ADR 0014) so a
         // container is attributed to a stack on the same strict basis.
         const { containers, note: containerNote } = await loadContainers(stacksRoot, provider, inspector, config.hostStacksPathAliases);
@@ -882,7 +916,7 @@ export function createApp(options: AppOptions): App {
                       maxBytes: config.dockerMaxBytes,
                   })
                 : null,
-            params.get("estimate") === "1" || imageReview !== null ? maintenance.preview() : null,
+            params.get("estimate") === "1" || imageReview !== null || volumeReview !== null ? maintenance.preview() : null,
         ]);
         return htmlResponse(
             serverPage({
@@ -891,9 +925,17 @@ export function createApp(options: AppOptions): App {
                 instanceName: config.instanceName || undefined,
                 timezone: config.timeZone || undefined,
                 insights,
+                serverAddresses: collectServerAddresses(),
+                imageRecipes: IMAGE_BUILD_RECIPES,
                 disk,
-                maintenance: { last: maintenance.last(), imagesLast: maintenance.lastImageRemoval(), preview },
+                maintenance: {
+                    last: maintenance.last(),
+                    imagesLast: maintenance.lastImageRemoval(),
+                    volumesLast: maintenance.lastVolumeRemoval(),
+                    preview,
+                },
                 imageReview,
+                volumeReview,
                 nav: await sidebarNav("server"),
             }),
         );
@@ -938,9 +980,17 @@ export function createApp(options: AppOptions): App {
     /** Whether a run is still going, for the card to reload once it ends. */
     function maintenanceStatus(): Response {
         const imageRemoval = maintenance.lastImageRemoval();
+        const volumeRemoval = maintenance.lastVolumeRemoval();
         const build = maintenance.last();
-        const running = imageRemoval?.status === "running" ? imageRemoval : build?.status === "running" ? build : null;
-        const last = running ?? imageRemoval ?? build;
+        const running =
+            imageRemoval?.status === "running"
+                ? imageRemoval
+                : volumeRemoval?.status === "running"
+                  ? volumeRemoval
+                  : build?.status === "running"
+                    ? build
+                    : null;
+        const last = running ?? imageRemoval ?? volumeRemoval ?? build;
         const payload = { status: last?.status ?? "idle", startedAt: last?.startedAt ?? null };
         return new Response(JSON.stringify(payload), {
             headers: { "Content-Type": "application/json; charset=utf-8", ...BASE_HEADERS },
@@ -1030,6 +1080,95 @@ export function createApp(options: AppOptions): App {
             maintenance.startImageRemoval(selection.ids);
         } catch (error) {
             if (error instanceof ImageRemovalSelectionError) return await refuse(error.message, 400);
+            if (error instanceof MaintenanceDisabledError) return await refuse("The panel is shutting down.", 503);
+            if (error instanceof MaintenanceBusyError) return await refuse(busy, 409);
+            throw error;
+        }
+        return redirect("/server?estimate=1#maintenance", 303);
+    }
+
+    function selectedVolumeNames(form: URLSearchParams): { names: string[] } | { error: string } {
+        const raw = form
+            .getAll("volume")
+            .map((value) => value.trim())
+            .filter(Boolean);
+        const unique = [...new Set(raw)];
+        if (unique.length === 0) return { error: "Select at least one volume." };
+        if (unique.length > VOLUME_REMOVAL_MAX) return { error: `Select at most ${VOLUME_REMOVAL_MAX} volumes at a time.` };
+        if (!unique.every(isVolumeName)) return { error: "The volume selection is not valid." };
+        return { names: unique };
+    }
+
+    /**
+     * Revalidate the selected volume names against a fresh listing and show
+     * their exact identity and cumulative size before removal. Nothing is
+     * removed here.
+     */
+    async function handleVolumeRemovalReview(request: Request, session: Session): Promise<Response> {
+        const csrf = session.csrf;
+        const guard = await guardedForm(request, session, { back: "/server" });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
+        const actor = clientKey(request, config);
+        const refuse = async (message: string, status = 409): Promise<never> => {
+            await recordAudit({ event: "maintenance", result: "refused", actor, action: "volumes", detail: message });
+            throw new StackError(`${message} Nothing was removed.`, status);
+        };
+        const selection = selectedVolumeNames(form);
+        if ("error" in selection) return await refuse(selection.error, 400);
+        const fresh = await maintenance.freshVolumeStorage();
+        if (!fresh) {
+            return await refuse("The current volume state could not be read. Inspect volumes again.", 409);
+        }
+        const byName = new Map(fresh.volumes.volumes.map((volume) => [volume.name, volume] as const));
+        const selected = [];
+        for (const name of selection.names) {
+            const entry = byName.get(name);
+            if (!entry || !entry.removable) {
+                return await refuse(
+                    "The volume selection is no longer unused and removable. Inspect the current list and choose again.",
+                    409,
+                );
+            }
+            selected.push(entry);
+        }
+        let bytes: number | null = 0;
+        for (const entry of selected) {
+            if (entry.sizeBytes === null) {
+                bytes = null;
+                break;
+            }
+            bytes += entry.sizeBytes;
+        }
+        const items = selected.map((entry) => ({ name: entry.name, project: entry.project }));
+        return await renderServer(csrf, request, null, { items, bytes });
+    }
+
+    /**
+     * Start an explicit per-volume removal after review. Every name is
+     * revalidated inside the engine lock before its fixed Docker command.
+     */
+    async function handleVolumeRemovalStart(request: Request, session: Session): Promise<Response> {
+        const guard = await guardedForm(request, session, { back: "/server" });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
+        const actor = clientKey(request, config);
+        const refuse = async (message: string, status = 409): Promise<never> => {
+            await recordAudit({ event: "maintenance", result: "refused", actor, action: "volumes", detail: message });
+            throw new StackError(`${message} Nothing was removed.`, status);
+        };
+        const selection = selectedVolumeNames(form);
+        if ("error" in selection) return await refuse(selection.error, 400);
+        if (form.get("confirm") !== "1") return await refuse("This volume removal was not confirmed.", 400);
+        if (shuttingDown) return await refuse("The panel is shutting down.", 503);
+        if (aboutRoutes.isPending()) return await refuse(SELF_UPDATE_RUNNING, 409);
+        const busy = maintenance.isRunning()
+            ? "Docker maintenance is already running. Wait for it to finish."
+            : "An action or save is still running. Wait for it to finish, then start maintenance.";
+        try {
+            maintenance.startVolumeRemoval(selection.names);
+        } catch (error) {
+            if (error instanceof VolumeRemovalSelectionError) return await refuse(error.message, 400);
             if (error instanceof MaintenanceDisabledError) return await refuse("The panel is shutting down.", 503);
             if (error instanceof MaintenanceBusyError) return await refuse(busy, 409);
             throw error;
@@ -5256,6 +5395,22 @@ export function createApp(options: AppOptions): App {
             if (method !== "POST") return methodNotAllowed("POST");
             try {
                 return await handleImageRemovalStart(request, session);
+            } catch (error) {
+                return routeError(error, session.csrf);
+            }
+        }
+        if (url.pathname === "/server/volumes/review") {
+            if (method !== "POST") return methodNotAllowed("POST");
+            try {
+                return await handleVolumeRemovalReview(request, session);
+            } catch (error) {
+                return routeError(error, session.csrf);
+            }
+        }
+        if (url.pathname === "/server/volumes/remove") {
+            if (method !== "POST") return methodNotAllowed("POST");
+            try {
+                return await handleVolumeRemovalStart(request, session);
             } catch (error) {
                 return routeError(error, session.csrf);
             }

@@ -32,9 +32,9 @@ and [product.md](product.md#assumed-non-goals).
 
 ## Insights (read-only)
 
-- **Host health and volume sizes.** Show the bounded facts admitted in
+- **Host health.** Show the bounded facts admitted in
   [product.md](product.md): available filesystem space, RAM and swap, load
-  average and uptime, reboot required, and declared volume sizes. No history,
+  average and uptime, and reboot required. No history,
   alerts or operating-system administration. First establish what the panel can
   read safely in its current environment before introducing a privileged
   collector or a host service.

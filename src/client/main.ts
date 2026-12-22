@@ -10,6 +10,7 @@ import { wireAutoSubmit, wireBusyButtons, wireEditor } from "./forms.ts";
 import { wireInfoTips, wireNavDrawer, wireNavSearch } from "./navigation.ts";
 import { wireServerLive } from "./server-live.ts";
 import { wireMaintenanceWait, wireSelfUpdateWait } from "./maintenance.ts";
+import { wireCopyButtons } from "./clipboard.ts";
 
 // Runs immediately (this script is deferred, so the DOM is parsed):
 // wide screens must not flash a closed sidebar.
@@ -26,6 +27,7 @@ document.addEventListener("DOMContentLoaded", () => {
     wireAutoSubmit();
     wireNavSearch();
     wireInfoTips();
+    wireCopyButtons();
     if (op) wireOperation(op);
     if (logs) wireLogs(logs);
     if (containerLogs) wireContainerLogs(containerLogs);
