@@ -70,6 +70,8 @@ const POST_ROUTES = [
     "/server/maintenance",
     "/server/images/review",
     "/server/images/remove",
+    "/server/volumes/review",
+    "/server/volumes/remove",
 ] as const;
 
 /** GET routes behind the session gate. Event streams and the Live refresh answer 401 instead of redirecting. */
@@ -180,6 +182,8 @@ const EXPECTED: Record<PostRoute, Partial<Observed> & { control: number }> = {
     "/server/maintenance": { control: 400 },
     "/server/images/review": { control: 400 },
     "/server/images/remove": { control: 400 },
+    "/server/volumes/review": { control: 400 },
+    "/server/volumes/remove": { control: 400 },
 };
 
 let passwordHash: string;

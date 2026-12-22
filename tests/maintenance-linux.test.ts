@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createComposeProvider, type ComposeProvider } from "../src/compose-provider.ts";
 import { createDockerRunner, type CommandResult } from "../src/docker.ts";
 import { HostMaintenance } from "../src/host-maintenance.ts";
-import { classifyImages, loadImageStorage } from "../src/image-storage.ts";
+import { classifyImages, classifyVolumes, loadImageStorage } from "../src/image-storage.ts";
 import { StackLocks } from "../src/locks.ts";
 
 // Opt-in check of the real prune semantics (ADR 0040) on a DISPOSABLE Docker
@@ -159,6 +159,19 @@ async function removeImages(ids: string[]): Promise<HostMaintenance> {
     return maintenance;
 }
 
+async function removeVolumes(names: string[]): Promise<HostMaintenance> {
+    const maintenance = createMaintenance();
+    const identities = await maintenance.inspectVolumeCreationTimes(names);
+    if (!identities) throw new Error("volume identities could not be inspected");
+    maintenance.startVolumeRemoval(names.map((name) => ({ name, createdAt: identities.get(name)! })));
+    const deadline = Date.now() + 240_000;
+    while (maintenance.lastVolumeRemoval()?.status === "running") {
+        if (Date.now() > deadline) throw new Error("volume removal did not finish");
+        await Bun.sleep(100);
+    }
+    return maintenance;
+}
+
 /** Force one image through a reclaimable classification; the Docker rm stays real. */
 function createStubRemovalMaintenance(imageId: string): HostMaintenance {
     const runner = createDockerRunner({ timeoutMs: 120_000 });
@@ -180,13 +193,13 @@ function createStubRemovalMaintenance(imageId: string): HostMaintenance {
         maxBytes: 1024 * 1024,
         previewTimeoutMs: 60_000,
         previewTtlMs: 60_000,
-        loadImageStorage: async () => ({ buildCache: { count: 0, bytes: 0 }, images: report, failure: null }),
+        loadImageStorage: async () => ({ buildCache: { count: 0, bytes: 0 }, images: report, volumes: classifyVolumes([]), failure: null }),
     });
 }
 
 const suite = enabled ? describe : describe.skip;
 
-suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064)", () => {
+suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064, ADR 0068)", () => {
     /**
      * Docker 29 uses the containerd image store by default. Its Driver is
      * `overlayfs` and it keeps no untagged parent-image record after a tag is
@@ -400,6 +413,32 @@ suite("Docker storage maintenance on a disposable daemon (ADR 0040, ADR 0064)", 
         expect(view.items[0]!.outcome).toBe("removed");
         expect((await docker(["image", "inspect", childId])).code).not.toBe(0);
         expect((await docker(["image", "inspect", parentId])).code).toBe(0);
+    });
+
+    test("volume preview and removal use the real inventory and leave in-use volumes intact", async () => {
+        const free = `${PREFIX}-free-vol`;
+        const used = `${PREFIX}-used-vol`;
+        const user = `${PREFIX}-volume-user`;
+        await dockerOk(["volume", "create", free]);
+        await dockerOk(["volume", "create", used]);
+        volumes.push(free, used);
+        await dockerOk(["run", "-d", "--name", user, "-v", `${used}:/v`, "alpine:3.20", "sleep", "120"]);
+        containers.push(user);
+
+        const preview = await createMaintenance().preview();
+        expect(preview.note).toBeNull();
+        const entries = preview.preview!.volumes.volumes;
+        expect(entries.find((entry) => entry.name === free)).toMatchObject({ state: "unused", removable: true });
+        expect(entries.find((entry) => entry.name === used)).toMatchObject({ state: "used", removable: false });
+
+        const skipped = await removeVolumes([used]);
+        expect(skipped.lastVolumeRemoval()!.items[0]!.outcome).toBe("skipped");
+        expect((await docker(["volume", "inspect", used])).code).toBe(0);
+
+        const removed = await removeVolumes([free]);
+        expect(removed.lastVolumeRemoval()!.items[0]!.outcome).toBe("removed");
+        expect((await docker(["volume", "inspect", free])).code).not.toBe(0);
+        expect((await docker(["volume", "inspect", used])).code).toBe(0);
     });
 
     test("a referenced image is skipped, and containers, volumes and remaining images stay intact", async () => {

@@ -72,7 +72,7 @@ budgets; they are not feature switches, and no operator file needs them.
 | `COMPOSE_PANEL_AUDIT_RETAIN_FILES` | `31` | Period files kept. |
 | `COMPOSE_PANEL_AUDIT_MAX_FILE_BYTES` | 10 MiB | Size cap of one audit file. |
 | `COMPOSE_PANEL_AUDIT_MAX_READ_LINES` | `2000` | Lines rendered for one period. |
-| `COMPOSE_PANEL_MAX_BODY_BYTES` | 8 KiB | Maximum accepted request body. |
+| `COMPOSE_PANEL_MAX_BODY_BYTES` | 8 KiB | Default browser form body limit; editing and bounded batch routes use their own documented caps. |
 | `COMPOSE_PANEL_MAX_EDIT_BYTES` | 1 MiB | Maximum Compose or `.env` draft. |
 | `COMPOSE_PANEL_BACKUP_RETAIN` | `10` | Previous `compose.yaml`/`.env` copies kept per stack. |
 | `COMPOSE_PANEL_DOCKER_TIMEOUT_MS` | 5 s | General Docker command deadline. |
@@ -84,7 +84,7 @@ budgets; they are not feature switches, and no operator file needs them.
 | `COMPOSE_PANEL_SHUTDOWN_GRACE_MS` | 30 s | Drain window for running operations on shutdown. Keep `stop_grace_period` above it. |
 | `COMPOSE_PANEL_ROLLOUT_ENABLED` | `false` | Opt-in per-service rollout. The per-service `panel.rollout.*` labels are the second gate ([ADR 0035](adr/0035-optional-service-rollout.md)). |
 | `COMPOSE_PANEL_ROLLOUT_TIMEOUT_MS` | 15 min | Overall rollout budget: pull, health wait, drain, stop and cleanup. |
-| `COMPOSE_PANEL_MAINTENANCE_TIMEOUT_MS` | 5 min | Maximum duration of one build-cache prune or the global budget of one image-removal run. There is no enable flag. |
+| `COMPOSE_PANEL_MAINTENANCE_TIMEOUT_MS` | 5 min | Maximum duration of one build-cache prune or the global budget of one selected-image or selected-volume removal run. There is no enable flag. |
 | `COMPOSE_PANEL_SSE_HEARTBEAT_MS` | 15 s | Live-stream heartbeat. |
 | `COMPOSE_PANEL_SSE_TIMEOUT_MS` | 30 min | Maximum lifetime of one SSE subscription. |
 | `COMPOSE_PANEL_SSE_MAX_SUBSCRIBERS` | `100` | Process-wide concurrent SSE cap. |

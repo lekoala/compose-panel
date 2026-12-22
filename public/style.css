@@ -278,3 +278,7 @@ footer a{color:inherit}
 .bar .bar-track{fill:var(--border)}
 .bar .bar-fill{fill:var(--accent)}
 .bar-high .bar-fill{fill:var(--warn)}
+.copy-value{width:min(100%,15rem);margin-right:.35rem;font-family:monospace}
+.copy-toolbar{display:flex;justify-content:flex-end;margin-block:.35rem}
+.copy-button[hidden]{display:none}
+.clipboard-scratch{position:fixed;left:-9999px;top:0}

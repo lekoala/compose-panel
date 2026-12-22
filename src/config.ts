@@ -142,10 +142,11 @@ export interface AppConfig {
     /** Overall budget for one rollout: pull, health, settle, drain, stop, cleanup. */
     rolloutTimeoutMs: number;
     /**
-     * Docker storage maintenance (ADR 0040): three fixed prune scopes on the
-     * Server page, each limited to data older than a week, always available to
-     * the authenticated administrator. Manual only: volumes are never removed
-     * and nothing is scheduled. This is the maximum duration of one command.
+     * Docker storage maintenance (ADR 0040, ADR 0068): one fixed build-cache
+     * prune, or one explicitly reviewed image/volume removal run, always
+     * available to the authenticated administrator. Manual only: containers
+     * and networks are never removed and nothing is scheduled. This is the
+     * maximum duration or global budget of one run.
      */
     maintenanceTimeoutMs: number;
     /** Bounded drain window for running operations on shutdown. */

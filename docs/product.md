@@ -19,7 +19,8 @@ A trusted technical administrator. No multi-tenancy, no access for untrusted use
 - Show read-only Docker diagnostics: engine facts, per-container and per-stack CPU/memory, and Docker-managed disk usage, with no history and no host agent ([ADR 0015](adr/0015-readonly-engine-insights.md)).
 - Run a stack's declared, non-interactive application actions (Composer, npm or Bun scripts, or fixed commands) from a dedicated page, one at a time under the per-stack lock, with live bounded output and no arbitrary command ([ADR 0026](adr/0026-application-toolbox.md)).
 - Run an opt-in rollout of one explicitly declared service: start a second instance, wait for it to become healthy, optionally drain the old one, then stop and remove only the old container, with conditional cleanup before drainage and an intervention after it ([ADR 0035](adr/0035-optional-service-rollout.md)).
-- Maintain Docker storage from the Server page, manual only: a fixed build-cache prune with a one-week floor, and local images classified as Used, Desired, Protected or Reclaimable — explicit removal of selected immutable IDs after review, revalidated per image, no `--force`, one run at a time under the global engine lock, authenticated and CSRF-protected, never volumes or containers, and no scheduler ([ADR 0040](adr/0040-docker-storage-maintenance.md), [ADR 0064](adr/0064-explicit-image-reclamation.md)).
+- Show non-loopback server interface addresses with copyable fields, and list host-maintained local image build recipes as copyable operator scripts without executing them ([ADR 0068](adr/0068-server-resources-and-image-build-recipes.md)).
+- Maintain Docker storage from the Server page, manual only: a fixed build-cache prune with a one-week floor, and local images classified as Used, Desired, Protected or Reclaimable — explicit removal of selected immutable IDs after review, revalidated per image, no `--force`, one run at a time under the global engine lock, authenticated and CSRF-protected, never containers or networks, and no scheduler ([ADR 0040](adr/0040-docker-storage-maintenance.md), [ADR 0064](adr/0064-explicit-image-reclamation.md)). Exact unused local volumes may also be selected, reviewed by name and creation timestamp, and removed one at a time after fresh identity revalidation, with no bulk prune and no `--force` ([ADR 0068](adr/0068-server-resources-and-image-build-recipes.md)).
 - Link a stack to an external database explorer (LibreDB Studio, Adminer, pgAdmin…) through a declarative `x-compose-panel.database` extension, without the panel contacting the explorer, holding a credential or opening a database ([ADR 0027](adr/0027-external-database-explorer-links.md)).
 - Start from a curated Compose recipe for a complementary hosting service: a reviewed, version-pinned prefill of the existing **New stack** form, editable and owned by the operator afterwards, with no catalogue, provisioning engine or dedicated lifecycle ([ADR 0058](adr/0058-curated-compose-recipes.md)).
 - Attach a public domain to a stack service through an optional host Caddy helper: one managed file per domain, published only after validation, with reload and honest rollback, and only to a loopback-bound upstream port ([ADR 0030](adr/0030-optional-caddy-sites.md)).
@@ -129,7 +130,8 @@ Reopening one needs a concrete need and its own ADR
 
 - Podman provider, per-stack network options, full volume/network/image or
   registry management UI, CVE scanning, automatic update policies, and
-  panel-managed scheduling.
+  panel-managed scheduling. Exact-identity removal of unused local volumes is
+  admitted only in the bounded form of [ADR 0068](adr/0068-server-resources-and-image-build-recipes.md).
 - Public API, a notification engine, alerts, and monitoring with retained
   history.
 - A host agent or host toolbox, and operating-system administration: package
@@ -140,15 +142,17 @@ Reopening one needs a concrete need and its own ADR
   editor, plugins, Kubernetes. Curated Compose recipes are admitted in one
   narrow form only: a reviewed prefill of the existing creation form, with no
   provisioning engine or lifecycle
-  ([ADR 0058](adr/0058-curated-compose-recipes.md)).
+  ([ADR 0058](adr/0058-curated-compose-recipes.md)). Host-maintained local image build
+  recipes are documentation in executable form: displayed and copied, never
+  executed by the panel, and never fetched remotely ([ADR 0068](adr/0068-server-resources-and-image-build-recipes.md)).
 - Multi-host orchestration: one panel per server. A central aggregate view is
   not planned today.
 
 Read-only operational visibility is admitted in bounded form: a local image
-inventory with storage classification, volume sizes, current host health (load,
-memory, disk, reboot required), and exporting the existing audit log. It uses no
-host agent and no historical store; administering the operating system stays
-outside the product.
+inventory with storage classification, volume sizes, server interface addresses,
+current host health (load, memory, disk, reboot required), and exporting the
+existing audit log. It uses no host agent and no historical store;
+administering the operating system stays outside the product.
 
 Deferred to their own ADR, and therefore not refused: live promotion of a
 restored snapshot, retention automation with a separate deletion credential,
@@ -176,9 +180,9 @@ These are current gaps in implemented features, not product refusals.
   cleanup schedule.
 - Managed-site SQL backup covers MariaDB only, and ordinary Compose stacks have
   no declared backup/restore contract.
-- Host health (load, memory, swap, filesystem, reboot required) and volume sizes
-  are admitted as read-only visibility but are not shown yet; `/server` reads
-  Docker facts only.
+- Host health (load, memory, swap, filesystem, reboot required) is admitted as
+  read-only visibility but is not shown yet; `/server` reads Docker facts and
+  network interface addresses only.
 
 ## Assumed non-goals
 - Multi-user access, roles or delegated per-stack permissions: one trusted

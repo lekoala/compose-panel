@@ -920,6 +920,45 @@
     });
   }
 
+  // src/client/clipboard.ts
+  function wireCopyButtons() {
+    each("button[data-copy]", (button) => {
+      button.hidden = false;
+      if (button.getAttribute("data-copy-wired") === "1")
+        return;
+      button.setAttribute("data-copy-wired", "1");
+      const original = button.textContent || "Copy";
+      button.addEventListener("click", () => {
+        const text = button.getAttribute("data-copy") ?? "";
+        const done = () => {
+          button.textContent = "Copied";
+          setTimeout(() => {
+            button.textContent = original;
+          }, 1500);
+        };
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
+        } else {
+          fallbackCopy(text, done);
+        }
+      });
+    });
+  }
+  function fallbackCopy(text, done) {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.className = "clipboard-scratch";
+    document.body.appendChild(area);
+    area.select();
+    try {
+      if (document.execCommand("copy"))
+        done();
+    } finally {
+      area.remove();
+    }
+  }
+
   // src/client/main.ts
   wireNavDrawer();
   document.addEventListener("DOMContentLoaded", () => {
@@ -933,6 +972,7 @@
     wireAutoSubmit();
     wireNavSearch();
     wireInfoTips();
+    wireCopyButtons();
     if (op)
       wireOperation(op);
     if (logs)

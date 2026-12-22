@@ -6,12 +6,19 @@ import type { ComposeProvider } from "../src/compose-provider.ts";
 import type { CommandResult } from "../src/docker.ts";
 import {
     classifyImages,
+    classifyVolumes,
+    isVolumeCreatedAt,
+    isVolumeName,
     loadImageStorage,
+    loadVolumeStorage,
+    MAX_VOLUME_INSPECT,
     parseStorageListing,
     readDesiredImageIds,
+    readVolumeCreationTimes,
     StorageListingParseError,
     type ImageListingRow,
 } from "../src/image-storage.ts";
+import { MAINTENANCE_PREVIEW_ARGV } from "../src/maintenance.ts";
 import { ROLLBACK_TAG } from "../src/self-update.ts";
 
 const NOW = Date.parse("2026-12-11T12:00:00Z");
@@ -34,8 +41,16 @@ function cache(fields: Record<string, string>): Record<string, string> {
     };
 }
 
-function listing(images: Record<string, string>[], buildCache: Record<string, string>[] = []): string {
-    return JSON.stringify({ Images: images, Containers: [], Volumes: [], BuildCache: buildCache });
+function volume(fields: Record<string, string>): Record<string, string> {
+    return { Name: "demo_data", Driver: "local", Scope: "local", Links: "0", Size: "10MB", Labels: "", ...fields };
+}
+
+function listing(
+    images: Record<string, string>[],
+    buildCache: Record<string, string>[] = [],
+    volumes: Record<string, string>[] = [],
+): string {
+    return JSON.stringify({ Images: images, Containers: [], Volumes: volumes, BuildCache: buildCache });
 }
 
 const OLD_MS = Date.parse("2026-11-01T10:00:00+01:00");
@@ -90,6 +105,26 @@ describe("storage listing parsing", () => {
     test("an unreadable build-cache size drops the total but keeps the count", () => {
         const parsed = parseStorageListing(listing([], [cache({ Size: "a lot" }), cache({})]), NOW);
         expect(parsed.buildCache).toEqual({ count: 2, bytes: null });
+    });
+
+    test("reads volume facts with labels and honest unreadable values", () => {
+        const parsed = parseStorageListing(
+            listing(
+                [],
+                [],
+                [
+                    volume({
+                        Name: "demo_data",
+                        Links: "2",
+                        Labels: "com.docker.compose.project=demo,com.docker.compose.volume=data",
+                    }),
+                    volume({ Name: "aa".repeat(32), Labels: "com.docker.volume.anonymous=", Links: "many", Size: "a lot" }),
+                ],
+            ),
+            NOW,
+        );
+        expect(parsed.volumes[0]).toMatchObject({ name: "demo_data", links: 2, project: "demo", anonymous: false, sizeBytes: 10_000_000 });
+        expect(parsed.volumes[1]).toMatchObject({ links: null, project: null, anonymous: true, sizeBytes: null });
     });
 
     test("refuses a listing that is not Docker's", () => {
@@ -181,6 +216,42 @@ describe("image classification", () => {
         });
         expect(report.images[0]!.state).toBe("unknown");
         expect(report.reclaimableIds).toEqual([]);
+    });
+});
+
+describe("volume classification", () => {
+    function volumeRow(fields: Partial<Parameters<typeof classifyVolumes>[0][number]> = {}) {
+        return {
+            name: "demo_data",
+            driver: "local",
+            scope: "local",
+            links: 0,
+            sizeBytes: 10_000_000,
+            project: "demo",
+            anonymous: false,
+            ...fields,
+        };
+    }
+
+    test("only an unused local volume with a valid exact name is removable", () => {
+        const report = classifyVolumes([
+            volumeRow({ name: "used_data", links: 1 }),
+            volumeRow({ name: "free_data", links: 0 }),
+            volumeRow({ name: "bad/name", links: 0 }),
+            volumeRow({ name: "plugin_data", links: 0, driver: "plugin" }),
+            volumeRow({ name: "unknown_data", links: null }),
+        ]);
+        expect(report.volumes.map((entry) => entry.state)).toEqual(["used", "unused", "unused", "unused", "unknown"]);
+        expect(report.volumes.find((entry) => entry.name === "free_data")?.removable).toBe(true);
+        expect(report.volumes.filter((entry) => entry.removable).map((entry) => entry.name)).toEqual(["free_data"]);
+        expect(report.removableNames).toEqual(["free_data"]);
+        expect(report.summary.used.count).toBe(1);
+        expect(report.summary.unused.count).toBe(3);
+    });
+
+    test("volume names follow Docker's conservative local-name grammar", () => {
+        for (const name of ["ab", "1x", "app-data", "app.data", "app_data", "a".repeat(64)]) expect(isVolumeName(name)).toBe(true);
+        for (const name of ["", "x", "_x", ".x", "-x", "a/b", "a b", "a:x"]) expect(isVolumeName(name)).toBe(false);
     });
 });
 
@@ -410,5 +481,94 @@ describe("declared image resolution", () => {
         } finally {
             await rm(root, { recursive: true, force: true });
         }
+    });
+});
+
+describe("lightweight volume listing", () => {
+    const ok = (stdout = ""): CommandResult => ({ code: 0, stdout, stderr: "", timedOut: false, truncated: false });
+
+    test("reads and classifies volumes without resolving stack image declarations", async () => {
+        const runner = async (args: string[], options?: { timeoutMs?: number }): Promise<CommandResult> => {
+            expect(args).toEqual(MAINTENANCE_PREVIEW_ARGV);
+            expect(options?.timeoutMs).toBeGreaterThan(0);
+            return ok(listing([], [], [volume({ Name: "free_data" }), volume({ Name: "used_data", Links: "1" })]));
+        };
+        const result = await loadVolumeStorage({ runner, timeoutMs: 1000, maxBytes: 1024 }, NOW);
+        expect(result.failure).toBeNull();
+        expect(result.volumes.removableNames).toEqual(["free_data"]);
+        expect(result.volumes.volumes.find((entry) => entry.name === "used_data")?.state).toBe("used");
+    });
+
+    test("honours an expired deadline before calling Docker", async () => {
+        let called = 0;
+        const runner = async (): Promise<CommandResult> => {
+            called += 1;
+            return ok(listing([]));
+        };
+        const result = await loadVolumeStorage({ runner, timeoutMs: 1000, maxBytes: 1024, deadline: Date.now() - 1 }, NOW);
+        expect(result.failure).toBe("slow");
+        expect(called).toBe(0);
+    });
+});
+
+describe("volume creation identities", () => {
+    const ok = (stdout = ""): CommandResult => ({ code: 0, stdout, stderr: "", timedOut: false, truncated: false });
+    const stamp = "2026-12-22T12:00:00Z";
+
+    test("reads exact creation timestamps with one fixed inspect command", async () => {
+        const calls: string[][] = [];
+        const runner = async (args: string[]): Promise<CommandResult> => {
+            calls.push(args);
+            return ok(`demo_data#${stamp}\nother_data#${stamp}\n`);
+        };
+        const result = await readVolumeCreationTimes(runner, ["demo_data", "other_data"], { timeoutMs: 1000 });
+        expect(calls).toEqual([["volume", "inspect", "--format", "{{.Name}}#{{.CreatedAt}}", "demo_data", "other_data"]]);
+        expect(result?.get("demo_data")).toBe(stamp);
+        expect(result?.get("other_data")).toBe(stamp);
+    });
+
+    test("a maximum-size selection answer fits the capture bound", async () => {
+        const createdAt = `2026-12-22T12:00:00.${"1".repeat(38)}+01:00`;
+        const names = Array.from({ length: MAX_VOLUME_INSPECT }, (_, index) => `v${String(index).padStart(255, "0")}`);
+        const stdout = `${names.map((name) => `${name}#${createdAt}`).join("\n")}\n`;
+        let captureLimit = 0;
+        const result = await readVolumeCreationTimes(
+            async (_args, options) => {
+                captureLimit = options?.maxBytes ?? 0;
+                return ok(stdout);
+            },
+            names,
+            { timeoutMs: 1000 },
+        );
+        expect(result?.size).toBe(MAX_VOLUME_INSPECT);
+        expect(Buffer.byteLength(stdout)).toBeLessThan(captureLimit);
+    });
+
+    test("refuses malformed, incomplete or unexpected identities", async () => {
+        for (const stdout of [
+            `demo_data#${stamp}\n`,
+            `demo_data#not-a-date\nother_data#${stamp}\n`,
+            `demo_data#${stamp}\nforeign_data#${stamp}\n`,
+            `demo_data#${stamp}#extra\nother_data#${stamp}\n`,
+        ]) {
+            const result = await readVolumeCreationTimes(async () => ok(stdout), ["demo_data", "other_data"], { timeoutMs: 1000 });
+            expect(result).toBeNull();
+        }
+        expect(isVolumeCreatedAt(stamp)).toBe(true);
+        expect(isVolumeCreatedAt("2026-12-22 12:00:00 +0000")).toBe(false);
+    });
+
+    test("honours an expired deadline before calling Docker", async () => {
+        let called = 0;
+        const result = await readVolumeCreationTimes(
+            async (): Promise<CommandResult> => {
+                called += 1;
+                return ok();
+            },
+            ["demo_data"],
+            { deadline: Date.now() - 1 },
+        );
+        expect(result).toBeNull();
+        expect(called).toBe(0);
     });
 });

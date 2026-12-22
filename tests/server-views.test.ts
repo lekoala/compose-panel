@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { serverLiveView, serverPage } from "../src/features/server/views.ts";
 import type { ClassifiedStat, EngineInfo, Insights } from "../src/insights.ts";
+import type { ImageBuildCatalog } from "../src/image-catalog.ts";
 
 const INFO: EngineInfo = {
     operatingSystem: "Linux",
@@ -34,6 +35,16 @@ function stat(overrides: Partial<ClassifiedStat> = {}): ClassifiedStat {
     };
 }
 
+function catalog(overrides: Partial<ImageBuildCatalog> = {}): ImageBuildCatalog {
+    return {
+        directory: "/opt/stacks/.compose-panel/image-catalog",
+        recipes: [],
+        problems: [],
+        unavailable: null,
+        ...overrides,
+    };
+}
+
 function insights(overrides: Partial<Insights> = {}): Insights {
     return {
         info: INFO,
@@ -61,7 +72,9 @@ test("the first render and the live refresh share their rows", () => {
         csrf: "token",
         insights: view,
         disk: null,
-        maintenance: { last: null, imagesLast: null, preview: null },
+        maintenance: { last: null, imagesLast: null, volumesLast: null, preview: null },
+        serverAddresses: [],
+        imageCatalog: catalog(),
     }).markup;
     const live = serverLiveView(view, INFO.memoryTotalBytes);
     expect(tbody(page, "live-stats")).toBe(live.statsHtml!);
@@ -104,4 +117,50 @@ test("an empty section renders its empty-state row, never a missing zone", () =>
     expect(live.exitedHtml).toBe("");
     expect(live.exitedCount).toBe(0);
     expect(live.attentionCount).toBe(0);
+});
+
+test("server addresses are rendered escaped with a selectable value and progressive copy button", () => {
+    const hostile = '1.0.0.1"><script>alert(1)</script>';
+    const page = serverPage({
+        csrf: "token",
+        insights: insights(),
+        disk: null,
+        maintenance: { last: null, imagesLast: null, volumesLast: null, preview: null },
+        serverAddresses: [{ address: hostile, family: "IPv4", interfaceName: "ens3", scope: "public" }],
+        imageCatalog: catalog(),
+    }).markup;
+    expect(page).not.toContain("<script>alert");
+    expect(page).toContain("&lt;script&gt;");
+    expect(page).toContain('class="copy-value" readonly');
+    expect(page).toContain("data-copy=");
+    expect(page).toContain(" hidden>Copy</button>");
+});
+
+test("the image catalog renders build scripts as text, never markup", () => {
+    const script = "echo ok\n<script>alert(1)</script>";
+    const page = serverPage({
+        csrf: "token",
+        insights: insights(),
+        disk: null,
+        maintenance: { last: null, imagesLast: null, volumesLast: null, preview: null },
+        serverAddresses: [],
+        imageCatalog: catalog({
+            recipes: [
+                {
+                    id: "test",
+                    label: "Test image",
+                    summary: "summary",
+                    image: "test:local",
+                    sourceUrl: "https://example.com/source",
+                    script,
+                    verify: "docker image inspect test:local",
+                    notes: [],
+                },
+            ],
+        }),
+    }).markup;
+    expect(page).toContain('id="image-catalog"');
+    expect(page).not.toContain("<script>alert");
+    expect(page).toContain("&lt;script&gt;");
+    expect(page).toContain("Copy build script");
 });
