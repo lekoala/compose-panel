@@ -18,6 +18,8 @@ describe("local image build catalog", () => {
         expect(recipe!.script).toContain("--secret id=apps_json");
         expect(recipe!.script.startsWith("(\nset -eu\n")).toBe(true);
         expect(recipe!.script.trimEnd().endsWith(")")).toBe(true);
+        expect(recipe!.script).toContain("--pull");
+        expect(recipe!.script).toContain("--build-arg=CACHE_BUST=");
         expect(recipe!.verify).toContain("frappe, lms and payments");
     });
 

@@ -42,8 +42,10 @@ cat > "$workdir/apps.json" <<'APPS_JSON'
 APPS_JSON
 
 DOCKER_BUILDKIT=1 docker build \\
+  --pull \\
   --build-arg=FRAPPE_PATH=https://github.com/frappe/frappe \\
   --build-arg=FRAPPE_BRANCH=version-16 \\
+  --build-arg=CACHE_BUST="$(date -u +%Y%m%d%H%M%S)" \\
   --secret id=apps_json,src="$workdir/apps.json" \\
   --tag=frappe-lms:local \\
   --file=images/layered/Containerfile \\
