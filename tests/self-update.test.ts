@@ -656,6 +656,8 @@ services:
         expect(() => migrateComposeImageSource(indirect, "panel", localRef, IMAGE_REF)).toThrow(/plain local reference/);
         const mixedEndings = deployment.replace("container_name: compose-panel\n", "container_name: compose-panel\r\n");
         expect(() => migrateComposeImageSource(mixedEndings, "panel", localRef, IMAGE_REF)).toThrow(/mixes line ending styles/);
+        const foldedBuild = deployment.replace("    build:\n      context: ..\n      dockerfile: Dockerfile\n", "    build: >-\n      .\n");
+        expect(() => migrateComposeImageSource(foldedBuild, "panel", localRef, IMAGE_REF)).toThrow(/spans several lines/);
     });
 
     test("runs the migration updater from the verified target image with a writable deployment", () => {

@@ -34,6 +34,12 @@ function scalarValue(line: string): string | null {
     return match[1]!.trimEnd();
 }
 
+function multilineScalar(value: string): boolean {
+    if (/^[|>]/.test(value)) return true;
+    const quote = value[0];
+    return (quote === "'" || quote === '"') && (value.length === 1 || !value.endsWith(quote));
+}
+
 /** The fixed sibling file preserving the pre-migration Compose configuration. */
 export function migrationBackupPath(composeFile: string): string {
     return `${composeFile}.before-official-image`;
@@ -125,7 +131,11 @@ export function migrateComposeImageSource(source: string, service: string, curre
             if (buildIndex !== -1) throw new MigrationConfigError(`The ${service} service has more than one build key.`);
             buildIndex = index;
             buildEnd = index + 1;
-            if (scalarValue(line) === "") {
+            const buildValue = scalarValue(line);
+            if (buildValue !== null && multilineScalar(buildValue)) {
+                throw new MigrationConfigError(`The ${service} build value spans several lines, which migration does not rewrite.`);
+            }
+            if (buildValue === "") {
                 // Remove through the last nested structural line. Blank lines
                 // and comments between nested keys go with the block; trailing
                 // ones stay in place because they may separate or document
