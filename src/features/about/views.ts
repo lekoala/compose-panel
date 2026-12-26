@@ -11,6 +11,7 @@ import {
     type SelfUpdateStatus,
     type UpdaterOutcome,
 } from "../../self-update.ts";
+import { migrationBackupPath } from "../../self-update-migration.ts";
 import { VERSION, versionText } from "../../web/version.ts";
 
 export interface AboutPageOptions {
@@ -156,9 +157,21 @@ export function aboutPage(options: AboutPageOptions): SafeHtml {
         // The updater kept the exact previous image; offer the way back after
         // any update that reached the recreate. A migration must restore its
         // Compose file first, so incomplete migration labels deliberately show
-        // no simplified rollback rather than a command that cannot work.
+        // no simplified rollback rather than a command that cannot work. The
+        // backup must also belong to the current Compose file: a finished
+        // updater can survive a later redeployment from another checkout.
+        const migrationMatchesIdentity =
+            identity !== null &&
+            identity.composeFiles.length === 1 &&
+            run.migrationBackup !== null &&
+            run.migrationBackup === migrationBackupPath(identity.composeFiles[0]!);
         const migrationLines =
-            run.operation === "migrate" && identity && run.previousReference && run.migrationBackup && run.previousImage
+            run.operation === "migrate" &&
+            migrationMatchesIdentity &&
+            identity &&
+            run.previousReference &&
+            run.migrationBackup &&
+            run.previousImage
                 ? migrationRollbackCommands({ ...identity, imageRef: run.previousReference }, run.migrationBackup, run.previousImage)
                 : null;
         const rollback =

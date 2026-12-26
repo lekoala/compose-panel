@@ -5078,6 +5078,37 @@ describe("self-update (ADR 0018)", () => {
         expect(html).not.toContain(`action="/about/check"`);
     });
 
+    test("a migration rollback from another deployment is not applied to the current Compose file", async () => {
+        const otherDir = "/srv/other-checkout/deploy";
+        const otherCompose = `${otherDir}/compose.yaml`;
+        const docker = fakeDocker();
+        docker.localBuild = true;
+        docker.composeBuild = false;
+        docker.inspectOutput = panelInspect({
+            labels: {
+                "com.docker.compose.project.working_dir": otherDir,
+                "com.docker.compose.project.config_files": otherCompose,
+            },
+            config: { Image: "example.invalid/panel:local" },
+        });
+        docker.updater = {
+            status: "exited",
+            exitCode: 1,
+            labels: {
+                [`${UPDATER_LABEL}.operation`]: "migrate",
+                [`${UPDATER_LABEL}.previous-image`]: OLD_IMAGE,
+                [`${UPDATER_LABEL}.previous-reference`]: "example.invalid/panel:local",
+                [`${UPDATER_LABEL}.target-reference`]: IMAGE_REF,
+                [`${UPDATER_LABEL}.migration-backup`]: `${COMPOSE_FILE}.before-official-image`,
+            },
+        };
+        const app = makeApp({}, undefined, undefined, undefined, root, undefined, fakeSelfUpdater(docker));
+        const session = await login(app);
+        const html = await (await authed(app, "/about", session)).text();
+        expect(html).not.toContain(`cp -- ${COMPOSE_FILE}.before-official-image ${otherCompose}`);
+        expect(html).not.toContain(`docker image tag ${OLD_IMAGE} example.invalid/panel:local`);
+    });
+
     test("update refuses a stale target, a foreign origin and a missing token", async () => {
         const docker = fakeDocker();
         docker.pulled = true;
