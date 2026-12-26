@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { hashContent, readFileSafe, writeFileAtomic, type SafeFile } from "./fs-safe.ts";
 import { MigrationConfigError, migrateComposeImageSource, migrationBackupPath } from "./self-update-migration.ts";
@@ -234,6 +235,9 @@ async function restoreMigrationConfig(write: MigrationWrite): Promise<boolean> {
 async function writeMigrationConfig(args: UpdaterArgs, targetReference: string): Promise<MigrationWrite> {
     if (args.composeFiles.length !== 1) throw new MigrationConfigError("Migration supports exactly one Compose file.");
     const path = args.composeFiles[0]!;
+    const canonical = await realpath(path).catch(() => null);
+    if (canonical !== null && canonical !== path)
+        throw new MigrationConfigError("The Compose file path contains a symbolic link, which migration does not rewrite.");
     const file = await readFileSafe(path, COMPOSE_FILE_MAX_BYTES);
     if (!file) throw new MigrationConfigError("The Compose file of the panel deployment is missing.");
     const transformed = migrateComposeImageSource(file.source, args.service, args.imageRef, targetReference);

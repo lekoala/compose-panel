@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CommandResult, DockerRunner } from "../src/docker.ts";
@@ -752,6 +753,20 @@ services:
         expect(migrated).not.toContain("build:");
         expect(readFileSync(migrationBackupPath(join(dir, "compose.yaml")), "utf8")).toBe(deployment);
         expect(run.lines.some((line) => line.includes(`cp -- ${migrationBackupPath(join(dir, "compose.yaml"))}`))).toBe(true);
+    });
+
+    test("refuses a Compose path below a symlinked directory", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "compose-panel-migration-"));
+        mkdirSync(join(dir, "real"));
+        writeFileSync(join(dir, "real", "compose.yaml"), deployment);
+        await symlink(join(dir, "real"), join(dir, "link"), "dir");
+        const args = { ...migrationArgs(dir), composeFiles: [join(dir, "link", "compose.yaml")] };
+        const run = migrationSetup(dir, { image: IMAGE_REF, build: false });
+        const code = await runSelfUpdate(args, run.deps);
+        expect(code).toBe(UPDATER_EXIT.refused);
+        expect(run.ups()).toBe(0);
+        expect(readFileSync(join(dir, "real", "compose.yaml"), "utf8")).toBe(deployment);
+        expect(existsSync(join(dir, "link", "compose.yaml.before-official-image"))).toBe(false);
     });
 
     test("refuses to overwrite a different existing migration backup", async () => {
