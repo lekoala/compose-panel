@@ -319,6 +319,22 @@ describe("SelfUpdater", () => {
         }
     });
 
+    test("an unreadable deployment still allows official updates and offers local migration", async () => {
+        const official = fakeDocker();
+        official.composeConfigFails = true;
+        const officialSupport = await fakeSelfUpdater(official).identify();
+        expect(officialSupport.kind).toBe("ready");
+        expect(officialSupport.kind === "ready" && officialSupport.installation).toBe("official");
+
+        const local = fakeDocker();
+        local.localBuild = true;
+        local.inspectOutput = panelInspect({ config: { Image: "compose-panel:local" } });
+        local.composeConfigFails = true;
+        const localSupport = await fakeSelfUpdater(local).identify();
+        expect(localSupport.kind).toBe("ready");
+        expect(localSupport.kind === "ready" && localSupport.installation).toBe("local");
+    });
+
     test("a local deployment checks and offers the official latest image for migration", async () => {
         const docker = fakeDocker();
         docker.localBuild = true;

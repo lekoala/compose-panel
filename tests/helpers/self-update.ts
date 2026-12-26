@@ -75,6 +75,8 @@ export interface FakeDocker {
     imageInspectFails: boolean;
     /** Simulate containerd recording a digest for a local, never-pushed build. */
     localDigest: boolean;
+    /** The panel cannot read the deployment files, as in the documented installation. */
+    composeConfigFails: boolean;
     /** The daemon starts the updater even though `container run` fails (client timeout). */
     startsOnFailure: boolean;
     /** `State.Error` of the updater (a failed start leaves it `created`). */
@@ -104,6 +106,7 @@ export function fakeDocker(): FakeDocker {
         localBuild: false,
         imageInspectFails: false,
         localDigest: false,
+        composeConfigFails: false,
         startsOnFailure: false,
         updaterError: "",
         waitFails: false,
@@ -155,6 +158,14 @@ export function fakeDocker(): FakeDocker {
                 return ok(JSON.stringify(docker.pulled ? [old, next] : [old]));
             }
             if (args.at(-3) === "config" && args.at(-2) === "--format" && args.at(-1) === "json") {
+                if (docker.composeConfigFails)
+                    return {
+                        code: 1,
+                        stdout: "",
+                        stderr: "open compose.yaml: no such file or directory",
+                        timedOut: false,
+                        truncated: false,
+                    };
                 return ok(
                     JSON.stringify({
                         services: {

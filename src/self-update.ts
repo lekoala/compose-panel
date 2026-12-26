@@ -752,7 +752,12 @@ export class SelfUpdater {
             if (!current) return unsupported("Docker could not describe the image the panel runs.");
             // Compose, not RepoDigests, decides whether this is a local build:
             // containerd-backed Docker can record a digest even for an image
-            // built locally and never pushed.
+            // built locally and never pushed. The deployment directory is not
+            // mounted in the panel itself (only in the updater), so Compose can
+            // be unreadable here even for a supported deployment. In that case
+            // a non-official reference is offered for migration optimistically;
+            // the updater remains the authoritative verifier and refuses when
+            // the effective service has no local build entry.
             const details = await this.options.provider.serviceImageDetails({
                 project: support.identity.project,
                 cwd: support.identity.workingDir,
@@ -760,8 +765,10 @@ export class SelfUpdater {
                 envFiles: support.identity.envFiles,
                 service: support.identity.service,
             });
-            if (details === null) return unsupported("Docker Compose could not describe the panel deployment.");
-            if (details.build) return { kind: "ready", identity: support.identity, installation: "local" };
+            if (details?.build) return { kind: "ready", identity: support.identity, installation: "local" };
+            if (details === null && imageRepository(support.identity.imageRef) !== OFFICIAL_IMAGE) {
+                return { kind: "ready", identity: support.identity, installation: "local" };
+            }
             if (current.repoDigests.length === 0) {
                 return unsupported(
                     "The panel runs a locally built image whose Compose service has no build entry. Update it from the host.",
