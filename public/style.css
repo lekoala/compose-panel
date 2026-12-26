@@ -136,7 +136,7 @@ footer{border-top:1px solid var(--border);padding-block:1rem;color:var(--muted);
 .table th{font-size:.8rem;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
 .table tr:last-child td,.table tr:last-child th{border-bottom:0}
 .table-details{table-layout:fixed}
-.table-details th[scope="row"]{width:min(12rem,38%);font-size:.9rem;font-weight:600;color:var(--ink);text-transform:none;letter-spacing:0;white-space:nowrap}
+.table-details th[scope="row"]{width:min(12rem,38%);font-size:.9rem;font-weight:600;color:var(--ink);text-transform:none;letter-spacing:0}
 .table-details td{overflow-wrap:anywhere}
 .stack-name{font-weight:600}
 
