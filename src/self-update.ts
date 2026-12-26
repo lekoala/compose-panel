@@ -754,10 +754,11 @@ export class SelfUpdater {
             // containerd-backed Docker can record a digest even for an image
             // built locally and never pushed. The deployment directory is not
             // mounted in the panel itself (only in the updater), so Compose can
-            // be unreadable here even for a supported deployment. In that case
-            // a non-official reference is offered for migration optimistically;
-            // the updater remains the authoritative verifier and refuses when
-            // the effective service has no local build entry.
+            // be unreadable here even for a supported deployment. A non-official
+            // reference is therefore offered for migration optimistically, also
+            // when a partially migrated file no longer builds; the updater
+            // remains the authoritative verifier and the old container's Docker
+            // identity stays available for recovery commands.
             const details = await this.options.provider.serviceImageDetails({
                 project: support.identity.project,
                 cwd: support.identity.workingDir,
@@ -765,8 +766,7 @@ export class SelfUpdater {
                 envFiles: support.identity.envFiles,
                 service: support.identity.service,
             });
-            if (details?.build) return { kind: "ready", identity: support.identity, installation: "local" };
-            if (details === null && imageRepository(support.identity.imageRef) !== OFFICIAL_IMAGE) {
+            if (details?.build || imageRepository(support.identity.imageRef) !== OFFICIAL_IMAGE) {
                 return { kind: "ready", identity: support.identity, installation: "local" };
             }
             if (current.repoDigests.length === 0) {

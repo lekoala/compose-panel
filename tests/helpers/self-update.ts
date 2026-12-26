@@ -77,6 +77,8 @@ export interface FakeDocker {
     localDigest: boolean;
     /** The panel cannot read the deployment files, as in the documented installation. */
     composeConfigFails: boolean;
+    /** Override whether the effective Compose service has a build entry; defaults to localBuild. */
+    composeBuild: boolean | null;
     /** The daemon starts the updater even though `container run` fails (client timeout). */
     startsOnFailure: boolean;
     /** `State.Error` of the updater (a failed start leaves it `created`). */
@@ -107,6 +109,7 @@ export function fakeDocker(): FakeDocker {
         imageInspectFails: false,
         localDigest: false,
         composeConfigFails: false,
+        composeBuild: null,
         startsOnFailure: false,
         updaterError: "",
         waitFails: false,
@@ -171,7 +174,7 @@ export function fakeDocker(): FakeDocker {
                         services: {
                             panel: {
                                 image: docker.localBuild ? "compose-panel:local" : IMAGE_REF,
-                                ...(docker.localBuild ? { build: { context: WORKING_DIR } } : {}),
+                                ...((docker.composeBuild ?? docker.localBuild) ? { build: { context: WORKING_DIR } } : {}),
                             },
                         },
                     }),

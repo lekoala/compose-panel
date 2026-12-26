@@ -335,6 +335,16 @@ describe("SelfUpdater", () => {
         expect(localSupport.kind === "ready" && localSupport.installation).toBe("local");
     });
 
+    test("a non-official image stays identified when the migrated file no longer builds", async () => {
+        const docker = fakeDocker();
+        docker.localBuild = true;
+        docker.composeBuild = false;
+        docker.inspectOutput = panelInspect({ config: { Image: "compose-panel:local" } });
+        const support = await fakeSelfUpdater(docker).identify();
+        expect(support.kind).toBe("ready");
+        expect(support.kind === "ready" && support.installation).toBe("local");
+    });
+
     test("a local deployment checks and offers the official latest image for migration", async () => {
         const docker = fakeDocker();
         docker.localBuild = true;
