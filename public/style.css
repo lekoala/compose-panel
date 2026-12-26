@@ -143,6 +143,8 @@ footer{border-top:1px solid var(--border);padding-block:1rem;color:var(--muted);
 /* Container listings: names and states keep their share of the card; Docker
  * references wrap inside their own column instead of sizing the whole table. */
 .containers-table{table-layout:fixed}
+.containers-table-full{min-width:48rem}
+.containers-table-compact{min-width:44rem}
 .containers-table-full .col-name{width:25%}
 .containers-table-full .col-state{width:9%}
 .containers-table-full .col-detail{width:17%}
