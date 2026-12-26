@@ -42,6 +42,12 @@
       "digest": "sha256:944ab3e5774c0e2f6c42640668b8e245a437acf5034592ff0673a2e77de5a925",
       "revision": "89b8716a7188e921199b1507a273cc72d5519fad",
       "recordedAt": "2026-12-15T21:12:22.356Z"
+    },
+    {
+      "version": "0.9.0",
+      "digest": "sha256:28025c3c3ddd1aebf11ae81534dbfee60c1e26a9a8c94e9dadf636e5ee830b39",
+      "revision": "75879cdc08b66986216528d2593def0fe13cd5b8",
+      "recordedAt": "2026-12-26T06:53:21.932Z"
     }
   ]
 }
