@@ -127,13 +127,15 @@ Compose `build` entry as the authoritative local-build fact.
 The browser flow on a panel version that already contains this feature uses
 the same updater and the release verification required by ADR 0018. The panel
 itself does not mount its deployment directory: only the updater does. When
-Compose is therefore unreadable in the panel, a non-official image reference
-is treated as a migration candidate. It remains a candidate even when a
-partially migrated file no longer builds, so the failed migration keeps the
-Docker-derived identity needed by its recovery and rollback commands. The
-updater remains the authority that proves the effective local `build` entry or
-refuses. An official image reference keeps the ordinary update path unless
-Compose positively proves a local `build` entry. Older local builds cannot offer the
+Compose is therefore unreadable in the panel, the documented `compose-panel`
+image repository is treated as a migration candidate. It remains a candidate
+even when a partially migrated file no longer builds, so the failed migration
+keeps the Docker-derived identity needed by its recovery and rollback
+commands. The updater remains the authority that proves the effective local
+`build` entry or refuses. A non-official repository without a proven local `build` entry stays
+unsupported rather than receiving a false migration offer. An official image reference
+keeps the ordinary update path unless Compose positively proves a local
+`build` entry. Older local builds cannot offer the
 button because they do not contain the migration implementation; the installer
 is therefore the first migration path.
 

@@ -26,6 +26,8 @@ export const UPDATER_EXIT = { updated: 0, failed: 1, refused: 2 } as const;
 export const DOCKER_SOCKET = "/var/run/docker.sock";
 /** The only image repository self-update installs from. Never read from a label. */
 export const OFFICIAL_IMAGE = "ghcr.io/lekoala/compose-panel";
+/** Repository of the documented local build, the only non-official browser migration candidate. */
+export const LOCAL_IMAGE_REPOSITORY = "compose-panel";
 /** Fixed release source for `OFFICIAL_IMAGE`; the version is appended. */
 export const RELEASE_API = "https://api.github.com/repos/lekoala/compose-panel/releases/tags/";
 /** Minimum age of both the release publication and latest digest registration. */
@@ -754,11 +756,13 @@ export class SelfUpdater {
             // containerd-backed Docker can record a digest even for an image
             // built locally and never pushed. The deployment directory is not
             // mounted in the panel itself (only in the updater), so Compose can
-            // be unreadable here even for a supported deployment. A non-official
-            // reference is therefore offered for migration optimistically, also
-            // when a partially migrated file no longer builds; the updater
+            // be unreadable here even for a supported deployment. The documented
+            // local reference is therefore offered for migration optimistically,
+            // also when a partially migrated file no longer builds; the updater
             // remains the authoritative verifier and the old container's Docker
-            // identity stays available for recovery commands.
+            // identity stays available for recovery commands. Other repositories
+            // keep the pre-migration unsupported outcome rather than receiving a
+            // false migration offer.
             const details = await this.options.provider.serviceImageDetails({
                 project: support.identity.project,
                 cwd: support.identity.workingDir,
@@ -766,7 +770,7 @@ export class SelfUpdater {
                 envFiles: support.identity.envFiles,
                 service: support.identity.service,
             });
-            if (details?.build || imageRepository(support.identity.imageRef) !== OFFICIAL_IMAGE) {
+            if (details?.build || imageRepository(support.identity.imageRef) === LOCAL_IMAGE_REPOSITORY) {
                 return { kind: "ready", identity: support.identity, installation: "local" };
             }
             if (current.repoDigests.length === 0) {
