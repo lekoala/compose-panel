@@ -242,6 +242,9 @@ async function writeMigrationConfig(args: UpdaterArgs, targetReference: string):
     if (!file) throw new MigrationConfigError("The Compose file of the panel deployment is missing.");
     const transformed = migrateComposeImageSource(file.source, args.service, args.imageRef, targetReference);
     if (transformed === file.source) throw new MigrationConfigError("The Compose file rewrite would not change the image source.");
+    if (Buffer.byteLength(transformed, "utf8") > COMPOSE_FILE_MAX_BYTES) {
+        throw new MigrationConfigError("The migrated Compose file would exceed the panel's file size limit.");
+    }
     const backupPath = migrationBackupPath(path);
     if (!isSafePath(backupPath) || !isInside(args.workingDir, backupPath)) {
         throw new MigrationConfigError("The migration backup path is not inside the deployment directory.");

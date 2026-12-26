@@ -783,6 +783,19 @@ services:
         expect(run.lines.some((line) => line.includes(`cp -- ${migrationBackupPath(join(dir, "compose.yaml"))}`))).toBe(true);
     });
 
+    test("refuses before writing when migration would exceed the Compose size limit", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "compose-panel-migration-"));
+        const oneLineBuild = `services:\n  panel:\n    build: .\n    image: compose-panel:local\n`;
+        const padded = oneLineBuild.padEnd(256 * 1024, "#");
+        writeFileSync(join(dir, "compose.yaml"), padded);
+        const run = migrationSetup(dir, { image: IMAGE_REF, build: false });
+        const code = await runSelfUpdate(migrationArgs(dir), run.deps);
+        expect(code).toBe(UPDATER_EXIT.refused);
+        expect(run.ups()).toBe(0);
+        expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(padded);
+        expect(existsSync(migrationBackupPath(join(dir, "compose.yaml")))).toBe(false);
+    });
+
     test("refuses a Compose path below a symlinked directory", async () => {
         const dir = mkdtempSync(join(tmpdir(), "compose-panel-migration-"));
         mkdirSync(join(dir, "real"));
