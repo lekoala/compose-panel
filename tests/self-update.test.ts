@@ -19,6 +19,7 @@ import {
     githubReleaseSource,
     recoveryCommands,
     rollbackCommands,
+    migrationRollbackCommands,
     shellQuote,
     updaterCommand,
     updaterRunArgs,
@@ -220,6 +221,21 @@ describe("recovery commands", () => {
             "docker compose -p compose-panel --project-directory '/srv/my panel/deploy' -f '/srv/my panel/deploy/compose.yaml' up -d --no-deps panel",
         ]);
         expect(shellQuote("it's")).toBe(`'it'\\''s'`);
+    });
+
+    test("migration rollback quotes paths with spaces and apostrophes", () => {
+        const spaced = {
+            ...target,
+            workingDir: "/srv/it's panel/deploy",
+            composeFiles: ["/srv/it's panel/deploy/compose.yaml"],
+        };
+        const backup = "/srv/it's panel/deploy/compose.yaml.before-official-image";
+        expect(migrationRollbackCommands(spaced, backup)).toEqual([
+            "cp -- '/srv/it'\\''s panel/deploy/compose.yaml.before-official-image' '/srv/it'\\''s panel/deploy/compose.yaml'",
+            "docker image tag compose-panel:rollback ghcr.io/lekoala/compose-panel:latest",
+            "cd '/srv/it'\\''s panel/deploy'",
+            "docker compose -p compose-panel --project-directory '/srv/it'\\''s panel/deploy' -f '/srv/it'\\''s panel/deploy/compose.yaml' up -d --no-deps --no-build --pull never panel",
+        ]);
     });
 
     test("the updater logs the same commands as the About page", async () => {
