@@ -11,6 +11,8 @@ import {
 import { rolloutPage } from "../src/features/rollout/views.ts";
 import { newSitePage } from "../src/features/new-site/views.ts";
 import { usageBar } from "../src/features/server/views.ts";
+import { containersPage } from "../src/features/containers/views.ts";
+import { imageReferenceCell } from "../src/web/docker-display.ts";
 import { escapeHtml, h } from "../src/framework/html.ts";
 import { formState } from "../src/framework/forms.ts";
 import { buildExplorerUrl } from "../src/database.ts";
@@ -99,7 +101,48 @@ test("shows health as a badge beside the run state, only for services with a che
 test("shortens a bare image ID and keeps the full ID as a tooltip", () => {
     const id = `sha256:${"ab".repeat(32)}`;
     const html = servicesSection([{ ...service("init", null), image: id }], "running").markup;
-    expect(html).toContain(`<code title="${id}">${"ab".repeat(6)}</code>`);
+    expect(html).toContain(`<code class="docker-ref" title="${id}">sha256:${"ab".repeat(6)}</code>`);
+});
+
+test("splits a pinned image reference into its tag and short digest", () => {
+    const digest = `sha256:${"cd".repeat(32)}`;
+    const html = imageReferenceCell(`ghcr.io/acme/app:1.3.0@${digest}`).markup;
+    expect(html).toContain(">ghcr.io/acme/app:1.3.0</code>");
+    expect(html).toContain(`>sha256:${"cd".repeat(6)}</code>`);
+    expect(html).not.toContain(`>${digest}</code>`);
+});
+
+test("container listings use fixed semantic columns and compact image references", () => {
+    const id = "a".repeat(64);
+    const digest = `sha256:${"cd".repeat(32)}`;
+    const html = containersPage({
+        csrf: "token",
+        filter: "running",
+        containers: [
+            {
+                id,
+                name: "frappe-backend-1",
+                image: `ghcr.io/acme/frappe-lms:local@${digest}`,
+                state: "running",
+                status: "Up 3 days (healthy)",
+                health: "healthy",
+                createdAt: "",
+                runningFor: "",
+                ports: "",
+                project: "frappe",
+                service: "backend",
+                configFiles: [],
+                workingDir: null,
+                category: "managed",
+                stack: "frappe",
+            },
+        ],
+    }).markup;
+    expect(html).toContain('class="table containers-table containers-table-full"');
+    expect(html).toContain(">ghcr.io/acme/frappe-lms:local</code>");
+    expect(html).toContain('<span class="container-status-main">Up 3 days</span>');
+    expect(html).toContain('<span class="container-status-secondary">healthy</span>');
+    expect(html).not.toContain(`>${digest}</code>`);
 });
 
 test("keeps health apart from run state and flags unhealthy services", () => {

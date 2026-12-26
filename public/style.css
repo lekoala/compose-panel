@@ -134,8 +134,34 @@ footer{border-top:1px solid var(--border);padding-block:1rem;color:var(--muted);
 .card .table{border:0}
 .table th,.table td{text-align:left;padding:.6rem .8rem;border-bottom:1px solid var(--border);vertical-align:top}
 .table th{font-size:.8rem;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
-.table tr:last-child td{border-bottom:0}
+.table tr:last-child td,.table tr:last-child th{border-bottom:0}
+.table-details{table-layout:fixed}
+.table-details th[scope="row"]{width:min(12rem,38%);font-size:.9rem;font-weight:600;color:var(--ink);text-transform:none;letter-spacing:0;white-space:nowrap}
+.table-details td{overflow-wrap:anywhere}
 .stack-name{font-weight:600}
+
+/* Container listings: names and states keep their share of the card; Docker
+ * references wrap inside their own column instead of sizing the whole table. */
+.containers-table{table-layout:fixed}
+.containers-table-full .col-name{width:25%}
+.containers-table-full .col-state{width:9%}
+.containers-table-full .col-detail{width:17%}
+.containers-table-full .col-image{width:32%}
+.containers-table-full .col-ports{width:17%}
+.containers-table-compact .col-name{width:27%}
+.containers-table-compact .col-state{width:10%}
+.containers-table-compact .col-category{width:15%}
+.containers-table-compact .col-image{width:30%}
+.containers-table-compact .col-ports{width:18%}
+.containers-table td{min-width:0}
+.containers-table .col-name,.containers-table .col-image,.containers-table .col-ports{overflow-wrap:anywhere}
+.containers-table .col-state{white-space:nowrap}
+.container-status-main,.container-status-secondary{display:block}
+.container-status-secondary{color:var(--muted);font-size:.85rem}
+.docker-ref{max-width:100%;overflow-wrap:anywhere}
+.docker-ref-stack{display:flex;flex-direction:column;gap:.15rem;align-items:flex-start}
+.docker-ref-secondary{color:var(--muted);font-size:.82rem}
+.docker-ref-list{display:flex;flex-direction:column;gap:.25rem;align-items:flex-start}
 
 /* Actions */
 .op-list{display:grid;gap:.5rem;margin-top:.75rem}
@@ -205,6 +231,7 @@ details[open] > summary{margin-bottom:.75rem}
   main{padding-block:1.25rem}
   h1{font-size:1.45rem}
   .user,.col-optional{display:none}
+  .containers-table-full .col-detail{width:0}
   .card{padding:.85rem .9rem}
   .table th,.table td{padding:.55rem .6rem}
   /* 16px keeps iOS Safari from zooming into focused fields. */
