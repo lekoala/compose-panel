@@ -1699,7 +1699,7 @@ CLI.
 ```sh
 docker image tag compose-panel:rollback ghcr.io/lekoala/compose-panel:latest
 cd /path/to/compose-panel/deploy
-docker compose -p compose-panel -f /path/to/compose-panel/deploy/compose.yaml up -d --no-deps --no-build --pull never panel
+docker compose -p compose-panel --project-directory /path/to/compose-panel/deploy -f /path/to/compose-panel/deploy/compose.yaml up -d --no-deps --no-build --pull never panel
 ```
 
 Nothing is downloaded and no file is edited. The next Check downloads the newer
