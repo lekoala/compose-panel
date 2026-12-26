@@ -216,8 +216,8 @@ describe("recovery commands", () => {
     test("quote paths with spaces so they can be pasted", () => {
         expect(recoveryCommands(target)).toEqual([
             "cd '/srv/my panel/deploy'",
-            "docker compose -p compose-panel -f '/srv/my panel/deploy/compose.yaml' pull panel",
-            "docker compose -p compose-panel -f '/srv/my panel/deploy/compose.yaml' up -d --no-deps panel",
+            "docker compose -p compose-panel --project-directory '/srv/my panel/deploy' -f '/srv/my panel/deploy/compose.yaml' pull panel",
+            "docker compose -p compose-panel --project-directory '/srv/my panel/deploy' -f '/srv/my panel/deploy/compose.yaml' up -d --no-deps panel",
         ]);
         expect(shellQuote("it's")).toBe(`'it'\\''s'`);
     });

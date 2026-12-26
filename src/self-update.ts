@@ -265,6 +265,8 @@ function composeCommand(target: ComposeIdentity): string {
         "compose",
         "-p",
         target.project,
+        "--project-directory",
+        target.workingDir,
         ...target.envFiles.flatMap((file) => ["--env-file", file]),
         ...target.composeFiles.flatMap((file) => ["-f", file]),
     ]

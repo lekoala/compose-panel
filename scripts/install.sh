@@ -1039,7 +1039,7 @@ migration_preflight() {
     MIGRATION_ENV_FILES="$(timeout 20 docker inspect -f '{{index .Config.Labels "com.docker.compose.project.environment_file"}}' compose-panel)" ||
         installer_die "Cannot inspect the panel env files."
     [ "$MIGRATION_ENV_FILES" = "<no value>" ] && MIGRATION_ENV_FILES=""
-    local -a compose_cmd=(docker compose -p "$MIGRATION_PROJECT") env_items=()
+    local -a compose_cmd=(docker compose -p "$MIGRATION_PROJECT" --project-directory "$MIGRATION_WORKDIR") env_items=()
     if [ -n "$MIGRATION_ENV_FILES" ]; then
         IFS=',' read -ra env_items <<< "$MIGRATION_ENV_FILES"
         local env_file
