@@ -723,13 +723,15 @@ services:
         const lines: string[] = [];
         let configReads = 0;
         let ups = 0;
+        let forced = false;
         const provider = {
             serviceImageDetails: async () => {
                 configReads += 1;
                 return configReads === 1 ? { image: localRef, build: true } : secondConfig;
             },
-            recreateService: async () => {
+            recreateService: async (input: { force?: boolean }) => {
                 ups += 1;
+                forced = input.force === true;
                 return { code: 0, stdout: "", stderr: "", timedOut: false, truncated: false };
             },
         } as unknown as ComposeProvider;
@@ -757,6 +759,7 @@ services:
         return {
             lines,
             ups: () => ups,
+            forced: () => forced,
             deps: {
                 runner,
                 provider,
@@ -776,6 +779,7 @@ services:
         const code = await runSelfUpdate(migrationArgs(dir), run.deps);
         expect(code).toBe(UPDATER_EXIT.updated);
         expect(run.ups()).toBe(1);
+        expect(run.forced()).toBe(true);
         const migrated = readFileSync(join(dir, "compose.yaml"), "utf8");
         expect(migrated).toContain(`image: ${IMAGE_REF}`);
         expect(migrated).not.toContain("build:");

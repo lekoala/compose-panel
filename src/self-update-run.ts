@@ -361,6 +361,7 @@ export async function runSelfUpdate(args: UpdaterArgs, deps: UpdaterDeps): Promi
     const up = await provider.recreateService({
         ...files,
         service: args.service,
+        force: args.migrateToOfficial,
         timeoutMs: deps.upTimeoutMs ?? 5 * 60 * 1000,
         onOutput: deps.write,
     });
