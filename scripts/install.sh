@@ -1098,6 +1098,16 @@ remove_finished_updater() {
     logged timeout 60 docker container rm compose-panel-updater
 }
 
+migration_caddy_refresh_command() {
+    if [ "$MIGRATION_COMPOSE_FILE" = "$REPO/deploy/compose.prod.yaml" ]; then
+        printf 'sudo bash scripts/setup-caddy.sh --install --production'
+    elif [ "$MIGRATION_COMPOSE_FILE" = "$REPO/deploy/compose.yaml" ]; then
+        printf 'sudo bash scripts/setup-caddy.sh --install'
+    else
+        return 1
+    fi
+}
+
 run_official_migration() {
     [ -n "${MIGRATION_TARGET_REF:-}" ] || installer_die "No official migration target was selected."
     local migration_constraint="${MIGRATION_CONSTRAINT:-}"
@@ -1173,7 +1183,12 @@ run_official_migration() {
     }
     printf '  ok    Panel migrated to %s\n' "$MIGRATION_TARGET_REF"
     printf '  note  Rollback commands are in: docker logs compose-panel-updater\n'
-    printf '  note  Refresh the host helper after migration: sudo bash scripts/setup-caddy.sh --install --production\n'
+    local caddy_refresh
+    if caddy_refresh="$(migration_caddy_refresh_command)"; then
+        printf '  note  Refresh the host helper after migration: %s\n' "$caddy_refresh"
+    else
+        printf '  note  Refresh the host helper from the checkout that owns this Compose deployment.\n'
+    fi
 }
 
 installer_apply() {

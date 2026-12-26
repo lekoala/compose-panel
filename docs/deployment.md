@@ -1740,20 +1740,25 @@ unrelated byte of the Compose file. It changes only the panel service's direct
 kept byte-for-byte as `<compose-file>.before-official-image`, and the local
 image as `compose-panel:rollback`. The exact rollback commands are printed in
 `docker logs compose-panel-updater` and shown by the next panel after a
-browser migration: restore the file first, retag the rollback image to the
-original local reference, then recreate only the panel service with
+browser migration: restore the file first, retag the immutable previous image
+ID to the original local reference, then recreate only the panel service with
 `--no-deps --no-build --pull never`.
 
 A panel already running a new enough local build can instead use **About**:
 Check downloads and verifies the official `latest` image under the same
 72-hour release policy as an update, then Migrate starts the same updater.
 Older local builds cannot contain that button, so the installer mode is the
-first migration path. After migration, refresh the host helper as after any
-panel update:
+first migration path. Migration changes the image source, not the deployment
+mode: refresh the host helper with the Compose file the deployment already
+used. For the documented local deployment that is `deploy/compose.yaml`:
 
 ```sh
-sudo bash scripts/setup-caddy.sh --install --production
+sudo bash scripts/setup-caddy.sh --install
 ```
+
+Use `--production` only when the migrated deployment was already using
+`deploy/compose.prod.yaml`. The installer prints the matching command after a
+host migration.
 
 ### Upgrade and rollback
 

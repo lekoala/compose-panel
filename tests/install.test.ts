@@ -104,6 +104,20 @@ describe.skipIf(process.platform === "win32")("host installer isolated fixtures"
         expect(versioned.stdout).toBe(`ghcr.io/lekoala/compose-panel:0.7.0|ghcr.io/lekoala/compose-panel@sha256:${"a".repeat(64)}`);
     });
 
+    test("the post-migration Caddy refresh follows the preserved Compose file, not the image source", async () => {
+        const local = await shell('REPO="$1"; MIGRATION_COMPOSE_FILE="$REPO/deploy/compose.yaml"; migration_caddy_refresh_command', [dir]);
+        expect(local.code).toBe(0);
+        expect(local.stdout).toBe("sudo bash scripts/setup-caddy.sh --install");
+        const production = await shell(
+            'REPO="$1"; MIGRATION_COMPOSE_FILE="$REPO/deploy/compose.prod.yaml"; migration_caddy_refresh_command',
+            [dir],
+        );
+        expect(production.code).toBe(0);
+        expect(production.stdout).toBe("sudo bash scripts/setup-caddy.sh --install --production");
+        const custom = await shell('REPO="$1"; MIGRATION_COMPOSE_FILE="$REPO/custom/compose.yaml"; migration_caddy_refresh_command', [dir]);
+        expect(custom.code).not.toBe(0);
+    });
+
     test("the migration CLI mode selects, confirms and runs only the migration path", async () => {
         const result = await shell(
             `
