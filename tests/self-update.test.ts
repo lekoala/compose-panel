@@ -689,6 +689,14 @@ services:
 
         const aligned = deployment.replace("image: compose-panel:local", "image:    compose-panel:local   # local build");
         expect(migrateComposeImageSource(aligned, "panel", localRef, IMAGE_REF)).toContain(`image:    ${IMAGE_REF}   # local build`);
+
+        const quotedBuild = deployment.replace(
+            "    build:\n      context: ..\n      dockerfile: Dockerfile\n",
+            '    build: "https://example.test/repository.git#main" # build context\n',
+        );
+        const rewrittenQuotedBuild = migrateComposeImageSource(quotedBuild, "panel", localRef, IMAGE_REF);
+        expect(rewrittenQuotedBuild).toContain(`image: ${IMAGE_REF}`);
+        expect(rewrittenQuotedBuild).not.toContain("build:");
     });
 
     test("refuses indirect or atypical image source configuration", () => {
@@ -700,6 +708,11 @@ services:
         expect(() => migrateComposeImageSource(mixedEndings, "panel", localRef, IMAGE_REF)).toThrow(/mixes line ending styles/);
         const foldedBuild = deployment.replace("    build:\n      context: ..\n      dockerfile: Dockerfile\n", "    build: >-\n      .\n");
         expect(() => migrateComposeImageSource(foldedBuild, "panel", localRef, IMAGE_REF)).toThrow(/spans several lines/);
+        const openQuotedBuild = deployment.replace(
+            "    build:\n      context: ..\n      dockerfile: Dockerfile\n",
+            '    build: "context\\"\n      continuation\n',
+        );
+        expect(() => migrateComposeImageSource(openQuotedBuild, "panel", localRef, IMAGE_REF)).toThrow(/spans several lines/);
     });
 
     test("runs the migration updater from the verified target image with a writable deployment", () => {

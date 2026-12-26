@@ -28,16 +28,46 @@ function structural(line: string): boolean {
     return line.trim() !== "" && !line.trimStart().startsWith("#");
 }
 
+function closingQuoteIndex(value: string, quote: string): number | null {
+    for (let index = 1; index < value.length; index++) {
+        const char = value[index]!;
+        if (quote === '"' && char === "\\") {
+            index++;
+            continue;
+        }
+        if (char !== quote) continue;
+        if (quote === "'" && value[index + 1] === "'") {
+            index++;
+            continue;
+        }
+        return index;
+    }
+    return null;
+}
+
 function scalarValue(line: string): string | null {
-    const match = /^[ ]*[A-Za-z0-9_.-]+:[ \t]*([^#]*?)([ \t]*(?:#.*)?)$/.exec(line);
+    const match = /^[ ]*[A-Za-z0-9_.-]+:[ \t]*/.exec(line);
     if (!match) return null;
-    return match[1]!.trimEnd();
+    const rest = line.slice(match[0].length);
+    const quote = rest[0] === "'" || rest[0] === '"' ? rest[0] : null;
+    if (quote !== null) {
+        const closing = closingQuoteIndex(rest, quote);
+        return (closing === null ? rest : rest.slice(0, closing + 1)).trimEnd();
+    }
+    let end = rest.length;
+    for (let index = 0; index < rest.length; index++) {
+        if (rest[index] === "#" && (index === 0 || rest[index - 1] === " " || rest[index - 1] === "\t")) {
+            end = index;
+            break;
+        }
+    }
+    return rest.slice(0, end).trimEnd();
 }
 
 function multilineScalar(value: string): boolean {
     if (/^[|>]/.test(value)) return true;
     const quote = value[0];
-    return (quote === "'" || quote === '"') && (value.length === 1 || !value.endsWith(quote));
+    return (quote === "'" || quote === '"') && closingQuoteIndex(value, quote) === null;
 }
 
 /** The fixed sibling file preserving the pre-migration Compose configuration. */
