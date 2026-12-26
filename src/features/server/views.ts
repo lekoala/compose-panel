@@ -21,6 +21,7 @@ import {
     type StackUsage,
 } from "../../insights.ts";
 import { MAINTENANCE_SCOPES, type MaintenanceScope } from "../../maintenance.ts";
+import { imageIdCell, imageReferenceCell } from "../../web/docker-display.ts";
 import { formatBytes, formatPercent } from "../../web/format.ts";
 import type { ImageBuildCatalog, ImageBuildRecipe } from "../../image-catalog.ts";
 import type { ServerAddress } from "../../server-addresses.ts";
@@ -203,7 +204,11 @@ function imageRows(images: ImageStorageReport): SafeHtml {
         const box = selectable
             ? h`<input type="checkbox" name="image" value="${entry.id!}" checked aria-label="Select ${refs} (${shortId(entry.id)})">`
             : "";
-        return h`<tr><td>${box}</td><td><code>${refs}</code><div class="muted">ID <code>${shortId(entry.id)}</code></div></td><td class="num">${bytesText(entry.uniqueBytes)}</td><td>${IMAGE_STATE_LABELS[entry.state]}</td></tr>`;
+        const referenceList = entry.references.length
+            ? h`<span class="docker-ref-list">${entry.references.map((reference) => imageReferenceCell(reference))}</span>`
+            : h`<span class="muted">&lt;none&gt;</span>`;
+        const id = entry.id ? imageIdCell(entry.id) : h`<span class="muted">unknown</span>`;
+        return h`<tr><td>${box}</td><td>${referenceList}<div class="muted">ID ${id}</div></td><td class="num">${bytesText(entry.uniqueBytes)}</td><td>${IMAGE_STATE_LABELS[entry.state]}</td></tr>`;
     })}`;
 }
 

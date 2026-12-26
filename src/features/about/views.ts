@@ -72,7 +72,7 @@ export function aboutPage(options: AboutPageOptions): SafeHtml {
                   title: "Self-update unavailable.",
               })
             : "";
-    const panelCard = h`<section class="card"><h2>This panel</h2><div class="table-wrap"><table class="table"><tbody>${rows}</tbody></table></div>${unsupported}</section>`;
+    const panelCard = h`<section class="card"><h2>This panel</h2><div class="table-wrap"><table class="table table-details"><tbody>${rows}</tbody></table></div>${unsupported}</section>`;
 
     const lastRun = status.lastRun;
     const updating = options.pending || (lastRun.kind === "run" && lastRun.run.outcome === "running");
@@ -148,7 +148,9 @@ export function aboutPage(options: AboutPageOptions): SafeHtml {
         const imageRow = (label: string, version: string | null, id: string | null): SafeHtml =>
             id ? detailRow(label, h`${version ? h`<span class="version">${version}</span> ` : ""}<code>${id}</code>`) : EMPTY;
         const images = h`${imageRow("Previous image", run.previousVersion, run.previousImage)}${imageRow("Target image", run.targetVersion, run.targetImage)}`;
-        const imagesTable = images.markup ? h`<div class="table-wrap"><table class="table"><tbody>${images}</tbody></table></div>` : "";
+        const imagesTable = images.markup
+            ? h`<div class="table-wrap"><table class="table table-details"><tbody>${images}</tbody></table></div>`
+            : "";
         const ended = run.finishedAt ? h`<span class="muted">ended ${timeTag(run.finishedAt)}</span>` : "";
         lastCard = h`<section class="card"><h2>Last update</h2>
 <p class="meta"><span class="state ${outcome.cls}">${outcome.label}</span><span class="muted">started ${timeTag(run.startedAt)}</span>${ended}</p>

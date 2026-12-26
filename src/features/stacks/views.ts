@@ -8,6 +8,7 @@ import type { ImageCheckView, NotTrackedReason, RemoteCheckReason, ServiceRemote
 import type { OperationAction, OperationView } from "../../operations.ts";
 import type { StackRecipe } from "../../recipes.ts";
 import { normalizeReference, type ServiceUpdate } from "../../updates.ts";
+import { imageReferenceCell } from "../../web/docker-display.ts";
 import { formatBytes } from "../../web/format.ts";
 import { versionText } from "../../web/version.ts";
 
@@ -398,10 +399,7 @@ export function updateText(update: ServiceUpdate): SafeHtml {
 
 function imageCell(service: ComposeService, update: ServiceUpdate | undefined): SafeHtml {
     if (!service.image) return h`<span class="muted">—</span>`;
-    // A locally built image without a tag is reported by its full ID: show the
-    // short form (as `docker images` does) and keep the full one as a tooltip.
-    const id = /^sha256:([0-9a-f]{64})$/.exec(service.image);
-    const image = id ? h`<code title="${service.image}">${id[1]!.slice(0, 12)}</code>` : h`<code>${service.image}</code>`;
+    const image = imageReferenceCell(service.image);
     if (!update) return image;
     // Link targets come from image labels: validated as http(s) in updates.ts,
     // escaped here, and opened without referrer or opener access.

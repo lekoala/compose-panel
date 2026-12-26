@@ -8,6 +8,7 @@ import {
 } from "../../container-state.ts";
 import { documentHtml, detailRow, note, type NavigationOptions } from "../../html.ts";
 import { h, type SafeHtml } from "../../framework/html.ts";
+import { imageReferenceCell } from "../../web/docker-display.ts";
 
 const HEALTH_LABELS: Record<string, string> = { healthy: "Healthy", unhealthy: "Unhealthy", starting: "Starting" };
 
@@ -38,15 +39,20 @@ function containerNameCell(container: ClassifiedContainer): SafeHtml {
     return h`<a href="/containers/${encodeURIComponent(container.id)}">${name}</a>`;
 }
 
+/** Docker's compact status (`Up 3 weeks (healthy)`), with health on a second line. */
+function containerStatusCell(status: string): SafeHtml {
+    if (!status) return h`<span class="muted">—</span>`;
+    const match = /^(.*) \(([^)]+)\)$/.exec(status);
+    if (!match) return h`${status}`;
+    return h`<span class="container-status-main">${match[1]}</span><span class="container-status-secondary">${match[2]}</span>`;
+}
+
 function containerRows(containers: ClassifiedContainer[], columns: "full" | "compact"): SafeHtml {
     return h`${containers.map((container) => {
-        const detail =
-            columns === "full"
-                ? h`<td class="col-optional">${container.status ? container.status : h`<span class="muted">—</span>`}</td>`
-                : "";
-        const category = columns === "compact" ? h`<td>${CONTAINER_CATEGORY_LABELS[container.category]}</td>` : "";
-        const image = columns === "full" ? h`<td>${container.image}</td>` : "";
-        return h`<tr><td>${containerNameCell(container)}</td><td>${containerStateBadge(container.state)}</td>${category}${detail}${image}<td>${portsCell(container.ports)}</td></tr>`;
+        const detail = columns === "full" ? h`<td class="col-detail col-optional">${containerStatusCell(container.status)}</td>` : "";
+        const category = columns === "compact" ? h`<td class="col-category">${CONTAINER_CATEGORY_LABELS[container.category]}</td>` : "";
+        const image = container.image ? imageReferenceCell(container.image) : h`<span class="muted">—</span>`;
+        return h`<tr><td class="col-name">${containerNameCell(container)}</td><td class="col-state">${containerStateBadge(container.state)}</td>${category}${detail}<td class="col-image">${image}</td><td class="col-ports">${portsCell(container.ports)}</td></tr>`;
     })}`;
 }
 
@@ -64,9 +70,10 @@ export function otherContainersSection(
     const others = containers.filter((container) => container.category !== "managed" && matchesContainerFilter(container.state, filter));
     const link = h`<p><a href="/containers">View all containers →</a></p>`;
     const head = h`<th>Name</th><th>State</th><th>Category</th><th>Image</th><th>Ports</th>`;
+    const columns = h`<colgroup><col class="col-name"><col class="col-state"><col class="col-category"><col class="col-image"><col class="col-ports"></colgroup>`;
     const content =
         others.length > 0
-            ? h`<p class="muted">Docker containers outside managed stacks. Read only: Compose Panel never starts, stops or removes them.</p><div class="table-wrap"><table class="table"><thead><tr>${head}</tr></thead><tbody>${containerRows(others, "compact")}</tbody></table></div>${link}`
+            ? h`<p class="muted">Docker containers outside managed stacks. Read only: Compose Panel never starts, stops or removes them.</p><div class="table-wrap"><table class="table containers-table containers-table-compact">${columns}<thead><tr>${head}</tr></thead><tbody>${containerRows(others, "compact")}</tbody></table></div>${link}`
             : h`<p class="muted">No other containers running. <a href="/containers?state=all">See all containers</a>.</p>`;
     return h`<section class="card"><h2>Other containers</h2>${content}</section>`;
 }
@@ -104,7 +111,8 @@ export function containersPage(options: ContainersPageOptions): SafeHtml {
     const sections = h`${order.map((category) => {
         const list = visible.filter((container) => container.category === category);
         if (list.length === 0) return "";
-        const content = h`<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>State</th><th class="col-optional">Detail</th><th>Image</th><th>Ports</th></tr></thead><tbody>${containerRows(list, "full")}</tbody></table></div>`;
+        const columns = h`<colgroup><col class="col-name"><col class="col-state"><col class="col-detail col-optional"><col class="col-image"><col class="col-ports"></colgroup>`;
+        const content = h`<div class="table-wrap"><table class="table containers-table containers-table-full">${columns}<thead><tr><th>Name</th><th>State</th><th class="col-optional">Detail</th><th>Image</th><th>Ports</th></tr></thead><tbody>${containerRows(list, "full")}</tbody></table></div>`;
         return h`<section class="card"><h2>${CONTAINER_CATEGORY_LABELS[category]} <span class="muted">(${list.length})</span></h2>${content}</section>`;
     })}`;
     const body = h`<p class="crumbs"><a href="/">← All stacks</a></p><div class="page-head"><h1>Containers</h1></div><p class="lead">Every container Docker reports. <strong>Managed</strong> containers belong to a stack and are driven from its page; <strong>External Compose</strong> and <strong>Standalone</strong> containers are observed only. Read only: no start, stop, restart or remove.</p>${options.note ? note("warn", options.note) : ""}<div class="toolbar">${filters}</div>${sections.markup || options.note ? sections : note("info", "No containers match this view.")}`;
@@ -211,7 +219,7 @@ export function containerDetailPage(options: ContainerDetailPageOptions): SafeHt
             : "";
     let extras: SafeHtml;
     if (details) {
-        extras = h`<section class="card"><h2>Details</h2><div class="table-wrap"><table class="table"><tbody>${detailRow("Container ID", h`<code>${details.id}</code>`)}${detailRow("Image", details.image ? h`<code>${details.image}</code>` : h`<span class="muted">—</span>`)}${detailRow("State", h`${containerStateBadge(details.state)} <span class="muted">${container.status}</span>`)}${detailRow("Health", healthCell(details.health))}${detailRow("Restart policy", details.restartPolicy ? h`<code>${details.restartPolicy}</code>` : h`<span class="muted">—</span>`)}${detailRow("Created", containerTime(details.created))}${detailRow("Started", containerTime(details.startedAt))}${detailRow("Finished", containerTime(details.finishedAt))}${detailRow("Exit code", details.exitCode !== null ? h`<code>${details.exitCode}</code>` : h`<span class="muted">—</span>`)}</tbody></table></div></section>${containerPortsSection(details)}${containerNetworksSection(details)}${containerMountsSection(details)}`;
+        extras = h`<section class="card"><h2>Details</h2><div class="table-wrap"><table class="table table-details"><tbody>${detailRow("Container ID", h`<code>${details.id}</code>`)}${detailRow("Image", details.image ? h`<code>${details.image}</code>` : h`<span class="muted">—</span>`)}${detailRow("State", h`${containerStateBadge(details.state)} <span class="muted">${container.status}</span>`)}${detailRow("Health", healthCell(details.health))}${detailRow("Restart policy", details.restartPolicy ? h`<code>${details.restartPolicy}</code>` : h`<span class="muted">—</span>`)}${detailRow("Created", containerTime(details.created))}${detailRow("Started", containerTime(details.startedAt))}${detailRow("Finished", containerTime(details.finishedAt))}${detailRow("Exit code", details.exitCode !== null ? h`<code>${details.exitCode}</code>` : h`<span class="muted">—</span>`)}</tbody></table></div></section>${containerPortsSection(details)}${containerNetworksSection(details)}${containerMountsSection(details)}`;
     } else {
         extras = h`<section class="card"><h2>Details</h2><p class="muted">No details available.</p></section><section class="card"><h2>Ports</h2><p class="muted">Ports are shown from the container list: <code>${container.ports || "none"}</code>.</p></section>`;
     }
