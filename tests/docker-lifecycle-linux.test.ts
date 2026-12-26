@@ -781,6 +781,8 @@ describe.skipIf(!enabled)("Docker lifecycle on a disposable lab daemon", () => {
             "compose",
             "-p",
             "cp-qa-migrate",
+            "--project-directory",
+            dir,
             "-f",
             join(dir, "compose.yaml"),
             "up",
