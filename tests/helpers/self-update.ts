@@ -73,6 +73,8 @@ export interface FakeDocker {
     inspectOutput: string;
     localBuild: boolean;
     imageInspectFails: boolean;
+    /** Simulate containerd recording a digest for a local, never-pushed build. */
+    localDigest: boolean;
     /** The daemon starts the updater even though `container run` fails (client timeout). */
     startsOnFailure: boolean;
     /** `State.Error` of the updater (a failed start leaves it `created`). */
@@ -101,6 +103,7 @@ export function fakeDocker(): FakeDocker {
         inspectOutput: panelInspect(),
         localBuild: false,
         imageInspectFails: false,
+        localDigest: false,
         startsOnFailure: false,
         updaterError: "",
         waitFails: false,
@@ -109,7 +112,7 @@ export function fakeDocker(): FakeDocker {
         runner: async (args) => {
             docker.calls.push(args);
             const key = args.slice(0, 2).join(" ");
-            if (key === "container inspect" && args[3] === PANEL_ID) return ok(docker.inspectOutput);
+            if (key === "container inspect" && (args[3] === PANEL_ID || args[3] === "compose-panel")) return ok(docker.inspectOutput);
             if (key === "container inspect" && args[3] === UPDATER_NAME) {
                 if (docker.inspectFailsAfterRun && docker.calls.some((call) => call[1] === "run")) {
                     return { code: 1, stdout: "", stderr: "Cannot connect to the Docker daemon", timedOut: false, truncated: false };
@@ -141,10 +144,27 @@ export function fakeDocker(): FakeDocker {
             if (key === "image inspect") {
                 if (docker.imageInspectFails)
                     return { code: 1, stdout: "[]", stderr: "Error: daemon unavailable", timedOut: false, truncated: false };
-                const digests = docker.localBuild ? [] : undefined;
-                const old = image(OLD_IMAGE, docker.pulled ? [] : [IMAGE_REF], "0.2.0", digests);
-                const next = image(NEW_IMAGE, [IMAGE_REF], "0.3.0", digests);
+                const oldDigests = docker.localBuild ? (docker.localDigest ? [`compose-panel@sha256:${"1".repeat(64)}`] : []) : undefined;
+                const old = image(
+                    OLD_IMAGE,
+                    docker.pulled ? [] : [docker.localBuild ? "compose-panel:local" : IMAGE_REF],
+                    "0.2.0",
+                    oldDigests,
+                );
+                const next = image(NEW_IMAGE, [IMAGE_REF], "0.3.0");
                 return ok(JSON.stringify(docker.pulled ? [old, next] : [old]));
+            }
+            if (args.at(-3) === "config" && args.at(-2) === "--format" && args.at(-1) === "json") {
+                return ok(
+                    JSON.stringify({
+                        services: {
+                            panel: {
+                                image: docker.localBuild ? "compose-panel:local" : IMAGE_REF,
+                                ...(docker.localBuild ? { build: { context: WORKING_DIR } } : {}),
+                            },
+                        },
+                    }),
+                );
             }
             if (key === "image pull") {
                 if (docker.pullResult.code === 0) docker.pulled = true;
@@ -156,7 +176,16 @@ export function fakeDocker(): FakeDocker {
                 return ok();
             }
             if (key === "container run") {
-                if (docker.runResult.code === 0 || docker.startsOnFailure) docker.updater = { status: "running", exitCode: 0 };
+                if (docker.runResult.code === 0 || docker.startsOnFailure) {
+                    const labels: Record<string, string> = {};
+                    for (const [index, arg] of args.entries()) {
+                        if (arg !== "--label") continue;
+                        const label = args[index + 1] ?? "";
+                        const separator = label.indexOf("=");
+                        if (separator > 0) labels[label.slice(0, separator)] = label.slice(separator + 1);
+                    }
+                    docker.updater = { status: "running", exitCode: 0, labels };
+                }
                 return docker.runResult;
             }
             if (key === "container wait") {

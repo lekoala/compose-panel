@@ -79,6 +79,53 @@ describe.skipIf(process.platform === "win32")("host installer isolated fixtures"
         expect((await stat(compose)).mode & 0o777).toBe(0o640);
     });
 
+    test.skipIf(!Bun.which("python3"))("migration keeps a mutable official tag and constrains a requested version by digest", async () => {
+        const registry = {
+            schema: 1,
+            releases: [{ version: "0.7.0", digest: `sha256:${"a".repeat(64)}` }],
+        };
+        await writeFile(join(dir, "releases.json"), JSON.stringify(registry));
+        const env = { SUDO_UID: String(process.getuid!()), SUDO_GID: String(process.getgid!()) };
+        const latest = await shell(
+            'REPO="$1"; select_migration_target ""; printf "%s|%s" "$MIGRATION_TARGET_REF" "$MIGRATION_CONSTRAINT"',
+            [dir],
+            "",
+            env,
+        );
+        expect(latest.code).toBe(0);
+        expect(latest.stdout).toBe("ghcr.io/lekoala/compose-panel:latest|");
+        const versioned = await shell(
+            'REPO="$1"; select_migration_target 0.7.0; printf "%s|%s" "$MIGRATION_TARGET_REF" "$MIGRATION_CONSTRAINT"',
+            [dir],
+            "",
+            env,
+        );
+        expect(versioned.code).toBe(0);
+        expect(versioned.stdout).toBe(`ghcr.io/lekoala/compose-panel:0.7.0|ghcr.io/lekoala/compose-panel@sha256:${"a".repeat(64)}`);
+    });
+
+    test("the migration CLI mode selects, confirms and runs only the migration path", async () => {
+        const result = await shell(
+            `
+LOG="$(mktemp)"
+installer_prepare() { :; }
+acquire_installer_lock() { :; }
+select_migration_target() { printf 'select:%s\n' "$1"; }
+migration_preflight() { printf 'preflight\n'; }
+show_migration_plan() { printf 'plan\n'; }
+confirm_plan() { printf 'confirm\n'; }
+secure_installer_log() { printf 'secure-log\n'; }
+run_official_migration() { printf 'run\n'; }
+select_panel_image() { printf 'wrong-select\n'; }
+installer_preflight() { printf 'wrong-preflight\n'; }
+installer_apply() { printf 'wrong-apply\n'; }
+installer_main --migrate-to-official --yes --version 0.7.0
+`,
+        );
+        expect(result.code).toBe(0);
+        expect(result.stdout).toBe("select:0.7.0\npreflight\nplan\nconfirm\nsecure-log\nrun\n");
+    });
+
     test("recreating the helper-enabled panel uses the matching digest without retagging an image", async () => {
         const script = `
 COMPOSE_PANEL_SETUP_LIB=1 source "$1"

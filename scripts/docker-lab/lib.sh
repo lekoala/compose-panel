@@ -47,6 +47,14 @@ lab_start() {
     mkdir -m 700 "$LAB_DIR/socket"
 
     local args=(-d --name "$LAB_NAME" --privileged)
+    # Some lifecycle fixtures need real RepoDigests for ghcr.io without using
+    # the public registry. Opt-in loopback resolution keeps that traffic inside
+    # the disposable daemon; the suite publishes its own registry on 80 there.
+    local dockerd_insecure=()
+    if [ "${LAB_GHCR_LOOPBACK:-0}" = 1 ]; then
+        args+=(--add-host ghcr.io:127.0.0.1)
+        dockerd_insecure=(--insecure-registry ghcr.io)
+    fi
     if [ -n "${LAB_PUBLISH:-}" ]; then
         args+=(-p "$LAB_PUBLISH")
     fi
@@ -55,7 +63,7 @@ lab_start() {
         -v "$LAB_SHARED:$LAB_SHARED"
         --entrypoint dind
         "$LAB_IMAGE"
-        dockerd -H unix:///lab/docker.sock --label compose-panel-lab=1
+        dockerd -H unix:///lab/docker.sock --label compose-panel-lab=1 "${dockerd_insecure[@]}"
     )
     if ! LAB_CONTAINER_ID="$(lab_outer_docker run "${args[@]}")"; then
         LAB_CONTAINER_ID=""

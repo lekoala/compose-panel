@@ -239,6 +239,12 @@ export interface ComposeProvider {
      */
     serviceImage(input: ComposeProjectFiles & { service: string }): Promise<string | null>;
     /**
+     * Read-only: the image reference one service resolves to, plus whether the
+     * effective configuration still builds it locally. Only those two facts
+     * leave the provider. `null` when Compose fails or the service is absent.
+     */
+    serviceImageDetails(input: ComposeProjectFiles & { service: string }): Promise<{ image: string; build: boolean } | null>;
+    /**
      * Recreate one service from the local image only:
      * `up -d --no-deps --no-build --pull never <service>`. Nothing is pulled or
      * built, and no other service is touched. `force: true` adds
@@ -651,18 +657,25 @@ class DockerComposeProvider implements ComposeProvider {
         return args;
     }
 
-    async serviceImage(input: ComposeProjectFiles & { service: string }): Promise<string | null> {
+    async serviceImageDetails(input: ComposeProjectFiles & { service: string }): Promise<{ image: string; build: boolean } | null> {
         if (!this.caps.operations.config) throw new ComposeUnsupportedError("config");
         const result = await this.runner([...this.projectArgs(input), "config", "--format", "json"], { cwd: input.cwd });
         if (result.code !== 0 || result.timedOut || result.truncated) return null;
         try {
-            const value = JSON.parse(result.stdout) as { services?: Record<string, { image?: unknown }> } | null;
-            const image = value?.services?.[input.service]?.image;
-            return typeof image === "string" ? image : null;
+            const value = JSON.parse(result.stdout) as {
+                services?: Record<string, { image?: unknown; build?: unknown }>;
+            } | null;
+            const service = value?.services?.[input.service];
+            if (!service || typeof service.image !== "string") return null;
+            return { image: service.image, build: service.build !== undefined && service.build !== null && service.build !== false };
         } catch {
             // Config and stderr may contain secrets; expose neither.
             return null;
         }
+    }
+
+    async serviceImage(input: ComposeProjectFiles & { service: string }): Promise<string | null> {
+        return (await this.serviceImageDetails(input))?.image ?? null;
     }
 
     recreateService(

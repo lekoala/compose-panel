@@ -7,6 +7,11 @@ versioned in the repository and the 72-hour wait starts from the later of
 release publication and the latest registration of its digest. Failed
 publication remains retryable, including a replacement image.
 
+Amended by [ADR 0069](0069-official-image-migration.md): a locally built image
+is no longer only unsupported. It can be migrated explicitly to the official
+image through the narrow file rewrite and updater contract defined there;
+ordinary self-update keeps this ADR's read-only deployment-directory contract.
+
 ## Context
 Updating the panel meant an SSH session on the host: pull or rebuild the image,
 then `docker compose up -d` from the deployment directory. Administrators asked
@@ -161,16 +166,17 @@ brings it into scope, in a deliberately narrow form.
 
 ## Not decided here
 - Checking a registry without pulling (roadmap, ADR 0011).
-- Choosing a specific version, or rewriting the image reference. Following
-  `latest` only ever offers the newest release, even when an older one is
-  eligible and the newest is still young.
+- Choosing a specific version in the browser. Following `latest` only ever
+  offers the newest release, even when an older one is eligible and the newest
+  is still young. Migration of the image source itself is decided in ADR 0069.
 - Signatures (Cosign) and provenance attestations: a later improvement of the
   publishing chain.
 - Updates on a schedule or without a click (no scheduler), and an automatic
   rollback.
 - Installs outside the documented Docker deployment (no container, a
-  `DOCKER_HOST` other than the mounted socket, Podman, a locally built image,
-  another image repository).
+  `DOCKER_HOST` other than the mounted socket, Podman, another image
+  repository). Local-build migration is the separate, explicit scope of ADR
+  0069.
 
 ## Consequences
 - Updating from the browser takes two clicks (check, then install) and one

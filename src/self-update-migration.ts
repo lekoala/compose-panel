@@ -1,0 +1,154 @@
+/**
+ * Controlled migration of a local-build panel deployment to the official image
+ * (ADR 0069). The Compose file rewrite is deliberately line-oriented: only the
+ * one service's direct `image` and `build` keys are touched, and layouts the
+ * migration cannot prove are refused instead of normalized through a parser.
+ */
+
+export class MigrationConfigError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = "MigrationConfigError";
+    }
+}
+
+function escapeRegExp(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function indentation(line: string): number | null {
+    const match = /^( *)/.exec(line);
+    if (!match) return null;
+    const spaces = match[1] ?? "";
+    if (line[spaces.length] === "\t") return null;
+    return spaces.length;
+}
+
+function structural(line: string): boolean {
+    return line.trim() !== "" && !line.trimStart().startsWith("#");
+}
+
+function scalarValue(line: string): string | null {
+    const match = /^[ ]*[A-Za-z0-9_.-]+:[ \t]*([^#]*?)([ \t]*(?:#.*)?)$/.exec(line);
+    if (!match) return null;
+    return match[1]!.trimEnd();
+}
+
+/** The fixed sibling file preserving the pre-migration Compose configuration. */
+export function migrationBackupPath(composeFile: string): string {
+    return `${composeFile}.before-official-image`;
+}
+
+/**
+ * Replace the service's explicit local image reference with `targetRef` and
+ * remove its direct `build` key. The current image must be a plain scalar in
+ * the same service block: interpolation, anchors, multi-line values and other
+ * indirect forms are refused because rewriting them would change more than
+ * the image source.
+ */
+export function migrateComposeImageSource(source: string, service: string, currentRef: string, targetRef: string): string {
+    const newline = source.includes("\r\n") ? "\r\n" : "\n";
+    const lines = source.split(/\r?\n/);
+    const trailing = lines.at(-1) === "" ? newline : null;
+    if (trailing !== null) lines.pop();
+
+    let servicesIndex = -1;
+    for (const [index, line] of lines.entries()) {
+        if (/^services:[ \t]*(?:#.*)?$/.test(line)) {
+            if (servicesIndex !== -1) throw new MigrationConfigError("The Compose file has more than one services key.");
+            servicesIndex = index;
+        }
+    }
+    if (servicesIndex === -1) throw new MigrationConfigError("The Compose file has no top-level services key.");
+
+    const serviceKey = new RegExp(`^([ ]+)${escapeRegExp(service)}:[ \\t]*(?:#.*)?$`);
+    let serviceIndex = -1;
+    let serviceIndent = -1;
+    let childIndent: number | null = null;
+    let servicesEnd = lines.length;
+    for (let index = servicesIndex + 1; index < lines.length; index++) {
+        const line = lines[index]!;
+        if (!structural(line)) continue;
+        const indent = indentation(line);
+        if (indent === null) throw new MigrationConfigError("The Compose file uses tab indentation, which migration does not rewrite.");
+        if (indent === 0) {
+            servicesEnd = index;
+            break;
+        }
+        if (childIndent === null) childIndent = indent;
+        if (indent === childIndent && serviceIndex === -1) {
+            const match = serviceKey.exec(line);
+            if (match) {
+                serviceIndex = index;
+                serviceIndent = match[1]!.length;
+            }
+        }
+    }
+    if (serviceIndex === -1) throw new MigrationConfigError(`The Compose file has no direct ${service} service key.`);
+
+    let serviceEnd = servicesEnd;
+    for (let index = serviceIndex + 1; index < servicesEnd; index++) {
+        const line = lines[index]!;
+        if (!structural(line)) continue;
+        const indent = indentation(line);
+        if (indent === null) throw new MigrationConfigError("The Compose file uses tab indentation, which migration does not rewrite.");
+        if (indent <= serviceIndent) {
+            serviceEnd = index;
+            break;
+        }
+    }
+
+    let directIndent: number | null = null;
+    let imageIndex = -1;
+    let buildIndex = -1;
+    let buildEnd = -1;
+    const directKey = /^([ ]+)([A-Za-z0-9_.-]+):(?:[ \t]|$)/;
+    for (let index = serviceIndex + 1; index < serviceEnd; index++) {
+        const line = lines[index]!;
+        if (!structural(line)) continue;
+        const indent = indentation(line);
+        if (indent === null) throw new MigrationConfigError("The Compose file uses tab indentation, which migration does not rewrite.");
+        if (indent <= serviceIndent) break;
+        const match = directKey.exec(line);
+        if (!match) continue;
+        if (directIndent === null) directIndent = match[1]!.length;
+        if (indent !== directIndent) continue;
+        const key = match[2]!;
+        if (key === "image") {
+            if (imageIndex !== -1) throw new MigrationConfigError(`The ${service} service has more than one image key.`);
+            imageIndex = index;
+        } else if (key === "build") {
+            if (buildIndex !== -1) throw new MigrationConfigError(`The ${service} service has more than one build key.`);
+            buildIndex = index;
+            buildEnd = index + 1;
+            if (scalarValue(line) === "") {
+                // Remove through the last nested structural line. Blank lines
+                // and comments between nested keys go with the block; trailing
+                // ones stay in place because they may separate or document
+                // the next service key.
+                let lastNested = index;
+                for (let scan = index + 1; scan < serviceEnd; scan++) {
+                    const nested = lines[scan]!;
+                    if (!structural(nested)) continue;
+                    const nestedIndent = indentation(nested);
+                    if (nestedIndent === null)
+                        throw new MigrationConfigError("The Compose file uses tab indentation, which migration does not rewrite.");
+                    if (nestedIndent <= indent) break;
+                    lastNested = scan;
+                }
+                buildEnd = lastNested + 1;
+            }
+        }
+    }
+    if (imageIndex === -1) throw new MigrationConfigError(`The ${service} service has no direct image key.`);
+    if (buildIndex === -1) throw new MigrationConfigError(`The ${service} service has no local build key to remove.`);
+    if (scalarValue(lines[imageIndex]!) !== currentRef) {
+        throw new MigrationConfigError(`The ${service} image is not the plain local reference reported by Docker Compose.`);
+    }
+
+    const imageLine = lines[imageIndex]!;
+    const comment = /([ \t]+#.*)$/.exec(imageLine)?.[1] ?? "";
+    lines[imageIndex] = `${imageLine.slice(0, imageLine.indexOf(":") + 1)} ${targetRef}${comment}`;
+    lines.splice(buildIndex, buildEnd - buildIndex);
+    return `${lines.join(newline)}${trailing ?? ""}`;
+}

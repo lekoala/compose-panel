@@ -125,6 +125,7 @@ async function harness(options: { audit?: boolean } = {}): Promise<Harness> {
         restart: async () => ok,
         down: async () => ok,
         serviceImage: async () => null,
+        serviceImageDetails: async () => null,
         recreateService: async () => ok,
         stopService: async () => ok,
         startService: async () => ok,

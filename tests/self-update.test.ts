@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { CommandResult, DockerRunner } from "../src/docker.ts";
 import { createComposeProvider, type ComposeProvider } from "../src/compose-provider.ts";
 import {
@@ -21,6 +24,8 @@ import {
     type SelfIdentity,
 } from "../src/self-update.ts";
 import { parseUpdaterArgs, runSelfUpdate, updaterEnvironment, type UpdaterDeps } from "../src/self-update-run.ts";
+import { migrateComposeImageSource, migrationBackupPath } from "../src/self-update-migration.ts";
+import { discoverPanelArgv } from "../src/self-update-discover.ts";
 import {
     COMPOSE_FILE,
     IMAGE_REF,
@@ -137,8 +142,11 @@ describe("updater container arguments", () => {
             `${UPDATER_LABEL}=1`,
             `${UPDATER_LABEL}.previous-image=${OLD_IMAGE}`,
             `${UPDATER_LABEL}.previous-version=0.2.0`,
+            `${UPDATER_LABEL}.previous-reference=${IMAGE_REF}`,
             `${UPDATER_LABEL}.target-image=${NEW_IMAGE}`,
             `${UPDATER_LABEL}.target-version=0.3.0`,
+            `${UPDATER_LABEL}.target-reference=${IMAGE_REF}`,
+            `${UPDATER_LABEL}.operation=update`,
         ]);
         expect(pairs.get("--network")).toEqual(["none"]);
         expect(pairs.get("--mount")).toEqual([
@@ -172,6 +180,8 @@ describe("updater container arguments", () => {
             workingDir: WORKING_DIR,
             composeFiles: [COMPOSE_FILE],
             envFiles: [`${WORKING_DIR}/.env`],
+            migrateToOfficial: false,
+            targetReference: null,
         });
     });
 
@@ -228,6 +238,7 @@ describe("recovery commands", () => {
         const lines: string[] = [];
         const provider = {
             serviceImage: async () => IMAGE_REF,
+            serviceImageDetails: async () => ({ image: IMAGE_REF, build: false }),
             recreateService: async () => ({ code: 1, stdout: "", stderr: "", timedOut: false, truncated: false }),
         } as unknown as ComposeProvider;
         const code = await runSelfUpdate(args, {
@@ -296,10 +307,31 @@ describe("SelfUpdater", () => {
         expect((await fakeSelfUpdater(docker).identify()).kind).toBe("unsupported");
     });
 
-    test("is unavailable for a locally built image", async () => {
+    test("a locally built image is ready for migration to the official image", async () => {
+        for (const localDigest of [false, true]) {
+            const docker = fakeDocker();
+            docker.localBuild = true;
+            docker.localDigest = localDigest;
+            const support = await fakeSelfUpdater(docker).identify();
+            expect(support.kind).toBe("ready");
+            expect(support.kind === "ready" && support.installation).toBe("local");
+        }
+    });
+
+    test("a local deployment checks and offers the official latest image for migration", async () => {
         const docker = fakeDocker();
         docker.localBuild = true;
-        expect((await fakeSelfUpdater(docker).identify()).kind).toBe("unsupported");
+        docker.inspectOutput = panelInspect({ config: { Image: "compose-panel:local" } });
+        const updater = fakeSelfUpdater(docker);
+        const before = await updater.status();
+        expect(before.support.kind).toBe("ready");
+        expect(before.available).toBeNull();
+        if (before.support.kind !== "ready") throw new Error("not ready");
+        expect((await updater.pull(before.support.identity, "ghcr.io/lekoala/compose-panel:latest")).code).toBe(0);
+        const after = await updater.status();
+        expect(after.support.kind === "ready" && after.support.installation).toBe("local");
+        expect(after.available?.imageId).toBe(NEW_IMAGE);
+        expect(after.available?.releaseVersion).toBe("0.3.0");
     });
 
     test("an update is ready only once the tag points to another image", async () => {
@@ -472,6 +504,10 @@ describe("runSelfUpdate", () => {
         };
         const provider = {
             serviceImage: async () => (scenario.composeImage === undefined ? IMAGE_REF : scenario.composeImage),
+            serviceImageDetails: async () => {
+                const image = scenario.composeImage === undefined ? IMAGE_REF : scenario.composeImage;
+                return image === null ? null : { image, build: false };
+            },
             recreateService: async () => {
                 ups += 1;
                 return { ...ok(), code: scenario.upCode ?? 0 };
@@ -539,6 +575,190 @@ describe("runSelfUpdate", () => {
             expect(run.lines.some((line) => line.includes(`cd ${WORKING_DIR}`))).toBe(true);
         });
     }
+});
+
+describe("host migration discovery", () => {
+    test("expands Docker's panel identity into explicit updater arguments", async () => {
+        const docker = fakeDocker();
+        const explicit = [
+            "--target-image",
+            NEW_IMAGE,
+            "--expected-digest",
+            NEW_DIGEST,
+            "--migrate-to-official",
+            "yes",
+            "--target-reference",
+            IMAGE_REF,
+        ];
+        const expanded = await discoverPanelArgv(["--discover-panel", "compose-panel", ...explicit], docker.runner);
+        const parsed = parseUpdaterArgs(expanded);
+        expect(parsed).toMatchObject({
+            panelContainer: PANEL_ID,
+            imageRef: IMAGE_REF,
+            previousImage: OLD_IMAGE,
+            project: "compose-panel",
+            service: "panel",
+            workingDir: WORKING_DIR,
+            composeFiles: [COMPOSE_FILE],
+            migrateToOfficial: true,
+            targetReference: IMAGE_REF,
+        });
+        expect(docker.calls).toEqual([["container", "inspect", "--", "compose-panel"]]);
+    });
+
+    test("refuses an invalid container name without calling Docker", async () => {
+        const docker = fakeDocker();
+        await expect(discoverPanelArgv(["--discover-panel", "bad/name"], docker.runner)).rejects.toThrow(/Invalid --discover-panel/);
+        expect(docker.calls).toEqual([]);
+    });
+});
+
+describe("official image migration", () => {
+    const localRef = "compose-panel:local";
+    const deployment = `name: compose-panel
+
+services:
+  panel:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: compose-panel:local
+    container_name: compose-panel
+    network_mode: host
+`;
+
+    test("rewrites only the direct image and build keys of the service", () => {
+        const migrated = migrateComposeImageSource(deployment, "panel", localRef, IMAGE_REF);
+        expect(migrated).toContain(`image: ${IMAGE_REF}`);
+        expect(migrated).not.toContain("build:");
+        expect(migrated).not.toContain("compose-panel:local");
+        expect(migrated).toContain("container_name: compose-panel");
+        expect(migrated.endsWith("\n")).toBe(true);
+
+        const commented = deployment.replace(
+            "      dockerfile: Dockerfile\n    image: compose-panel:local",
+            "\n      # Context belongs to the build.\n      dockerfile: Dockerfile\n\n    # Keep this service comment.\n    image: compose-panel:local",
+        );
+        const rewritten = migrateComposeImageSource(commented, "panel", localRef, IMAGE_REF);
+        expect(rewritten).toContain("    # Keep this service comment.");
+        expect(rewritten).not.toContain("Context belongs to the build");
+        expect((rewritten.match(/build:/g) ?? []).length).toBe(0);
+    });
+
+    test("refuses indirect or atypical image source configuration", () => {
+        const withoutBuild = deployment.replace("    build:\n      context: ..\n      dockerfile: Dockerfile\n", "");
+        expect(() => migrateComposeImageSource(withoutBuild, "panel", localRef, IMAGE_REF)).toThrow(/no local build key/);
+        const indirect = deployment.replace("image: compose-panel:local", "image: ${PANEL_IMAGE}");
+        expect(() => migrateComposeImageSource(indirect, "panel", localRef, IMAGE_REF)).toThrow(/plain local reference/);
+    });
+
+    test("runs the migration updater from the verified target image with a writable deployment", () => {
+        const identity = identityOf();
+        const plan = { ...PLAN, migrateToOfficial: true, targetReference: IMAGE_REF };
+        const args = updaterRunArgs(identity, plan);
+        expect(args).toContain(`type=bind,source=${WORKING_DIR},target=${WORKING_DIR}`);
+        expect(args).not.toContain(`type=bind,source=${WORKING_DIR},target=${WORKING_DIR},readonly`);
+        expect(args).toContain(`${UPDATER_LABEL}.operation=migrate`);
+        expect(args).toContain(`${UPDATER_LABEL}.target-reference=${IMAGE_REF}`);
+        expect(args).toContain(`${UPDATER_LABEL}.migration-backup=${migrationBackupPath(COMPOSE_FILE)}`);
+        const imageAt = args.indexOf(NEW_IMAGE);
+        expect(args.slice(imageAt + 1)).toEqual(["src/scripts/self-update.ts", ...updaterCommand(identity, plan)]);
+        const parsed = parseUpdaterArgs(updaterCommand(identity, plan));
+        expect(parsed.migrateToOfficial).toBe(true);
+        expect(parsed.targetReference).toBe(IMAGE_REF);
+    });
+
+    function migrationArgs(dir: string) {
+        return {
+            panelContainer: PANEL_ID,
+            imageRef: localRef,
+            targetImage: NEW_IMAGE,
+            expectedDigest: NEW_DIGEST,
+            previousImage: OLD_IMAGE,
+            project: "compose-panel",
+            service: "panel",
+            workingDir: dir,
+            composeFiles: [join(dir, "compose.yaml")],
+            envFiles: [],
+            migrateToOfficial: true,
+            targetReference: IMAGE_REF,
+        };
+    }
+
+    function migrationSetup(dir: string, secondConfig: { image: string; build: boolean } | null) {
+        const lines: string[] = [];
+        let configReads = 0;
+        let ups = 0;
+        const provider = {
+            serviceImageDetails: async () => {
+                configReads += 1;
+                return configReads === 1 ? { image: localRef, build: true } : secondConfig;
+            },
+            recreateService: async () => {
+                ups += 1;
+                return { code: 0, stdout: "", stderr: "", timedOut: false, truncated: false };
+            },
+        } as unknown as ComposeProvider;
+        const runner: DockerRunner = async (command) => {
+            const key = command.slice(0, 2).join(" ");
+            const result = { code: 0, stdout: "", stderr: "", timedOut: false, truncated: false };
+            if (key === "image inspect") return { ...result, stdout: JSON.stringify([{ Id: NEW_IMAGE, RepoDigests: [NEW_DIGEST] }]) };
+            if (key === "image tag") return result;
+            if (key === "container ls") return { ...result, stdout: `${"c".repeat(64)}\n` };
+            if (key === "container inspect") {
+                return {
+                    ...result,
+                    stdout: JSON.stringify([
+                        {
+                            Id: "c".repeat(64),
+                            Image: NEW_IMAGE,
+                            State: { Status: "running", Health: { Status: "healthy" }, StartedAt: "2026-10-12T08:00:30Z" },
+                            Config: { Labels: { "org.opencontainers.image.version": "0.3.0" } },
+                        },
+                    ]),
+                };
+            }
+            throw new Error(`unexpected ${command.join(" ")}`);
+        };
+        return {
+            lines,
+            ups: () => ups,
+            deps: {
+                runner,
+                provider,
+                log: (line) => lines.push(line),
+                write: () => {},
+                fileExists: async () => false,
+                sleep: async () => {},
+                now: () => 0,
+            } satisfies UpdaterDeps,
+        };
+    }
+
+    test("migrates the compose file, keeps a byte-identical backup and recreates the panel", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "compose-panel-migration-"));
+        writeFileSync(join(dir, "compose.yaml"), deployment);
+        const run = migrationSetup(dir, { image: IMAGE_REF, build: false });
+        const code = await runSelfUpdate(migrationArgs(dir), run.deps);
+        expect(code).toBe(UPDATER_EXIT.updated);
+        expect(run.ups()).toBe(1);
+        const migrated = readFileSync(join(dir, "compose.yaml"), "utf8");
+        expect(migrated).toContain(`image: ${IMAGE_REF}`);
+        expect(migrated).not.toContain("build:");
+        expect(readFileSync(migrationBackupPath(join(dir, "compose.yaml")), "utf8")).toBe(deployment);
+        expect(run.lines.some((line) => line.includes(`cp -- ${migrationBackupPath(join(dir, "compose.yaml"))}`))).toBe(true);
+    });
+
+    test("restores the original compose file when post-write verification fails", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "compose-panel-migration-"));
+        writeFileSync(join(dir, "compose.yaml"), deployment);
+        const run = migrationSetup(dir, null);
+        const code = await runSelfUpdate(migrationArgs(dir), run.deps);
+        expect(code).toBe(UPDATER_EXIT.refused);
+        expect(run.ups()).toBe(0);
+        expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(deployment);
+        expect(readFileSync(migrationBackupPath(join(dir, "compose.yaml")), "utf8")).toBe(deployment);
+    });
 });
 
 describe("release policy (ADR 0018)", () => {
