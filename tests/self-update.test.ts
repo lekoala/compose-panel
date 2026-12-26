@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { CommandResult, DockerRunner } from "../src/docker.ts";
 import { createComposeProvider, type ComposeProvider } from "../src/compose-provider.ts";
 import {
@@ -15,12 +19,15 @@ import {
     githubReleaseSource,
     recoveryCommands,
     rollbackCommands,
+    migrationRollbackCommands,
     shellQuote,
     updaterCommand,
     updaterRunArgs,
     type SelfIdentity,
 } from "../src/self-update.ts";
 import { parseUpdaterArgs, runSelfUpdate, updaterEnvironment, type UpdaterDeps } from "../src/self-update-run.ts";
+import { migrateComposeImageSource, migrationBackupPath } from "../src/self-update-migration.ts";
+import { discoverPanelArgv } from "../src/self-update-discover.ts";
 import {
     COMPOSE_FILE,
     IMAGE_REF,
@@ -137,8 +144,11 @@ describe("updater container arguments", () => {
             `${UPDATER_LABEL}=1`,
             `${UPDATER_LABEL}.previous-image=${OLD_IMAGE}`,
             `${UPDATER_LABEL}.previous-version=0.2.0`,
+            `${UPDATER_LABEL}.previous-reference=${IMAGE_REF}`,
             `${UPDATER_LABEL}.target-image=${NEW_IMAGE}`,
             `${UPDATER_LABEL}.target-version=0.3.0`,
+            `${UPDATER_LABEL}.target-reference=${IMAGE_REF}`,
+            `${UPDATER_LABEL}.operation=update`,
         ]);
         expect(pairs.get("--network")).toEqual(["none"]);
         expect(pairs.get("--mount")).toEqual([
@@ -172,6 +182,8 @@ describe("updater container arguments", () => {
             workingDir: WORKING_DIR,
             composeFiles: [COMPOSE_FILE],
             envFiles: [`${WORKING_DIR}/.env`],
+            migrateToOfficial: false,
+            targetReference: null,
         });
     });
 
@@ -205,10 +217,25 @@ describe("recovery commands", () => {
     test("quote paths with spaces so they can be pasted", () => {
         expect(recoveryCommands(target)).toEqual([
             "cd '/srv/my panel/deploy'",
-            "docker compose -p compose-panel -f '/srv/my panel/deploy/compose.yaml' pull panel",
-            "docker compose -p compose-panel -f '/srv/my panel/deploy/compose.yaml' up -d --no-deps panel",
+            "docker compose -p compose-panel --project-directory '/srv/my panel/deploy' -f '/srv/my panel/deploy/compose.yaml' pull panel",
+            "docker compose -p compose-panel --project-directory '/srv/my panel/deploy' -f '/srv/my panel/deploy/compose.yaml' up -d --no-deps panel",
         ]);
         expect(shellQuote("it's")).toBe(`'it'\\''s'`);
+    });
+
+    test("migration rollback quotes paths with spaces and apostrophes", () => {
+        const spaced = {
+            ...target,
+            workingDir: "/srv/it's panel/deploy",
+            composeFiles: ["/srv/it's panel/deploy/compose.yaml"],
+        };
+        const backup = "/srv/it's panel/deploy/compose.yaml.before-official-image";
+        expect(migrationRollbackCommands(spaced, backup, OLD_IMAGE)).toEqual([
+            "cp -- '/srv/it'\\''s panel/deploy/compose.yaml.before-official-image' '/srv/it'\\''s panel/deploy/compose.yaml'",
+            `docker image tag ${OLD_IMAGE} ghcr.io/lekoala/compose-panel:latest`,
+            "cd '/srv/it'\\''s panel/deploy'",
+            "docker compose -p compose-panel --project-directory '/srv/it'\\''s panel/deploy' -f '/srv/it'\\''s panel/deploy/compose.yaml' up -d --no-deps --no-build --pull never panel",
+        ]);
     });
 
     test("the updater logs the same commands as the About page", async () => {
@@ -228,12 +255,16 @@ describe("recovery commands", () => {
         const lines: string[] = [];
         const provider = {
             serviceImage: async () => IMAGE_REF,
+            serviceImageDetails: async () => ({ image: IMAGE_REF, build: false }),
             recreateService: async () => ({ code: 1, stdout: "", stderr: "", timedOut: false, truncated: false }),
         } as unknown as ComposeProvider;
         const code = await runSelfUpdate(args, {
             runner: async (command) => ({
                 code: 0,
-                stdout: command[1] === "inspect" ? JSON.stringify([{ Id: NEW_IMAGE, RepoDigests: [NEW_DIGEST] }]) : "",
+                stdout:
+                    command[1] === "inspect"
+                        ? JSON.stringify([{ Id: command.at(-1) === ROLLBACK_TAG ? OLD_IMAGE : NEW_IMAGE, RepoDigests: [NEW_DIGEST] }])
+                        : "",
                 stderr: "",
                 timedOut: false,
                 truncated: false,
@@ -248,7 +279,8 @@ describe("recovery commands", () => {
         expect(code).toBe(UPDATER_EXIT.failed);
         const at = (commands: string[]) => lines.indexOf(commands[0]!);
         expect(lines.slice(at(recoveryCommands(target)), at(recoveryCommands(target)) + 3)).toEqual(recoveryCommands(target));
-        expect(lines.slice(at(rollbackCommands(target)), at(rollbackCommands(target)) + 3)).toEqual(rollbackCommands(target));
+        const rollback = rollbackCommands(target, OLD_IMAGE);
+        expect(lines.slice(at(rollback), at(rollback) + 3)).toEqual(rollback);
     });
 });
 
@@ -286,31 +318,81 @@ describe("SelfUpdater", () => {
     test("is unavailable outside a container, without calling Docker", async () => {
         const docker = fakeDocker();
         const support = await fakeSelfUpdater(docker, null).identify();
-        expect(support.kind).toBe("unsupported");
+        expect(support.eligibility.kind).toBe("unsupported");
+        expect(support.identity).toBeNull();
         expect(docker.calls).toEqual([]);
     });
 
-    test("fails closed when Docker cannot describe the panel image", async () => {
+    test("fails closed for eligibility but keeps identity when Docker cannot describe the panel image", async () => {
         const docker = fakeDocker();
         docker.imageInspectFails = true;
-        expect((await fakeSelfUpdater(docker).identify()).kind).toBe("unsupported");
+        const support = await fakeSelfUpdater(docker).identify();
+        expect(support.eligibility.kind).toBe("unsupported");
+        expect(support.identity?.imageId).toBe(OLD_IMAGE);
     });
 
-    test("is unavailable for a locally built image", async () => {
+    test("a locally built image is ready for migration to the official image", async () => {
+        for (const localDigest of [false, true]) {
+            const docker = fakeDocker();
+            docker.localBuild = true;
+            docker.localDigest = localDigest;
+            const support = await fakeSelfUpdater(docker).identify();
+            expect(support.eligibility.kind).toBe("ready");
+            expect(support.eligibility.kind === "ready" && support.eligibility.installation).toBe("local");
+        }
+    });
+
+    test("an unreadable deployment still allows official updates and offers local migration", async () => {
+        const official = fakeDocker();
+        official.composeConfigFails = true;
+        const officialSupport = await fakeSelfUpdater(official).identify();
+        expect(officialSupport.eligibility.kind).toBe("ready");
+        expect(officialSupport.eligibility.kind === "ready" && officialSupport.eligibility.installation).toBe("official");
+
+        const local = fakeDocker();
+        local.localBuild = true;
+        local.inspectOutput = panelInspect({ config: { Image: "compose-panel:local" } });
+        local.composeConfigFails = true;
+        const localSupport = await fakeSelfUpdater(local).identify();
+        expect(localSupport.eligibility.kind).toBe("ready");
+        expect(localSupport.eligibility.kind === "ready" && localSupport.eligibility.installation).toBe("local");
+    });
+
+    test("a non-official image stays identified when the migrated file no longer builds", async () => {
         const docker = fakeDocker();
         docker.localBuild = true;
-        expect((await fakeSelfUpdater(docker).identify()).kind).toBe("unsupported");
+        docker.composeBuild = false;
+        docker.inspectOutput = panelInspect({ config: { Image: "compose-panel:local" } });
+        const support = await fakeSelfUpdater(docker).identify();
+        expect(support.eligibility.kind).toBe("ready");
+        expect(support.eligibility.kind === "ready" && support.eligibility.installation).toBe("local");
+    });
+
+    test("a local deployment checks and offers the official latest image for migration", async () => {
+        const docker = fakeDocker();
+        docker.localBuild = true;
+        docker.inspectOutput = panelInspect({ config: { Image: "compose-panel:local" } });
+        const updater = fakeSelfUpdater(docker);
+        const before = await updater.status();
+        expect(before.support.eligibility.kind).toBe("ready");
+        expect(before.available).toBeNull();
+        if (before.support.eligibility.kind !== "ready" || !before.support.identity) throw new Error("not ready");
+        expect((await updater.pull(before.support.identity, "ghcr.io/lekoala/compose-panel:latest")).code).toBe(0);
+        const after = await updater.status();
+        expect(after.support.eligibility.kind === "ready" && after.support.eligibility.installation).toBe("local");
+        expect(after.available?.imageId).toBe(NEW_IMAGE);
+        expect(after.available?.releaseVersion).toBe("0.3.0");
     });
 
     test("an update is ready only once the tag points to another image", async () => {
         const docker = fakeDocker();
         const updater = fakeSelfUpdater(docker);
         const before = await updater.status();
-        expect(before.support.kind).toBe("ready");
+        expect(before.support.eligibility.kind).toBe("ready");
         expect(before.current?.version).toBe("0.2.0");
         expect(before.available).toBeNull();
 
-        if (before.support.kind !== "ready") throw new Error("not ready");
+        if (before.support.eligibility.kind !== "ready" || !before.support.identity) throw new Error("not ready");
         expect((await updater.pull(before.support.identity)).code).toBe(0);
         expect(docker.calls).toContainEqual(["image", "pull", "--quiet", "--", IMAGE_REF]);
         const after = await updater.status();
@@ -435,6 +517,7 @@ describe("runSelfUpdate", () => {
         image?: string;
         digests?: string[];
         tagCode?: number;
+        rollbackId?: string;
     }
 
     function setup(scenario: Scenario = {}) {
@@ -444,8 +527,17 @@ describe("runSelfUpdate", () => {
         let ups = 0;
         const runner: DockerRunner = async (command) => {
             const key = command.slice(0, 2).join(" ");
-            if (key === "image inspect")
-                return ok(JSON.stringify([{ Id: scenario.tag ?? NEW_IMAGE, RepoDigests: scenario.digests ?? [NEW_DIGEST] }]));
+            if (key === "image inspect") {
+                const rollback = command.at(-1) === ROLLBACK_TAG;
+                return ok(
+                    JSON.stringify([
+                        {
+                            Id: rollback ? (scenario.rollbackId ?? OLD_IMAGE) : (scenario.tag ?? NEW_IMAGE),
+                            RepoDigests: scenario.digests ?? [NEW_DIGEST],
+                        },
+                    ]),
+                );
+            }
             if (key === "image tag") {
                 tagged.push(command);
                 return { ...ok(), code: scenario.tagCode ?? 0 };
@@ -472,6 +564,10 @@ describe("runSelfUpdate", () => {
         };
         const provider = {
             serviceImage: async () => (scenario.composeImage === undefined ? IMAGE_REF : scenario.composeImage),
+            serviceImageDetails: async () => {
+                const image = scenario.composeImage === undefined ? IMAGE_REF : scenario.composeImage;
+                return image === null ? null : { image, build: false };
+            },
             recreateService: async () => {
                 ups += 1;
                 return { ...ok(), code: scenario.upCode ?? 0 };
@@ -500,7 +596,7 @@ describe("runSelfUpdate", () => {
         // The exact previous image is kept for a rollback before the recreate.
         expect(run.tagged).toEqual([["image", "tag", "--", OLD_IMAGE, ROLLBACK_TAG]]);
         expect(run.lines.some((line) => line.includes("0.3.0"))).toBe(true);
-        expect(run.lines.some((line) => line.includes(`docker image tag ${ROLLBACK_TAG} ${IMAGE_REF}`))).toBe(true);
+        expect(run.lines.some((line) => line.includes(`docker image tag ${OLD_IMAGE} ${IMAGE_REF}`))).toBe(true);
     });
 
     test("without a health check, the new container must keep running", async () => {
@@ -515,6 +611,7 @@ describe("runSelfUpdate", () => {
         ["compose config failed", { composeImage: null }],
         ["the approved image lacks the release digest", { digests: [`ghcr.io/lekoala/compose-panel@sha256:${"8".repeat(64)}`] }],
         ["the previous image cannot be kept for a rollback", { tagCode: 1 }],
+        ["the rollback tag cannot be verified against the previous image", { rollbackId: `sha256:${"9".repeat(64)}` }],
     ];
     for (const [name, scenario] of refusals) {
         test(`refuses without recreating when ${name}`, async () => {
@@ -539,6 +636,303 @@ describe("runSelfUpdate", () => {
             expect(run.lines.some((line) => line.includes(`cd ${WORKING_DIR}`))).toBe(true);
         });
     }
+});
+
+describe("host migration discovery", () => {
+    test("expands Docker's panel identity into explicit updater arguments", async () => {
+        const docker = fakeDocker();
+        const explicit = [
+            "--target-image",
+            NEW_IMAGE,
+            "--expected-digest",
+            NEW_DIGEST,
+            "--migrate-to-official",
+            "yes",
+            "--target-reference",
+            IMAGE_REF,
+        ];
+        const expanded = await discoverPanelArgv(["--discover-panel", "compose-panel", ...explicit], docker.runner);
+        const parsed = parseUpdaterArgs(expanded);
+        expect(parsed).toMatchObject({
+            panelContainer: PANEL_ID,
+            imageRef: IMAGE_REF,
+            previousImage: OLD_IMAGE,
+            project: "compose-panel",
+            service: "panel",
+            workingDir: WORKING_DIR,
+            composeFiles: [COMPOSE_FILE],
+            migrateToOfficial: true,
+            targetReference: IMAGE_REF,
+        });
+        expect(docker.calls).toEqual([["container", "inspect", "--", "compose-panel"]]);
+    });
+
+    test("refuses an invalid container name without calling Docker", async () => {
+        const docker = fakeDocker();
+        await expect(discoverPanelArgv(["--discover-panel", "bad/name"], docker.runner)).rejects.toThrow(/Invalid --discover-panel/);
+        expect(docker.calls).toEqual([]);
+    });
+});
+
+describe("official image migration", () => {
+    const localRef = "compose-panel:local";
+    const deployment = `name: compose-panel
+
+services:
+  panel:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: compose-panel:local
+    container_name: compose-panel
+    network_mode: host
+`;
+
+    test("rewrites only the direct image and build keys of the service", () => {
+        const migrated = migrateComposeImageSource(deployment, "panel", localRef, IMAGE_REF);
+        expect(migrated).toContain(`image: ${IMAGE_REF}`);
+        expect(migrated).not.toContain("build:");
+        expect(migrated).not.toContain("compose-panel:local");
+        expect(migrated).toContain("container_name: compose-panel");
+        expect(migrated.endsWith("\n")).toBe(true);
+
+        const commented = deployment.replace(
+            "      dockerfile: Dockerfile\n    image: compose-panel:local",
+            "\n      # Context belongs to the build.\n      dockerfile: Dockerfile\n\n    # Keep this service comment.\n    image: compose-panel:local",
+        );
+        const rewritten = migrateComposeImageSource(commented, "panel", localRef, IMAGE_REF);
+        expect(rewritten).toContain("    # Keep this service comment.");
+        expect(rewritten).not.toContain("Context belongs to the build");
+        expect((rewritten.match(/build:/g) ?? []).length).toBe(0);
+
+        const aligned = deployment.replace("image: compose-panel:local", "image:    compose-panel:local   # local build");
+        expect(migrateComposeImageSource(aligned, "panel", localRef, IMAGE_REF)).toContain(`image:    ${IMAGE_REF}   # local build`);
+
+        const quotedBuild = deployment.replace(
+            "    build:\n      context: ..\n      dockerfile: Dockerfile\n",
+            '    build: "https://example.test/repository.git#main" # build context\n',
+        );
+        const rewrittenQuotedBuild = migrateComposeImageSource(quotedBuild, "panel", localRef, IMAGE_REF);
+        expect(rewrittenQuotedBuild).toContain(`image: ${IMAGE_REF}`);
+        expect(rewrittenQuotedBuild).not.toContain("build:");
+    });
+
+    test("refuses indirect or atypical image source configuration", () => {
+        const withoutBuild = deployment.replace("    build:\n      context: ..\n      dockerfile: Dockerfile\n", "");
+        expect(() => migrateComposeImageSource(withoutBuild, "panel", localRef, IMAGE_REF)).toThrow(/no local build key/);
+        const indirect = deployment.replace("image: compose-panel:local", "image: ${PANEL_IMAGE}");
+        expect(() => migrateComposeImageSource(indirect, "panel", localRef, IMAGE_REF)).toThrow(/plain local reference/);
+        const mixedEndings = deployment.replace("container_name: compose-panel\n", "container_name: compose-panel\r\n");
+        expect(() => migrateComposeImageSource(mixedEndings, "panel", localRef, IMAGE_REF)).toThrow(/mixes line ending styles/);
+        const foldedBuild = deployment.replace("    build:\n      context: ..\n      dockerfile: Dockerfile\n", "    build: >-\n      .\n");
+        expect(() => migrateComposeImageSource(foldedBuild, "panel", localRef, IMAGE_REF)).toThrow(/spans several lines/);
+        const openQuotedBuild = deployment.replace(
+            "    build:\n      context: ..\n      dockerfile: Dockerfile\n",
+            '    build: "context\\"\n      continuation\n',
+        );
+        expect(() => migrateComposeImageSource(openQuotedBuild, "panel", localRef, IMAGE_REF)).toThrow(/spans several lines/);
+    });
+
+    test("runs the migration updater from the verified target image with a writable deployment", () => {
+        const identity = identityOf();
+        const plan = { ...PLAN, migrateToOfficial: true, targetReference: IMAGE_REF };
+        const args = updaterRunArgs(identity, plan);
+        expect(args).toContain(`type=bind,source=${WORKING_DIR},target=${WORKING_DIR}`);
+        expect(args).not.toContain(`type=bind,source=${WORKING_DIR},target=${WORKING_DIR},readonly`);
+        expect(args).toContain(`${UPDATER_LABEL}.operation=migrate`);
+        expect(args).toContain(`${UPDATER_LABEL}.target-reference=${IMAGE_REF}`);
+        expect(args).toContain(`${UPDATER_LABEL}.migration-backup=${migrationBackupPath(COMPOSE_FILE)}`);
+        const imageAt = args.indexOf(NEW_IMAGE);
+        expect(args.slice(imageAt + 1)).toEqual(["src/scripts/self-update.ts", ...updaterCommand(identity, plan)]);
+        const parsed = parseUpdaterArgs(updaterCommand(identity, plan));
+        expect(parsed.migrateToOfficial).toBe(true);
+        expect(parsed.targetReference).toBe(IMAGE_REF);
+    });
+
+    function migrationArgs(dir: string) {
+        return {
+            panelContainer: PANEL_ID,
+            imageRef: localRef,
+            targetImage: NEW_IMAGE,
+            expectedDigest: NEW_DIGEST,
+            previousImage: OLD_IMAGE,
+            project: "compose-panel",
+            service: "panel",
+            workingDir: dir,
+            composeFiles: [join(dir, "compose.yaml")],
+            envFiles: [],
+            migrateToOfficial: true,
+            targetReference: IMAGE_REF,
+        };
+    }
+
+    function migrationSetup(
+        dir: string,
+        secondConfig: { image: string; build: boolean } | null,
+        behavior: { tagCode?: number; rollbackId?: string; mutateDuringTag?: string } = {},
+    ) {
+        const lines: string[] = [];
+        let configReads = 0;
+        let ups = 0;
+        let forced = false;
+        const provider = {
+            serviceImageDetails: async () => {
+                configReads += 1;
+                return configReads === 1 ? { image: localRef, build: true } : secondConfig;
+            },
+            recreateService: async (input: { force?: boolean }) => {
+                ups += 1;
+                forced = input.force === true;
+                return { code: 0, stdout: "", stderr: "", timedOut: false, truncated: false };
+            },
+        } as unknown as ComposeProvider;
+        const runner: DockerRunner = async (command) => {
+            const key = command.slice(0, 2).join(" ");
+            const result = { code: 0, stdout: "", stderr: "", timedOut: false, truncated: false };
+            if (key === "image inspect") {
+                const rollback = command.at(-1) === ROLLBACK_TAG;
+                return {
+                    ...result,
+                    stdout: JSON.stringify([{ Id: rollback ? (behavior.rollbackId ?? OLD_IMAGE) : NEW_IMAGE, RepoDigests: [NEW_DIGEST] }]),
+                };
+            }
+            if (key === "image tag") {
+                if (behavior.mutateDuringTag !== undefined) writeFileSync(join(dir, "compose.yaml"), behavior.mutateDuringTag);
+                return { ...result, code: behavior.tagCode ?? 0 };
+            }
+            if (key === "container ls") return { ...result, stdout: `${"c".repeat(64)}\n` };
+            if (key === "container inspect") {
+                return {
+                    ...result,
+                    stdout: JSON.stringify([
+                        {
+                            Id: "c".repeat(64),
+                            Image: NEW_IMAGE,
+                            State: { Status: "running", Health: { Status: "healthy" }, StartedAt: "2026-10-12T08:00:30Z" },
+                            Config: { Labels: { "org.opencontainers.image.version": "0.3.0" } },
+                        },
+                    ]),
+                };
+            }
+            throw new Error(`unexpected ${command.join(" ")}`);
+        };
+        return {
+            lines,
+            ups: () => ups,
+            forced: () => forced,
+            deps: {
+                runner,
+                provider,
+                log: (line) => lines.push(line),
+                write: () => {},
+                fileExists: async () => false,
+                sleep: async () => {},
+                now: () => 0,
+            } satisfies UpdaterDeps,
+        };
+    }
+
+    test("migrates the compose file, keeps a byte-identical backup and recreates the panel", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "compose-panel-migration-"));
+        writeFileSync(join(dir, "compose.yaml"), deployment);
+        const run = migrationSetup(dir, { image: IMAGE_REF, build: false });
+        const code = await runSelfUpdate(migrationArgs(dir), run.deps);
+        expect(code).toBe(UPDATER_EXIT.updated);
+        expect(run.ups()).toBe(1);
+        expect(run.forced()).toBe(true);
+        const migrated = readFileSync(join(dir, "compose.yaml"), "utf8");
+        expect(migrated).toContain(`image: ${IMAGE_REF}`);
+        expect(migrated).not.toContain("build:");
+        expect(readFileSync(migrationBackupPath(join(dir, "compose.yaml")), "utf8")).toBe(deployment);
+        expect(run.lines.some((line) => line.includes(`cp -- ${migrationBackupPath(join(dir, "compose.yaml"))}`))).toBe(true);
+        expect(run.lines.some((line) => line.includes(`docker image tag ${OLD_IMAGE} ${localRef}`))).toBe(true);
+        expect(run.lines.some((line) => line.includes(`docker image tag ${ROLLBACK_TAG} ${localRef}`))).toBe(false);
+    });
+
+    test("refuses before writing when migration would exceed the Compose size limit", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "compose-panel-migration-"));
+        const oneLineBuild = `services:\n  panel:\n    build: .\n    image: compose-panel:local\n`;
+        const padded = oneLineBuild.padEnd(256 * 1024, "#");
+        writeFileSync(join(dir, "compose.yaml"), padded);
+        const run = migrationSetup(dir, { image: IMAGE_REF, build: false });
+        const code = await runSelfUpdate(migrationArgs(dir), run.deps);
+        expect(code).toBe(UPDATER_EXIT.refused);
+        expect(run.ups()).toBe(0);
+        expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(padded);
+        expect(existsSync(migrationBackupPath(join(dir, "compose.yaml")))).toBe(false);
+    });
+
+    test("refuses a Compose path below a symlinked directory", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "compose-panel-migration-"));
+        mkdirSync(join(dir, "real"));
+        writeFileSync(join(dir, "real", "compose.yaml"), deployment);
+        await symlink(join(dir, "real"), join(dir, "link"), "dir");
+        const args = { ...migrationArgs(dir), composeFiles: [join(dir, "link", "compose.yaml")] };
+        const run = migrationSetup(dir, { image: IMAGE_REF, build: false });
+        const code = await runSelfUpdate(args, run.deps);
+        expect(code).toBe(UPDATER_EXIT.refused);
+        expect(run.ups()).toBe(0);
+        expect(readFileSync(join(dir, "real", "compose.yaml"), "utf8")).toBe(deployment);
+        expect(existsSync(join(dir, "link", "compose.yaml.before-official-image"))).toBe(false);
+    });
+
+    test("refuses to overwrite a different existing migration backup", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "compose-panel-migration-"));
+        writeFileSync(join(dir, "compose.yaml"), deployment);
+        const backup = migrationBackupPath(join(dir, "compose.yaml"));
+        writeFileSync(backup, "# operator backup\n");
+        const run = migrationSetup(dir, { image: IMAGE_REF, build: false });
+        const code = await runSelfUpdate(migrationArgs(dir), run.deps);
+        expect(code).toBe(UPDATER_EXIT.refused);
+        expect(run.ups()).toBe(0);
+        expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(deployment);
+        expect(readFileSync(backup, "utf8")).toBe("# operator backup\n");
+    });
+
+    test("leaves the active compose file unchanged when the rollback tag cannot be created", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "compose-panel-migration-"));
+        writeFileSync(join(dir, "compose.yaml"), deployment);
+        const run = migrationSetup(dir, { image: IMAGE_REF, build: false }, { tagCode: 1 });
+        const code = await runSelfUpdate(migrationArgs(dir), run.deps);
+        expect(code).toBe(UPDATER_EXIT.refused);
+        expect(run.ups()).toBe(0);
+        expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(deployment);
+        expect(existsSync(migrationBackupPath(join(dir, "compose.yaml")))).toBe(false);
+    });
+
+    test("refuses a stale rollback tag before touching the compose file", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "compose-panel-migration-"));
+        writeFileSync(join(dir, "compose.yaml"), deployment);
+        const run = migrationSetup(dir, { image: IMAGE_REF, build: false }, { rollbackId: `sha256:${"9".repeat(64)}` });
+        const code = await runSelfUpdate(migrationArgs(dir), run.deps);
+        expect(code).toBe(UPDATER_EXIT.refused);
+        expect(run.ups()).toBe(0);
+        expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(deployment);
+        expect(existsSync(migrationBackupPath(join(dir, "compose.yaml")))).toBe(false);
+    });
+
+    test("does not silently overwrite an external compose change during migration", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "compose-panel-migration-"));
+        writeFileSync(join(dir, "compose.yaml"), deployment);
+        const external = `${deployment}\n# edited by the administrator\n`;
+        const run = migrationSetup(dir, { image: IMAGE_REF, build: false }, { mutateDuringTag: external });
+        const code = await runSelfUpdate(migrationArgs(dir), run.deps);
+        expect(code).toBe(UPDATER_EXIT.refused);
+        expect(run.ups()).toBe(0);
+        expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(external);
+        expect(existsSync(migrationBackupPath(join(dir, "compose.yaml")))).toBe(false);
+    });
+
+    test("restores the original compose file when post-write verification fails", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "compose-panel-migration-"));
+        writeFileSync(join(dir, "compose.yaml"), deployment);
+        const run = migrationSetup(dir, null);
+        const code = await runSelfUpdate(migrationArgs(dir), run.deps);
+        expect(code).toBe(UPDATER_EXIT.refused);
+        expect(run.ups()).toBe(0);
+        expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(deployment);
+        expect(readFileSync(migrationBackupPath(join(dir, "compose.yaml")), "utf8")).toBe(deployment);
+    });
 });
 
 describe("release policy (ADR 0018)", () => {
@@ -709,10 +1103,23 @@ describe("release policy (ADR 0018)", () => {
         expect(releases.calls).toEqual(["0.3.0"]);
     });
 
-    test("only the official image is offered", async () => {
+    test("only the official image is offered, but an ineligible deployment stays identified", async () => {
         const docker = fakeDocker();
         docker.inspectOutput = panelInspect({ config: { Image: "ghcr.io/someone/compose-panel:latest" } });
-        expect((await fakeSelfUpdater(docker).identify()).kind).toBe("unsupported");
+        const support = await fakeSelfUpdater(docker).identify();
+        expect(support.eligibility.kind).toBe("unsupported");
+        expect(support.identity?.imageRef).toBe("ghcr.io/someone/compose-panel:latest");
+    });
+
+    test("a custom local image stays identified when a partial migration removes its build entry", async () => {
+        const docker = fakeDocker();
+        docker.localBuild = true;
+        docker.composeBuild = false;
+        docker.inspectOutput = panelInspect({ config: { Image: "example.invalid/panel:local" } });
+        const support = await fakeSelfUpdater(docker).identify();
+        expect(support.eligibility.kind).toBe("unsupported");
+        expect(support.identity?.imageRef).toBe("example.invalid/panel:local");
+        expect(support.identity?.workingDir).toBe(WORKING_DIR);
     });
 
     test("the updater labels are read back, and invalid values dropped", () => {
@@ -740,9 +1147,9 @@ describe("release policy (ADR 0018)", () => {
         });
     });
 
-    test("rollback commands re-tag the kept image and never download or build", () => {
-        const commands = rollbackCommands(identityOf());
-        expect(commands[0]).toBe(`docker image tag ${ROLLBACK_TAG} ${IMAGE_REF}`);
+    test("rollback commands re-tag the exact previous image and never download or build", () => {
+        const commands = rollbackCommands(identityOf(), OLD_IMAGE);
+        expect(commands[0]).toBe(`docker image tag ${OLD_IMAGE} ${IMAGE_REF}`);
         expect(commands.at(-1)).toContain("up -d --no-deps --no-build --pull never panel");
         expect(commands.some((line) => line.includes(" pull "))).toBe(false);
     });

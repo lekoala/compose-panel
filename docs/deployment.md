@@ -1643,7 +1643,9 @@ With the official image (`ghcr.io/lekoala/compose-panel`), **About**
 1. **Check & download update** pulls the image tag the panel runs from.
    Nothing restarts. Use `image: ghcr.io/lekoala/compose-panel:latest` in
    `deploy/compose.yaml` to follow releases: a version tag such as `0.3.0`
-   stays on that release version rather than following new releases.
+   stays on that release version rather than following new releases. For a
+   local build, Check instead downloads `ghcr.io/lekoala/compose-panel:latest`
+   as the only migration destination.
 2. For a newer image, the panel asks GitHub for the release of that exact
    version and the repository's versioned release registry (two bounded
    requests, no token). The image is installable only when the release is
@@ -1653,16 +1655,26 @@ With the official image (`ghcr.io/lekoala/compose-panel`), **About**
    in Git and waits again; an identical retry preserves the date. Otherwise **About**
    says why, or when the release becomes installable. There is no bypass in
    the panel: to update sooner, use the host commands below.
-3. **Install update…** asks for a confirmation and checks everything again.
-   It is refused while a stack action or save is running.
-4. The panel starts a one-shot container, `compose-panel-updater`, from the
-   image it runs now, with no network, the Docker socket and the deployment
-   directory (read-only). The updater checks that the tag still resolves to
-   the approved image with the release digest and that the Compose file still
-   matches, tags the current image as `compose-panel:rollback`, runs
-   `docker compose up -d --no-deps --no-build --pull never panel` (nothing is
-   downloaded or built), then waits until the new container is healthy.
-   Managed stacks are not touched.
+3. **Install update…** (or **Migrate to the official image…** on a local
+   build) asks for a confirmation and checks everything again. It is refused
+   while a stack action or save is running.
+4. The panel starts a one-shot container, `compose-panel-updater`, with no
+   network, the Docker socket and the deployment directory. An ordinary update
+   starts it from the image the panel runs now and mounts the directory
+   read-only. A migration starts it from the verified target image (the old
+   local image does not contain the migration code) and mounts the directory
+   writable. The updater checks that the tag still resolves to the approved
+   image with the release digest and that the Compose file still matches. It
+   tags the current image as `compose-panel:rollback` and verifies that this
+   tag identifies the exact previous image ID before any migration write. A
+   migration then rewrites exactly that one service's direct `image` scalar,
+   removes its direct `build:` block and preserves the previous file as
+   `<compose-file>.before-official-image`; post-write `compose config` must
+   prove the result. It runs
+   `docker compose up -d --no-deps --no-build --pull never --force-recreate panel`
+   for a migration (`--force-recreate` is omitted for an ordinary update;
+   nothing is downloaded or built), then waits until the new container is
+   healthy. Managed stacks are not touched.
 5. The page reloads by itself when the panel is back. Sign in again (sessions
    live in memory). **About** shows the result, the previous and target images,
    the updater output and the rollback commands, read from the finished
@@ -1670,29 +1682,83 @@ With the official image (`ghcr.io/lekoala/compose-panel`), **About**
    (`docker logs compose-panel-updater` works from the host too).
 
 Requirements, all read from Docker (no setting): the panel runs in a container
-started by `docker compose`, from a pulled tag of the official image (not a
-local build, not pinned by digest), with the socket bind-mounted at
-`/var/run/docker.sock`, and all its Compose and env files inside the
-deployment directory. If one is missing, **About** says which and the update is
-done from the host as below. The panel reaches `api.github.com` only on Check
-and Install. The updater applies the deployment files as they are on disk, like
-a manual `compose up`. It does not depend on the panel process: if the panel is
-stopped or restarted during an update, the updater keeps going, and the next
-panel start shows its outcome. The 72-hour delay is a panel policy only: the
-downloaded image stays usable from the host CLI.
+started by `docker compose`, either from a pulled tag of the official image or
+from a local build eligible for migration, not pinned by digest, with the
+socket bind-mounted at `/var/run/docker.sock`, and all its Compose and env
+files inside the deployment directory. Migration is narrower: exactly one
+Compose file, a direct plain `image:` scalar for the panel service and a direct
+`build:` key it can remove. If one requirement is missing, **About** says which
+and the update is done from the host as below. The panel reaches
+`api.github.com` only on Check and Install. The updater applies the deployment
+files as they are on disk, like a manual `compose up`. It does not depend on
+the panel process: if the panel is stopped or restarted during an update, the
+updater keeps going, and the next panel start shows its outcome. The 72-hour
+delay is a panel policy only: the downloaded image stays usable from the host
+CLI.
 
-**Rollback** to the exact image the panel ran before the last update (shown on
-**About**, with the project's own `-p`/`-f` options filled in):
+**Rollback** to the exact image the panel ran before the last update. The
+commands shown on **About** and in the updater output use that image's
+immutable ID, with the project's own `-p`/`-f` options filled in:
 
 ```sh
-docker image tag compose-panel:rollback ghcr.io/lekoala/compose-panel:latest
+docker image tag <previous-image-id> ghcr.io/lekoala/compose-panel:latest
 cd /path/to/compose-panel/deploy
-docker compose -p compose-panel -f /path/to/compose-panel/deploy/compose.yaml up -d --no-deps --no-build --pull never panel
+docker compose -p compose-panel --project-directory /path/to/compose-panel/deploy -f /path/to/compose-panel/deploy/compose.yaml up -d --no-deps --no-build --pull never panel
 ```
 
 Nothing is downloaded and no file is edited. The next Check downloads the newer
 image again. `docker image prune -a` removes `compose-panel:rollback` once no
 container uses it.
+
+
+### Migrating a local build to official releases
+
+A deployment built as `compose-panel:local` can move to the official image
+without becoming a generic image switcher. On a host checkout containing this
+feature, run:
+
+```sh
+sudo bash scripts/install.sh --migrate-to-official --yes
+```
+
+Add `--version X.Y.Z` to choose a registered release instead of `latest`. The
+target release must contain the migration updater; an older target refuses
+before rewriting anything. The
+installer verifies from the effective Compose configuration that the panel
+service still builds the running local image, pulls only
+`ghcr.io/lekoala/compose-panel`, checks its digest against the trusted
+release registry entry for its version, discovers the Compose identity from
+Docker labels and runs the same one-shot updater as the browser flow. It refuses a panel that is not
+a local build, a missing/nonstandard `compose-panel` container, unsafe paths
+and configurations the updater cannot prove. Migration preflight also needs
+`python3` on the host to read Compose's bounded JSON description without
+printing interpolated configuration.
+
+The migration preserves the Compose project, service, env files and every
+unrelated byte of the Compose file. It changes only the panel service's direct
+`image:` value and removes its direct `build:` block. The original file is
+kept byte-for-byte as `<compose-file>.before-official-image`, and the local
+image as `compose-panel:rollback`. The exact rollback commands are printed in
+`docker logs compose-panel-updater` and shown by the next panel after a
+browser migration: restore the file first, retag the immutable previous image
+ID to the original local reference, then recreate only the panel service with
+`--no-deps --no-build --pull never`.
+
+A panel already running a new enough local build can instead use **About**:
+Check downloads and verifies the official `latest` image under the same
+72-hour release policy as an update, then Migrate starts the same updater.
+Older local builds cannot contain that button, so the installer mode is the
+first migration path. Migration changes the image source, not the deployment
+mode: refresh the host helper with the Compose file the deployment already
+used. For the documented local deployment that is `deploy/compose.yaml`:
+
+```sh
+sudo bash scripts/setup-caddy.sh --install
+```
+
+Use `--production` only when the migrated deployment was already using
+`deploy/compose.prod.yaml`. The installer prints the matching command after a
+host migration.
 
 ### Upgrade and rollback
 

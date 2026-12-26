@@ -4,6 +4,7 @@ import { isImageReference, type ComposeProvider } from "./compose-provider.ts";
 import { parseImageInspect } from "./compose-state.ts";
 import { findByTag, linkFor, versionOf, type ImageLink, type ImageVersion } from "./updates.ts";
 import { latestReleaseRecord, parseReleaseRegistry } from "./release-registry.ts";
+import { migrationBackupPath } from "./self-update-migration.ts";
 
 /**
  * Panel self-update (ADR 0018). The panel identifies its own container from
@@ -25,6 +26,8 @@ export const UPDATER_EXIT = { updated: 0, failed: 1, refused: 2 } as const;
 export const DOCKER_SOCKET = "/var/run/docker.sock";
 /** The only image repository self-update installs from. Never read from a label. */
 export const OFFICIAL_IMAGE = "ghcr.io/lekoala/compose-panel";
+/** Repository of the documented local build, the only non-official browser migration candidate. */
+export const LOCAL_IMAGE_REPOSITORY = "compose-panel";
 /** Fixed release source for `OFFICIAL_IMAGE`; the version is appended. */
 export const RELEASE_API = "https://api.github.com/repos/lekoala/compose-panel/releases/tags/";
 /** Minimum age of both the release publication and latest digest registration. */
@@ -76,7 +79,18 @@ export interface SelfIdentity {
     groupAdd: string[];
 }
 
-export type SelfSupport = { kind: "ready"; identity: SelfIdentity } | { kind: "unsupported"; reason: string };
+export type PanelInstallation = "official" | "local";
+export type SelfInspection = { kind: "ready"; identity: SelfIdentity } | { kind: "unsupported"; reason: string };
+export type UpdateEligibility = { kind: "ready"; installation: PanelInstallation } | { kind: "unsupported"; reason: string };
+/**
+ * What Docker proves about the deployment, kept independently of whether the
+ * panel may update it. Recovery commands need the identity even when eligibility
+ * is refused (for example after a partially failed migration with a custom image).
+ */
+export interface SelfSupport {
+    identity: SelfIdentity | null;
+    eligibility: UpdateEligibility;
+}
 
 export function isUpdaterContainerId(value: string): boolean {
     return CONTAINER_ID.test(value);
@@ -158,14 +172,14 @@ function stringRecord(value: unknown): Record<string, string> {
     return out;
 }
 
-const unsupported = (reason: string): SelfSupport => ({ kind: "unsupported", reason });
+const unsupported = (reason: string) => ({ kind: "unsupported" as const, reason });
 
 /**
  * Validate `docker container inspect` of the panel's own container. Anything
  * missing or unexpected makes self-update unavailable with a reason; nothing is
  * guessed or defaulted.
  */
-export function parseSelfInspect(stdout: string, expectedId: string): SelfSupport {
+export function parseSelfInspect(stdout: string, expectedId: string): SelfInspection {
     let rows: unknown;
     try {
         rows = JSON.parse(stdout);
@@ -261,6 +275,8 @@ function composeCommand(target: ComposeIdentity): string {
         "compose",
         "-p",
         target.project,
+        "--project-directory",
+        target.workingDir,
         ...target.envFiles.flatMap((file) => ["--env-file", file]),
         ...target.composeFiles.flatMap((file) => ["-f", file]),
     ]
@@ -284,12 +300,23 @@ export function recoveryCommands(target: ComposeIdentity): string[] {
 
 /**
  * Host commands that go back to the exact image the panel ran before the
- * update: the updater kept it as `ROLLBACK_TAG`. Nothing is downloaded and no
- * file is edited; the next Check downloads the newer image again.
+ * update. They name the immutable image ID rather than the mutable
+ * `ROLLBACK_TAG`; that tag only keeps the image from being pruned. Nothing is
+ * downloaded and no file is edited; the next Check downloads the newer image again.
  */
-export function rollbackCommands(target: ComposeIdentity): string[] {
+export function rollbackCommands(target: ComposeIdentity, previousImage: string): string[] {
     return [
-        `docker image tag ${ROLLBACK_TAG} ${shellQuote(target.imageRef)}`,
+        `docker image tag ${shellQuote(previousImage)} ${shellQuote(target.imageRef)}`,
+        `cd ${shellQuote(target.workingDir)}`,
+        `${composeCommand(target)} up -d --no-deps --no-build --pull never ${shellQuote(target.service)}`,
+    ];
+}
+
+/** Host commands reversing a migration: restore the Compose file first, then the exact local image it references. */
+export function migrationRollbackCommands(target: ComposeIdentity, backupPath: string, previousImage: string): string[] {
+    return [
+        `cp -- ${shellQuote(backupPath)} ${shellQuote(target.composeFiles[0] ?? "")}`,
+        `docker image tag ${shellQuote(previousImage)} ${shellQuote(target.imageRef)}`,
         `cd ${shellQuote(target.workingDir)}`,
         `${composeCommand(target)} up -d --no-deps --no-build --pull never ${shellQuote(target.service)}`,
     ];
@@ -303,10 +330,22 @@ export interface UpdatePlan {
     targetVersion: string;
     /** Version of the image the panel runs, for display after the restart. */
     previousVersion: string | null;
+    /** Controlled migration of a local-build deployment to `OFFICIAL_IMAGE`. */
+    migrateToOfficial?: boolean;
+    /** Mutable official tag written to the Compose file during migration. */
+    targetReference?: string;
+}
+
+/** Reference Check downloads and Install verifies for this deployment. */
+export function updateReference(identity: SelfIdentity, installation: PanelInstallation): string {
+    return installation === "local" ? `${OFFICIAL_IMAGE}:latest` : identity.imageRef;
 }
 
 /** Arguments of the updater script, in the order `parseUpdaterArgs` reads them. */
-export function updaterCommand(identity: SelfIdentity, plan: Pick<UpdatePlan, "targetImageId" | "expectedDigest">): string[] {
+export function updaterCommand(
+    identity: SelfIdentity,
+    plan: Pick<UpdatePlan, "targetImageId" | "expectedDigest" | "migrateToOfficial" | "targetReference">,
+): string[] {
     const args = [
         "--panel-container",
         identity.containerId,
@@ -325,6 +364,9 @@ export function updaterCommand(identity: SelfIdentity, plan: Pick<UpdatePlan, "t
         "--working-dir",
         identity.workingDir,
     ];
+    if (plan.migrateToOfficial === true) {
+        args.push("--migrate-to-official", "yes", "--target-reference", plan.targetReference ?? "");
+    }
     for (const file of identity.composeFiles) args.push("--compose-file", file);
     for (const file of identity.envFiles) args.push("--env-file", file);
     return args;
@@ -334,24 +376,50 @@ export function updaterCommand(identity: SelfIdentity, plan: Pick<UpdatePlan, "t
 const RUN_LABELS = {
     previousImage: `${UPDATER_LABEL}.previous-image`,
     previousVersion: `${UPDATER_LABEL}.previous-version`,
+    previousReference: `${UPDATER_LABEL}.previous-reference`,
     targetImage: `${UPDATER_LABEL}.target-image`,
     targetVersion: `${UPDATER_LABEL}.target-version`,
+    targetReference: `${UPDATER_LABEL}.target-reference`,
+    operation: `${UPDATER_LABEL}.operation`,
+    migrationBackup: `${UPDATER_LABEL}.migration-backup`,
 } as const;
 
 /**
- * `docker container run` for the updater: started from the image the panel
- * runs now, no network (the daemon pulls, not the updater), the socket and the
- * deployment directory read-only at the same path, same user and groups.
+ * `docker container run` for the updater: no network (the daemon pulls, not
+ * the updater), the socket, the deployment at the same path, same user and
+ * groups. Ordinary updates run from the current image with a read-only
+ * deployment; migrations run from the verified target with it writable.
  */
 export function updaterRunArgs(identity: SelfIdentity, plan: UpdatePlan): string[] {
     if (!isImageId(plan.targetImageId)) throw new SelfUpdateError("The target image is not a valid image ID.", 400);
     if (!isRepoDigest(plan.expectedDigest)) throw new SelfUpdateError("The expected image digest is not valid.", 400);
+    const migration = plan.migrateToOfficial === true;
+    if (migration) {
+        if (
+            !plan.targetReference ||
+            !isTagReference(plan.targetReference) ||
+            imageRepository(plan.targetReference) !== OFFICIAL_IMAGE ||
+            imageRepository(plan.expectedDigest) !== OFFICIAL_IMAGE
+        ) {
+            throw new SelfUpdateError(`Migration only installs a release of ${OFFICIAL_IMAGE}.`, 400);
+        }
+        if (identity.composeFiles.length !== 1)
+            throw new SelfUpdateError("Migration supports exactly one Compose file. Update this deployment from the host.");
+    } else if (imageRepository(plan.expectedDigest) !== imageRepository(identity.imageRef)) {
+        throw new SelfUpdateError("The expected image digest does not match the panel image reference.", 400);
+    }
+    const backup = migration ? migrationBackupPath(identity.composeFiles[0]!) : null;
+    if (backup !== null && !isSafePath(backup)) throw new SelfUpdateError("The migration backup path is not a plain absolute path.", 400);
     const labels: [string, string | null][] = [
         [UPDATER_LABEL, "1"],
         [RUN_LABELS.previousImage, identity.imageId],
         [RUN_LABELS.previousVersion, plan.previousVersion !== null && isLabelVersion(plan.previousVersion) ? plan.previousVersion : null],
+        [RUN_LABELS.previousReference, identity.imageRef],
         [RUN_LABELS.targetImage, plan.targetImageId],
         [RUN_LABELS.targetVersion, isLabelVersion(plan.targetVersion) ? plan.targetVersion : null],
+        [RUN_LABELS.targetReference, migration ? (plan.targetReference ?? null) : identity.imageRef],
+        [RUN_LABELS.operation, migration ? "migrate" : "update"],
+        [RUN_LABELS.migrationBackup, backup],
     ];
     const args = [
         "container",
@@ -369,13 +437,16 @@ export function updaterRunArgs(identity: SelfIdentity, plan: UpdatePlan): string
         "--mount",
         `type=bind,source=${identity.socketSource},target=${DOCKER_SOCKET}`,
         "--mount",
-        `type=bind,source=${identity.workingDir},target=${identity.workingDir},readonly`,
+        `type=bind,source=${identity.workingDir},target=${identity.workingDir}${migration ? "" : ",readonly"}`,
         "--entrypoint",
         "bun",
     ];
     if (identity.user) args.push("--user", identity.user);
     for (const group of identity.groupAdd) args.push("--group-add", group);
-    args.push(identity.imageId, "src/scripts/self-update.ts", ...updaterCommand(identity, plan));
+    // A migration needs code the old local image does not have. It therefore
+    // runs from the already verified target image; an ordinary update keeps
+    // the stronger boundary of running the updater from the current image.
+    args.push(migration ? plan.targetImageId : identity.imageId, "src/scripts/self-update.ts", ...updaterCommand(identity, plan));
     return args;
 }
 
@@ -391,6 +462,10 @@ export interface UpdaterRun {
     previousVersion: string | null;
     targetImage: string | null;
     targetVersion: string | null;
+    targetReference: string | null;
+    operation: "update" | "migrate" | null;
+    previousReference: string | null;
+    migrationBackup: string | null;
 }
 
 export type UpdaterLookup = { kind: "none" } | { kind: "foreign" } | { kind: "run"; run: UpdaterRun };
@@ -443,6 +518,10 @@ export function parseUpdaterInspect(stdout: string, now: number = Date.now()): U
             previousVersion: label(RUN_LABELS.previousVersion, isLabelVersion),
             targetImage: label(RUN_LABELS.targetImage, isImageId),
             targetVersion: label(RUN_LABELS.targetVersion, isLabelVersion),
+            targetReference: label(RUN_LABELS.targetReference, isTagReference),
+            operation: labels[RUN_LABELS.operation] === "migrate" ? "migrate" : labels[RUN_LABELS.operation] === "update" ? "update" : null,
+            previousReference: label(RUN_LABELS.previousReference, isTagReference),
+            migrationBackup: label(RUN_LABELS.migrationBackup, isSafePath),
         },
     };
 }
@@ -642,6 +721,15 @@ function firstLine(text: string): string {
 
 const UNAVAILABLE = "Docker did not respond. Nothing was changed.";
 
+const unsupportedSupport = (reason: string, identity: SelfIdentity | null = null): SelfSupport => ({
+    identity,
+    eligibility: { kind: "unsupported", reason },
+});
+const readySupport = (identity: SelfIdentity, installation: PanelInstallation): SelfSupport => ({
+    identity,
+    eligibility: { kind: "ready", installation },
+});
+
 /** The panel-side half of ADR 0018. */
 export class SelfUpdater {
     private readonly readMountinfo: () => Promise<string | null>;
@@ -666,33 +754,61 @@ export class SelfUpdater {
             const mountinfo = await this.readMountinfo();
             const id = mountinfo ? containerIdFromMountinfo(mountinfo) : null;
             if (!id)
-                return unsupported("The panel is not running in a Docker container, so it cannot update itself. Update it from the host.");
+                return unsupportedSupport(
+                    "The panel is not running in a Docker container, so it cannot update itself. Update it from the host.",
+                );
             const result = await this.run(["container", "inspect", "--", id]);
             if (result.code !== 0 || result.timedOut || result.truncated)
-                return unsupported("Docker could not describe the panel container.");
-            const support = parseSelfInspect(result.stdout, id);
-            if (support.kind !== "ready") return support;
+                return unsupportedSupport("Docker could not describe the panel container.");
+            const inspection = parseSelfInspect(result.stdout, id);
+            if (inspection.kind !== "ready") return unsupportedSupport(inspection.reason);
+            const identity = inspection.identity;
             // Releases are verified against a fixed source, so only the
             // official image can be updated from the panel.
-            if (imageRepository(support.identity.imageRef) !== OFFICIAL_IMAGE) {
-                return unsupported(`Self-update only installs releases of ${OFFICIAL_IMAGE}. Update this image from the host.`);
-            }
-            const images = await this.options.provider.inspectImages([support.identity.imageId]);
+            const images = await this.options.provider.inspectImages([identity.imageId]).catch(() => null);
             const current =
-                images.timedOut || images.truncated
+                !images || images.timedOut || images.truncated
                     ? undefined
-                    : parseImageInspect(images.stdout).find((detail) => detail.id === support.identity.imageId);
-            // Fail closed: without the image description the panel cannot tell
-            // a pulled image from a local build.
-            if (!current) return unsupported("Docker could not describe the image the panel runs.");
-            // An image with no registry digest was built locally: pulling the tag
-            // cannot bring a newer build.
-            if (current.repoDigests.length === 0) {
-                return unsupported("The panel runs a locally built image. Rebuild it from the host to update.");
+                    : parseImageInspect(images.stdout).find((detail) => detail.id === identity.imageId);
+            // Fail closed for eligibility, but keep the validated deployment
+            // identity: it remains the diagnostic and recovery information.
+            if (!current) return unsupportedSupport("Docker could not describe the image the panel runs.", identity);
+            // Compose, not RepoDigests, decides whether this is a local build:
+            // containerd-backed Docker can record a digest even for an image
+            // built locally and never pushed. The deployment directory is not
+            // mounted in the panel itself (only in the updater), so Compose can
+            // be unreadable here even for a supported deployment. The documented
+            // local reference is therefore offered for migration optimistically,
+            // also when a partially migrated file no longer builds; the updater
+            // remains the authoritative verifier. Other repositories without a
+            // proven build entry stay ineligible without losing their identity.
+            const details = await this.options.provider
+                .serviceImageDetails({
+                    project: identity.project,
+                    cwd: identity.workingDir,
+                    composeFiles: identity.composeFiles,
+                    envFiles: identity.envFiles,
+                    service: identity.service,
+                })
+                .catch(() => null);
+            if (details?.build || imageRepository(identity.imageRef) === LOCAL_IMAGE_REPOSITORY) {
+                return readySupport(identity, "local");
             }
-            return support;
+            if (current.repoDigests.length === 0) {
+                return unsupportedSupport(
+                    "The panel runs a locally built image whose Compose service has no build entry. Update it from the host.",
+                    identity,
+                );
+            }
+            if (imageRepository(identity.imageRef) !== OFFICIAL_IMAGE) {
+                return unsupportedSupport(
+                    `Self-update only installs releases of ${OFFICIAL_IMAGE}. Update this image from the host.`,
+                    identity,
+                );
+            }
+            return readySupport(identity, "official");
         } catch {
-            return unsupported("Docker could not describe the panel container.");
+            return unsupportedSupport("Docker could not describe the panel container.");
         }
     }
 
@@ -700,8 +816,11 @@ export class SelfUpdater {
     async status(): Promise<SelfUpdateStatus> {
         const support = await this.identify();
         const lastRun = await this.lookup().catch((): UpdaterLookup => ({ kind: "none" }));
-        if (support.kind !== "ready") return { support, current: null, available: null, verdict: null, lastRun };
-        const { imageId, imageRef } = support.identity;
+        const identity = support.identity;
+        const eligibility = support.eligibility;
+        if (!identity || eligibility.kind !== "ready") return { support, current: null, available: null, verdict: null, lastRun };
+        const { imageId } = identity;
+        const imageRef = updateReference(identity, eligibility.installation);
         let current: ImageVersion | null = null;
         let available: AvailableUpdate | null = null;
         try {
@@ -711,7 +830,7 @@ export class SelfUpdater {
                 const running = details.find((detail) => detail.id === imageId);
                 current = running ? versionOf(running) : null;
                 const tagged = findByTag(details, imageRef);
-                if (tagged && tagged.id !== imageId && isImageId(tagged.id)) {
+                if (tagged && (eligibility.installation === "local" || tagged.id !== imageId) && isImageId(tagged.id)) {
                     const label = tagged.labels["org.opencontainers.image.version"]?.trim() ?? null;
                     available = {
                         imageId: tagged.id,
@@ -749,10 +868,10 @@ export class SelfUpdater {
     }
 
     /** Download the panel's own tag. Touches no container. */
-    async pull(identity: SelfIdentity): Promise<CommandResult> {
-        if (!isTagReference(identity.imageRef)) throw new SelfUpdateError("The panel image reference is not a tag.", 400);
+    async pull(identity: SelfIdentity, reference = identity.imageRef): Promise<CommandResult> {
+        if (!isTagReference(reference)) throw new SelfUpdateError("The panel image reference is not a tag.", 400);
         // `--` ends option parsing: a reference can never be read as a flag.
-        return this.run(["image", "pull", "--quiet", "--", identity.imageRef], { timeoutMs: this.options.pullTimeoutMs });
+        return this.run(["image", "pull", "--quiet", "--", reference], { timeoutMs: this.options.pullTimeoutMs });
     }
 
     async lookup(): Promise<UpdaterLookup> {

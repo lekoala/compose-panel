@@ -37,6 +37,9 @@ password of at least 12 characters, and optionally a domain with a separate
 HTTPS password. Invalid answers are asked again; password prompts do not echo.
 `--install` is equivalent to the default; `--yes` skips the plan confirmation,
 but the first installation still requires a terminal for credentials.
+`--migrate-to-official` is a separate mode for an existing local-build panel:
+it migrates that deployment to the official image without installing packages
+or asking for new credentials (see `docs/deployment.md`).
 `--check` inspects the host without downloading packages or writing files; it
 does not prove that package repositories, registry, DNS or TLS are available.
 Existing repository files at the expected paths are compared with downloads

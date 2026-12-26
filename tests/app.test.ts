@@ -30,15 +30,19 @@ import { MAINTENANCE_PREVIEW_ARGV } from "../src/maintenance.ts";
 import { VOLUME_SELECTION_FORM_BYTES } from "../src/image-storage.ts";
 import { imageCatalogDirectory } from "../src/image-catalog.ts";
 import { MANAGED_SITE_GATEWAY_CONFIG, MANAGED_SITE_OPCACHE_CONFIG, renderManagedSiteArtifacts } from "../src/managed-site-generate.ts";
-import type { SelfUpdater } from "../src/self-update.ts";
+import { UPDATER_LABEL, type SelfUpdater } from "../src/self-update.ts";
 import {
     IMAGE_REF,
     MOUNTINFO,
     NEW_DIGEST,
     NEW_IMAGE,
+    OLD_IMAGE,
+    WORKING_DIR,
+    COMPOSE_FILE,
     fakeDocker,
     fakeReleases,
     fakeSelfUpdater,
+    panelInspect,
     releaseJson,
     type FakeReleases,
 } from "./helpers/self-update.ts";
@@ -189,6 +193,7 @@ function controllableProvider(): { provider: ComposeProvider; calls: FollowCall[
         restart: async () => empty,
         down: async () => empty,
         serviceImage: async () => null,
+        serviceImageDetails: async () => null,
         recreateService: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, truncated: false }),
         stopService: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, truncated: false }),
         startService: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, truncated: false }),
@@ -5021,6 +5026,89 @@ describe("self-update (ADR 0018)", () => {
         expect((await post(app, session, "/stacks/demo/operations", { csrf, action: "up" })).status).toBe(303);
     });
 
+    test("a local build is offered migration to the official image and starts the migration updater", async () => {
+        const docker = fakeDocker();
+        docker.localBuild = true;
+        docker.inspectOutput = panelInspect({ config: { Image: "compose-panel:local" } });
+        const app = makeApp({}, undefined, undefined, undefined, root, undefined, fakeSelfUpdater(docker));
+        const session = await login(app);
+        const before = await (await authed(app, "/about", session)).text();
+        expect(before).not.toContain(`action="/about/update"`);
+
+        expect((await post(app, session, "/about/check", { csrf: await csrfOf(app, session) })).status).toBe(303);
+        const page = await (await authed(app, "/about", session)).text();
+        expect(page).toContain(`action="/about/update"`);
+        expect((await post(app, session, "/about/update", { csrf: await csrfOf(app, session), target: NEW_IMAGE })).status).toBe(303);
+        const run = docker.calls.find((args) => args[0] === "container" && args[1] === "run")!;
+        expect(run).toContain(`${UPDATER_LABEL}.operation=migrate`);
+        expect(run).toContain("--target-reference");
+        expect(run).toContain(IMAGE_REF);
+        expect(run).toContain(`type=bind,source=${WORKING_DIR},target=${WORKING_DIR}`);
+        expect(run).not.toContain(`type=bind,source=${WORKING_DIR},target=${WORKING_DIR},readonly`);
+
+        docker.updater = { ...docker.updater!, status: "exited", exitCode: 0 };
+        docker.finishWait();
+        await Bun.sleep(5);
+        const finished = await (await authed(app, "/about", session)).text();
+        expect(finished).toContain(`cp -- ${COMPOSE_FILE}.before-official-image ${COMPOSE_FILE}`);
+    });
+
+    test("an ineligible custom image keeps migration recovery commands on About", async () => {
+        const docker = fakeDocker();
+        docker.localBuild = true;
+        docker.composeBuild = false;
+        docker.inspectOutput = panelInspect({ config: { Image: "example.invalid/panel:local" } });
+        docker.updater = {
+            status: "exited",
+            exitCode: 1,
+            labels: {
+                [`${UPDATER_LABEL}.operation`]: "migrate",
+                [`${UPDATER_LABEL}.previous-image`]: OLD_IMAGE,
+                [`${UPDATER_LABEL}.previous-reference`]: "example.invalid/panel:local",
+                [`${UPDATER_LABEL}.target-reference`]: IMAGE_REF,
+                [`${UPDATER_LABEL}.migration-backup`]: `${COMPOSE_FILE}.before-official-image`,
+            },
+        };
+        const app = makeApp({}, undefined, undefined, undefined, root, undefined, fakeSelfUpdater(docker));
+        const session = await login(app);
+        const html = await (await authed(app, "/about", session)).text();
+        expect(html).toContain(`cp -- ${COMPOSE_FILE}.before-official-image ${COMPOSE_FILE}`);
+        expect(html).toContain(`docker image tag ${OLD_IMAGE} example.invalid/panel:local`);
+        expect(html).not.toContain(`action="/about/update"`);
+        expect(html).not.toContain(`action="/about/check"`);
+    });
+
+    test("a migration rollback from another deployment is not applied to the current Compose file", async () => {
+        const otherDir = "/srv/other-checkout/deploy";
+        const otherCompose = `${otherDir}/compose.yaml`;
+        const docker = fakeDocker();
+        docker.localBuild = true;
+        docker.composeBuild = false;
+        docker.inspectOutput = panelInspect({
+            labels: {
+                "com.docker.compose.project.working_dir": otherDir,
+                "com.docker.compose.project.config_files": otherCompose,
+            },
+            config: { Image: "example.invalid/panel:local" },
+        });
+        docker.updater = {
+            status: "exited",
+            exitCode: 1,
+            labels: {
+                [`${UPDATER_LABEL}.operation`]: "migrate",
+                [`${UPDATER_LABEL}.previous-image`]: OLD_IMAGE,
+                [`${UPDATER_LABEL}.previous-reference`]: "example.invalid/panel:local",
+                [`${UPDATER_LABEL}.target-reference`]: IMAGE_REF,
+                [`${UPDATER_LABEL}.migration-backup`]: `${COMPOSE_FILE}.before-official-image`,
+            },
+        };
+        const app = makeApp({}, undefined, undefined, undefined, root, undefined, fakeSelfUpdater(docker));
+        const session = await login(app);
+        const html = await (await authed(app, "/about", session)).text();
+        expect(html).not.toContain(`cp -- ${COMPOSE_FILE}.before-official-image ${otherCompose}`);
+        expect(html).not.toContain(`docker image tag ${OLD_IMAGE} example.invalid/panel:local`);
+    });
+
     test("update refuses a stale target, a foreign origin and a missing token", async () => {
         const docker = fakeDocker();
         docker.pulled = true;
@@ -5246,6 +5334,7 @@ describe("service rollout (ADR 0035)", () => {
             restart: async () => okResult,
             down: async () => okResult,
             serviceImage: async () => "app:1.2.3",
+            serviceImageDetails: async () => ({ image: "app:1.2.3", build: false }),
             recreateService: async () => okResult,
             stopService: async () => okResult,
             startService: async () => okResult,

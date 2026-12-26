@@ -7,7 +7,7 @@ import type { Session } from "../../auth.ts";
 import type { AuditLog } from "../../audit.ts";
 import { htmlResponse, type NavigationOptions, type NoteKind } from "../../html.ts";
 import { stripAnsi } from "../../logs.ts";
-import { SelfUpdateError, type SelfUpdater, isImageId } from "../../self-update.ts";
+import { SelfUpdateError, type SelfUpdater, isImageId, updateReference } from "../../self-update.ts";
 import { redirect } from "../../web/http.ts";
 import type { GuardedForm } from "../../web/route-guards.ts";
 import { aboutPage } from "./views.ts";
@@ -90,7 +90,8 @@ export function createAboutRoutes(deps: AboutRoutesDependencies): AboutRoutes {
         selfUpdateChecking = true;
         try {
             const support = await deps.selfUpdater.identify();
-            if (support.kind !== "ready") {
+            const eligibility = support.eligibility;
+            if (eligibility.kind !== "ready" || !support.identity) {
                 await deps.recordAudit({ event: "self-update-check", result: "refused", actor, detail: "self-update unavailable" });
                 return renderAbout(csrf, { status: 409 });
             }
@@ -103,7 +104,8 @@ export function createAboutRoutes(deps: AboutRoutesDependencies): AboutRoutes {
                 await deps.recordAudit({ event: "self-update-check", result: "refused", actor, detail: "shutting down" });
                 return renderAbout(csrf, { error: { title: "Nothing was checked.", message: "The panel is shutting down." }, status: 503 });
             }
-            const pulled = await deps.selfUpdater.pull(support.identity);
+            const reference = updateReference(support.identity, eligibility.installation);
+            const pulled = await deps.selfUpdater.pull(support.identity, reference);
             if (pulled.code !== 0 || pulled.timedOut) {
                 const reason = pulled.timedOut
                     ? "the download did not finish in time"
@@ -122,7 +124,7 @@ export function createAboutRoutes(deps: AboutRoutesDependencies): AboutRoutes {
                 return renderAbout(csrf, {
                     error: {
                         title: "Check failed.",
-                        message: `Docker could not download ${support.identity.imageRef}${reason ? `: ${reason}` : "."}`,
+                        message: `Docker could not download ${reference}${reason ? `: ${reason}` : "."}`,
                     },
                     status: 502,
                 });
@@ -174,7 +176,10 @@ export function createAboutRoutes(deps: AboutRoutesDependencies): AboutRoutes {
         let started = false;
         try {
             const status = await deps.selfUpdater.status();
-            if (status.support.kind !== "ready") return await refuse(status.support.reason);
+            const identity = status.support.identity;
+            const eligibility = status.support.eligibility;
+            if (!identity) return await refuse("The panel deployment could not be identified.");
+            if (eligibility.kind !== "ready") return await refuse(eligibility.reason);
             if (!status.available) return await refuse("No newer image is ready. Check for updates first.");
             if (status.available.imageId !== target)
                 return await refuse("The image changed since this page was loaded. Review the update again.");
@@ -195,11 +200,14 @@ export function createAboutRoutes(deps: AboutRoutesDependencies): AboutRoutes {
             }
             // A shutdown may have begun while Docker and GitHub were awaited.
             if (deps.isShuttingDown()) return await refuse("The panel is shutting down.", 503);
-            const launched = await deps.selfUpdater.launch(status.support.identity, {
+            const targetReference = updateReference(identity, eligibility.installation);
+            const launched = await deps.selfUpdater.launch(identity, {
                 targetImageId: target,
                 expectedDigest: verdict.expectedDigest,
                 targetVersion: verdict.version,
                 previousVersion: status.current?.version ?? null,
+                migrateToOfficial: eligibility.installation === "local",
+                targetReference,
             });
             // From here the updater may be running: mutations stay paused until
             // Docker confirms it ended or never started, even if the start
@@ -208,7 +216,7 @@ export function createAboutRoutes(deps: AboutRoutesDependencies): AboutRoutes {
             void deps.selfUpdater.settle().finally(() => {
                 selfUpdatePending = false;
             });
-            const detail = `${status.support.identity.imageRef} ${verdict.version}`;
+            const detail = `${targetReference} ${verdict.version}`;
             if (launched === "unconfirmed") {
                 await deps.recordAudit({ event: "self-update", result: "unknown", actor, detail: `${detail}, start not confirmed` });
                 return renderAbout(csrf, {

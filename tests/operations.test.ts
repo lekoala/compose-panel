@@ -51,6 +51,7 @@ function fakeProvider(
         restart: run("restart"),
         down: run("down"),
         serviceImage: async () => null,
+        serviceImageDetails: async () => null,
         recreateService: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, truncated: false }),
         stopService: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, truncated: false }),
         startService: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, truncated: false }),

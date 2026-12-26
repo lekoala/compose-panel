@@ -235,21 +235,27 @@ result for the disk-usage window, dropping it when a run ends.
 ## Self-update
 `src/self-update.ts` finds the panel's own container (`/proc/self/mountinfo`,
 then `container inspect`) and validates its Compose labels, image reference and
-socket mount. **Check** pulls that tag, then asks the fixed GitHub repository
-for the release of the image's version and the versioned `releases.json`
-registry (two fixed, byte-bounded reads sharing one timeout): a published,
-non-prerelease release whose digest matches the latest registry entry and the
-image's `RepoDigests`. Installation waits 72 hours from the later of release
-publication and digest registration ([ADR 0028](adr/0028-versioned-release-registry.md)). The answer is kept
-in memory for that image ID. **Install** re-checks the release, then starts a
-one-shot `compose-panel-updater` container from the image the panel runs now,
-with fixed arguments. Inside it, `src/scripts/self-update.ts` (logic in
-`src/self-update-run.ts`) re-verifies the tag, the digest and the config, tags the previous image
-`compose-panel:rollback`, recreates the
-panel service through the `ComposeProvider` (`serviceImage`, `recreateService`)
-and waits for it to be healthy. The finished updater container is the record of
-the outcome: the next panel reads its exit code and output from Docker, and
-the panel persists nothing. See [ADR 0018](adr/0018-self-update.md).
+socket mount. **Check** pulls the update reference — the panel's own official
+tag, or `ghcr.io/lekoala/compose-panel:latest` for a local build being migrated —
+then asks the fixed GitHub repository for the release of the image's version
+and the versioned `releases.json` registry (two fixed, byte-bounded reads
+sharing one timeout): a published, non-prerelease release whose digest matches
+the latest registry entry and the image's `RepoDigests`. Installation waits 72
+hours from the later of release publication and digest registration
+([ADR 0028](adr/0028-versioned-release-registry.md)). The answer is kept in
+memory for that image ID. **Install** re-checks the release, then starts a
+one-shot `compose-panel-updater` container with fixed arguments. Ordinary
+updates start it from the image the panel runs now; migration starts it from
+the verified target because an old local image cannot contain the migration
+code ([ADR 0069](adr/0069-official-image-migration.md)). Inside it,
+`src/scripts/self-update.ts` (logic in `src/self-update-run.ts`) re-verifies
+the tag, digest and config, tags the previous image `compose-panel:rollback`,
+recreates the panel service through the `ComposeProvider` and waits for it to
+be healthy. Migration additionally rewrites exactly one provable Compose file
+to the official image, preserving the previous bytes next to it before
+recreation. The finished updater container is the record of the outcome: the
+next panel reads its exit code and output from Docker, and the panel persists
+nothing. See [ADR 0018](adr/0018-self-update.md).
 
 ## Audit log
 Auth and action events are written by `src/audit.ts` as append-only NDJSON files, one per day under `<stacksRoot>/.compose-panel/audit/` (overridable), with a bounded number of retained files, a per-file size cap and bounded tail reads. It is not a database and holds no in-memory history: the files on disk are the record (see [ADR 0009](adr/0009-audit-log-and-login-backoff.md)). The same module backs the read-only `/audit` page and the change that replaces per-client login lockout with a bounded delay and one attempt in progress per client, so a single source cannot lock the administrator out.

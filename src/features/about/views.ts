@@ -3,12 +3,15 @@ import { EMPTY, h, type SafeHtml } from "../../framework/html.ts";
 import {
     ROLLBACK_TAG,
     UPDATER_NAME,
+    migrationRollbackCommands,
     recoveryCommands,
     rollbackCommands,
+    updateReference,
     type SelfIdentity,
     type SelfUpdateStatus,
     type UpdaterOutcome,
 } from "../../self-update.ts";
+import { migrationBackupPath } from "../../self-update-migration.ts";
 import { VERSION, versionText } from "../../web/version.ts";
 
 export interface AboutPageOptions {
@@ -52,7 +55,9 @@ export function aboutPage(options: AboutPageOptions): SafeHtml {
     const error = options.error ? note("error", options.error.message, { title: options.error.title }) : "";
     const notice = options.notice ? note(options.notice.kind, options.notice.text) : "";
     const support = status.support;
-    const identity = support.kind === "ready" ? support.identity : null;
+    const identity = support.identity;
+    const eligibility = support.eligibility;
+    const installation = eligibility.kind === "ready" ? eligibility.installation : null;
 
     const rows: SafeHtml[] = [detailRow("Version", h`<code>${VERSION}</code>`)];
     if (identity) {
@@ -61,14 +66,15 @@ export function aboutPage(options: AboutPageOptions): SafeHtml {
             : h`<span class="muted">unknown</span>`;
         rows.push(
             detailRow("Image", h`<code>${identity.imageRef}</code>`),
+            detailRow("Image source", installation === null ? h`unknown` : installation === "local" ? h`local build` : h`official release`),
             detailRow("Running image", running),
             detailRow("Compose project", h`<code>${identity.project}</code> · service <code>${identity.service}</code>`),
             detailRow("Deployment directory", h`<code>${identity.workingDir}</code>`),
         );
     }
     const unsupported =
-        support.kind === "unsupported"
-            ? note("warn", `${support.reason} The steps are in docs/deployment.md, under "Upgrade and rollback".`, {
+        eligibility.kind === "unsupported"
+            ? note("warn", `${eligibility.reason} The steps are in docs/deployment.md, under "Upgrade and rollback".`, {
                   title: "Self-update unavailable.",
               })
             : "";
@@ -77,13 +83,15 @@ export function aboutPage(options: AboutPageOptions): SafeHtml {
     const lastRun = status.lastRun;
     const updating = options.pending || (lastRun.kind === "run" && lastRun.run.outcome === "running");
     let updatesCard: SafeHtml = EMPTY;
-    if (identity) {
+    if (identity && installation) {
+        const migration = installation === "local";
+        const targetReference = updateReference(identity, installation);
         let body: SafeHtml;
         if (updating) {
             const waiting = note(
                 "info",
                 "Compose Panel restarts during the update, so this page is unavailable for a moment. It reloads by itself when the panel is back; sign in again then. Your stacks keep running.",
-                { title: "An update is running." },
+                { title: migration ? "A migration is running." : "An update is running." },
             );
             body = h`<div data-self-update-wait>${waiting}</div>`;
         } else {
@@ -94,7 +102,8 @@ export function aboutPage(options: AboutPageOptions): SafeHtml {
                 const link = available.link
                     ? h` · <a href="${available.link.href}" target="_blank" rel="noopener noreferrer">${available.link.label}</a>`
                     : "";
-                const sides = h`<p><span class="state state-update">Newer image downloaded</span> <span class="version">${from}</span> → <span class="version">${versionText(available.version)}</span>${link}</p>`;
+                const state = migration ? "Official image downloaded" : "Newer image downloaded";
+                const sides = h`<p><span class="state state-update">${state}</span> <span class="version">${from}</span> → <span class="version">${versionText(available.version)}</span>${link}</p>`;
                 const verdict = status.verdict;
                 let install: SafeHtml;
                 if (verdict === null) {
@@ -107,19 +116,24 @@ export function aboutPage(options: AboutPageOptions): SafeHtml {
                 } else {
                     const warning = note(
                         "warn",
-                        "Compose Panel restarts during the update: the page is unavailable for a moment and you sign in again afterwards. Your stacks keep running. Wait for running actions and saves to finish first. Click the button above again to cancel.",
+                        migration
+                            ? "Compose Panel restarts during migration: the page is unavailable for a moment and you sign in again afterwards. Your stacks keep running. The deployment Compose file is switched to the official image and its previous content is kept next to it. Wait for running actions and saves to finish first. Click the button above again to cancel."
+                            : "Compose Panel restarts during the update: the page is unavailable for a moment and you sign in again afterwards. Your stacks keep running. Wait for running actions and saves to finish first. Click the button above again to cancel.",
                     );
+                    const action = migration ? "Migrate to the official image…" : "Install update…";
                     install = h`<p class="muted">Release ${verdict.version}, published ${timeTag(verdict.publishedAt)}. The downloaded image matches the release digest and the versioned registry.</p>
-<details class="confirm"><summary><span class="btn btn-primary">Install update…</span></summary>
-<div class="confirm-panel">${warning}<form method="post" action="/about/update"><input type="hidden" name="csrf" value="${options.csrf}"><input type="hidden" name="target" value="${available.imageId}"><button type="submit" class="btn btn-primary" data-busy-label="Starting…">Yes, install now</button></form></div>
+<details class="confirm"><summary><span class="btn btn-primary">${action}</span></summary>
+<div class="confirm-panel">${warning}<form method="post" action="/about/update"><input type="hidden" name="csrf" value="${options.csrf}"><input type="hidden" name="target" value="${available.imageId}"><button type="submit" class="btn btn-primary" data-busy-label="Starting…">${migration ? "Yes, migrate now" : "Yes, install now"}</button></form></div>
 </details>`;
                 }
                 ready = h`${sides}${install}`;
             } else {
-                ready = h`<p class="muted">No newer image of <code>${identity.imageRef}</code> has been downloaded. Use the <code>latest</code> tag on the host to follow new release versions.</p>`;
+                ready = migration
+                    ? h`<p class="muted">No official image has been downloaded yet. Checking downloads <code>${targetReference}</code> and verifies its release before migration.</p>`
+                    : h`<p class="muted">No newer image of <code>${identity.imageRef}</code> has been downloaded. Use the <code>latest</code> tag on the host to follow new release versions.</p>`;
             }
             body = h`${ready}
-<form method="post" action="/about/check" class="op-row"><input type="hidden" name="csrf" value="${options.csrf}"><button type="submit" class="btn" data-busy-label="Checking…">Check &amp; download update</button><p class="op-help">Downloads <code>${identity.imageRef}</code> if a newer image was published, then checks its release and digest history on GitHub. Nothing restarts.</p></form>`;
+<form method="post" action="/about/check" class="op-row"><input type="hidden" name="csrf" value="${options.csrf}"><button type="submit" class="btn" data-busy-label="Checking…">Check &amp; download update</button><p class="op-help">Downloads <code>${targetReference}</code> if a newer image was published, then checks its release and digest history on GitHub. Nothing restarts.</p></form>`;
         }
         updatesCard = h`<section class="card"><h2>Updates</h2>${body}<p class="muted"><a href="https://github.com/lekoala/compose-panel/blob/master/releases.json" target="_blank" rel="noopener noreferrer">Release registry</a> · <a href="https://github.com/lekoala/compose-panel/commits/master/releases.json" target="_blank" rel="noopener noreferrer">Digest history</a></p></section>`;
     }
@@ -135,15 +149,38 @@ export function aboutPage(options: AboutPageOptions): SafeHtml {
             options.output === null
                 ? h`<p class="muted">Docker could not read the updater output. Run <code>docker logs ${UPDATER_NAME}</code> on the host.</p>`
                 : h`<details${open}><summary>Updater output</summary><pre class="output">${options.output.replace(/\s+$/, "") || "(no output)"}</pre></details>`;
+        const recoveryIdentity = identity && run.targetReference ? { ...identity, imageRef: run.targetReference } : identity;
         const recovery =
-            run.outcome === "failed" && identity
-                ? h`${note("error", "The panel container may not be in the expected state. Run these commands on the host to finish or redo the update.", { title: "Update failed." })}<pre class="output">${recoveryText(identity)}</pre>`
+            run.outcome === "failed" && recoveryIdentity
+                ? h`${note("error", "The panel container may not be in the expected state. Run these commands on the host to finish or redo the update.", { title: "Update failed." })}<pre class="output">${recoveryText(recoveryIdentity)}</pre>`
                 : "";
         // The updater kept the exact previous image; offer the way back after
-        // any update that reached the recreate.
+        // any update that reached the recreate. A migration must restore its
+        // Compose file first, so incomplete migration labels deliberately show
+        // no simplified rollback rather than a command that cannot work. The
+        // backup must also belong to the current Compose file: a finished
+        // updater can survive a later redeployment from another checkout.
+        const migrationMatchesIdentity =
+            identity !== null &&
+            identity.composeFiles.length === 1 &&
+            run.migrationBackup !== null &&
+            run.migrationBackup === migrationBackupPath(identity.composeFiles[0]!);
+        const migrationLines =
+            run.operation === "migrate" &&
+            migrationMatchesIdentity &&
+            identity &&
+            run.previousReference &&
+            run.migrationBackup &&
+            run.previousImage
+                ? migrationRollbackCommands({ ...identity, imageRef: run.previousReference }, run.migrationBackup, run.previousImage)
+                : null;
         const rollback =
             (run.outcome === "failed" || run.outcome === "updated") && identity && run.previousImage
-                ? h`<details${run.outcome === "failed" ? h` open` : ""}><summary>Roll back to the previous image</summary><p class="muted">The previous image is kept locally as <code>${ROLLBACK_TAG}</code>. These host commands recreate the panel from it, without downloading anything or editing a file.</p><pre class="output">${rollbackCommands(identity).join("\n")}</pre></details>`
+                ? migrationLines
+                    ? h`<details${run.outcome === "failed" ? h` open` : ""}><summary>Roll back to the local deployment</summary><p class="muted">The previous Compose file is kept next to the deployment file and the previous image as <code>${ROLLBACK_TAG}</code>. These host commands restore the file, then recreate the panel from the local image.</p><pre class="output">${migrationLines.join("\n")}</pre></details>`
+                    : run.operation === "migrate"
+                      ? ""
+                      : h`<details${run.outcome === "failed" ? h` open` : ""}><summary>Roll back to the previous image</summary><p class="muted">The previous image is kept locally as <code>${ROLLBACK_TAG}</code>. These host commands recreate the panel from it, without downloading anything or editing a file.</p><pre class="output">${rollbackCommands(identity, run.previousImage).join("\n")}</pre></details>`
                 : "";
         const imageRow = (label: string, version: string | null, id: string | null): SafeHtml =>
             id ? detailRow(label, h`${version ? h`<span class="version">${version}</span> ` : ""}<code>${id}</code>`) : EMPTY;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install Compose Panel on Debian 12/13 or Ubuntu Server 24.04/26.04,
 # amd64/arm64 (ADR 0033).
-# sudo bash scripts/install.sh [--check | --install] [--yes] [--version X.Y.Z]
+# sudo bash scripts/install.sh [--check | --install | --migrate-to-official] [--yes] [--version X.Y.Z]
 # --check is read-only; --yes skips confirmation, not credential prompts.
 # Guard chains deliberately fail when any check fails; library mode supports
 # both sourcing and direct invocation.
@@ -766,6 +766,11 @@ installer_cleanup() {
     exit "$result"
 }
 
+secure_installer_log() {
+    plain_path "$LOG" && { [ ! -e "$LOG" ] || [ -f "$LOG" ]; } || installer_die "Installer log path is not a regular file: $LOG"
+    : >> "$LOG" && chown root:root "$LOG" && chmod 600 "$LOG" || installer_die "Cannot make the installation log private: $LOG"
+}
+
 start_installation() {
     work="$(mktemp -d)"
     trap installer_cleanup EXIT
@@ -774,8 +779,8 @@ start_installation() {
     trap 'exit 143' TERM
     # One run per log, root-only: tool output only, never passwords. umask only
     # applies to a new file, so an existing log is made private before reuse.
-    : >> "$LOG" && chown root:root "$LOG" && chmod 600 "$LOG" && : > "$LOG" ||
-        installer_die "Cannot make the installation log private: $LOG"
+    secure_installer_log
+    : > "$LOG" || installer_die "Cannot truncate the installation log: $LOG"
     printf 'Compose Panel installer, %s\n' "$(date -Is)" >> "$LOG"
     STEP=0
 }
@@ -974,6 +979,218 @@ show_summary() {
     fi
 }
 
+
+# Migration target selection deliberately uses the mutable official tag: the
+# digest is still checked after the pull, while the Compose file must keep a
+# tag that later self-updates can follow.
+migration_registered_constraint() {
+    local version="$1" registry digest
+    command -v python3 >/dev/null || installer_die "python3 is required for release digest verification."
+    registry="$REPO/releases.json"
+    [ -f "$registry" ] && [ ! -L "$registry" ] && trusted_path "$registry" 0 ||
+        installer_die "Release registry must be a trusted file in this checkout."
+    digest="$(release_digest "$registry" "$version")" || installer_die "No valid registered digest for $version in releases.json."
+    printf 'ghcr.io/lekoala/compose-panel@%s\n' "$digest"
+}
+
+select_migration_target() {
+    local version="$1"
+    MIGRATION_TARGET_REF="ghcr.io/lekoala/compose-panel:latest"
+    MIGRATION_CONSTRAINT=""
+    [ -n "$version" ] || return 0
+    MIGRATION_CONSTRAINT="$(migration_registered_constraint "$version")"
+    MIGRATION_TARGET_REF="ghcr.io/lekoala/compose-panel:$version"
+}
+
+migration_preflight() {
+    command -v docker >/dev/null || installer_die "Docker is required for migration."
+    timeout 20 docker info >/dev/null 2>&1 || installer_die "Local Docker is unavailable."
+    timeout 20 docker compose version >/dev/null 2>&1 || installer_die "Docker Compose plugin is unavailable."
+    timeout 20 docker inspect compose-panel >/dev/null 2>&1 || installer_die "No compose-panel container was found."
+    PANEL_IMAGE_ID="$(timeout 20 docker inspect -f '{{.Image}}' compose-panel)" || installer_die "Cannot inspect the panel image."
+    [[ "$PANEL_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]] || installer_die "Unexpected panel image identity."
+    command -v python3 >/dev/null || installer_die "python3 is required for migration preflight."
+    PANEL_IMAGE_REF="$(timeout 20 docker inspect -f '{{.Config.Image}}' compose-panel)" || installer_die "Cannot inspect the panel image reference."
+    local -a socket_sources=()
+    while IFS= read -r PANEL_SOCKET_SOURCE; do
+        [ -n "$PANEL_SOCKET_SOURCE" ] && socket_sources+=("$PANEL_SOCKET_SOURCE")
+    done < <(timeout 20 docker inspect -f '{{range .Mounts}}{{if and (eq .Type "bind") (eq .Destination "/var/run/docker.sock")}}{{println .Source}}{{end}}{{end}}' compose-panel)
+    [ "${#socket_sources[@]}" = 1 ] || installer_die "The panel Docker socket is not bind-mounted exactly once at /var/run/docker.sock."
+    PANEL_SOCKET_SOURCE="${socket_sources[0]}"
+    [[ "$PANEL_SOCKET_SOURCE" == /* && "$PANEL_SOCKET_SOURCE" != *","* && "$PANEL_SOCKET_SOURCE" != *$'\n'* && "$PANEL_SOCKET_SOURCE" != *$'\r'* ]] ||
+        installer_die "The panel Docker socket source is not safe to mount."
+    MIGRATION_WORKDIR="$(timeout 20 docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' compose-panel)" ||
+        installer_die "Cannot inspect the panel deployment directory."
+    [[ "$MIGRATION_WORKDIR" == /* && "$MIGRATION_WORKDIR" != *","* && "$MIGRATION_WORKDIR" != *$'\n'* && "$MIGRATION_WORKDIR" != *$'\r'* ]] ||
+        installer_die "The panel deployment directory is not safe to mount."
+    plain_path "$MIGRATION_WORKDIR" || installer_die "Symbolic link refused in the panel deployment directory."
+    [ -d "$MIGRATION_WORKDIR" ] || installer_die "The panel deployment directory is missing."
+    MIGRATION_COMPOSE_FILE="$(timeout 20 docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' compose-panel)" ||
+        installer_die "Cannot inspect the panel Compose file."
+    [ -n "$MIGRATION_COMPOSE_FILE" ] && [[ "$MIGRATION_COMPOSE_FILE" != *","* && "$MIGRATION_COMPOSE_FILE" == "$MIGRATION_WORKDIR"/* ]] ||
+        installer_die "Migration requires exactly one Compose file inside the deployment directory."
+    plain_path "$MIGRATION_COMPOSE_FILE" || installer_die "Symbolic link refused in the panel Compose file path."
+    MIGRATION_PROJECT="$(timeout 20 docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' compose-panel)" ||
+        installer_die "Cannot inspect the panel Compose project."
+    MIGRATION_SERVICE="$(timeout 20 docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' compose-panel)" ||
+        installer_die "Cannot inspect the panel Compose service."
+    [[ "$MIGRATION_PROJECT" =~ ^[a-z0-9][a-z0-9_-]{0,62}$ && "$MIGRATION_SERVICE" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$ ]] ||
+        installer_die "Unexpected panel Compose project or service identity."
+    MIGRATION_ENV_FILES="$(timeout 20 docker inspect -f '{{index .Config.Labels "com.docker.compose.project.environment_file"}}' compose-panel)" ||
+        installer_die "Cannot inspect the panel env files."
+    [ "$MIGRATION_ENV_FILES" = "<no value>" ] && MIGRATION_ENV_FILES=""
+    local -a compose_cmd=(docker compose -p "$MIGRATION_PROJECT" --project-directory "$MIGRATION_WORKDIR") env_items=()
+    if [ -n "$MIGRATION_ENV_FILES" ]; then
+        IFS=',' read -ra env_items <<< "$MIGRATION_ENV_FILES"
+        local env_file
+        for env_file in "${env_items[@]}"; do
+            [[ "$env_file" == "$MIGRATION_WORKDIR"/* && "$env_file" != *$'\n'* && "$env_file" != *$'\r'* && "$env_file" != *","* ]] ||
+                installer_die "Migration requires every env file inside the deployment directory."
+            plain_path "$env_file" || installer_die "Symbolic link refused in a panel env file path."
+            compose_cmd+=(--env-file "$env_file")
+        done
+    fi
+    compose_cmd+=(-f "$MIGRATION_COMPOSE_FILE")
+    local facts line config_image="" config_build=""
+    facts="$(cd "$MIGRATION_WORKDIR" && timeout 30 "${compose_cmd[@]}" config --format json | python3 -c '
+import json, sys
+
+try:
+    raw = sys.stdin.buffer.read(2 * 1024 * 1024 + 1)
+    if len(raw) > 2 * 1024 * 1024:
+        raise ValueError
+    document = json.loads(raw)
+    services = document.get("services") if isinstance(document, dict) else None
+    service = services.get(sys.argv[1]) if isinstance(services, dict) else None
+    if not isinstance(service, dict) or not isinstance(service.get("image"), str):
+        raise ValueError
+    print("image=" + service["image"])
+    print("build=" + ("yes" if service.get("build") not in (None, False) else "no"))
+except (ValueError, TypeError, json.JSONDecodeError):
+    sys.exit(2)
+' "$MIGRATION_SERVICE")" || installer_die "Docker Compose could not describe the panel deployment."
+    while IFS= read -r line; do
+        case "$line" in
+            image=*) config_image="${line#image=}" ;;
+            build=*) config_build="${line#build=}" ;;
+        esac
+    done <<< "$facts"
+    [ "$config_image" = "$PANEL_IMAGE_REF" ] ||
+        installer_die "The Compose service image does not match the running panel image reference."
+    [ "$config_build" = yes ] || installer_die "The panel Compose service has no local build entry; use its normal update path."
+}
+
+show_migration_plan() {
+    printf '\nPlan for this server:\n'
+    printf '  %-9s %s\n' Panel "migrate the local build to $MIGRATION_TARGET_REF"
+    printf '  %-9s %s\n' Files "rewrite only the panel image source; keep the previous Compose file next to it"
+    printf '  %-9s %s\n' Rollback "keep the previous image as compose-panel:rollback"
+    printf '\n'
+}
+
+remove_finished_updater() {
+    local status label
+    status="$(timeout 20 docker inspect -f '{{.State.Status}}' compose-panel-updater 2>/dev/null)" || return 0
+    [ "$status" != running ] || installer_die "A panel updater is already running."
+    label="$(timeout 20 docker inspect -f '{{index .Config.Labels "io.github.lekoala.compose-panel.updater"}}' compose-panel-updater)" ||
+        installer_die "Cannot inspect the previous updater container."
+    [ "$label" = 1 ] || installer_die "A foreign container named compose-panel-updater exists; remove or rename it manually."
+    logged timeout 60 docker container rm compose-panel-updater
+}
+
+migration_caddy_refresh_command() {
+    if [ "$MIGRATION_COMPOSE_FILE" = "$REPO/deploy/compose.prod.yaml" ]; then
+        printf 'sudo bash scripts/setup-caddy.sh --install --production'
+    elif [ "$MIGRATION_COMPOSE_FILE" = "$REPO/deploy/compose.yaml" ]; then
+        printf 'sudo bash scripts/setup-caddy.sh --install'
+    else
+        return 1
+    fi
+}
+
+run_official_migration() {
+    [ -n "${MIGRATION_TARGET_REF:-}" ] || installer_die "No official migration target was selected."
+    local migration_constraint="${MIGRATION_CONSTRAINT:-}"
+    remove_finished_updater
+    printf '  ...   Downloading %s\n' "$MIGRATION_TARGET_REF"
+    logged timeout 600 docker pull "$MIGRATION_TARGET_REF"
+    local target_id digest_list expected item count=0
+    target_id="$(timeout 20 docker image inspect -f '{{.Id}}' "$MIGRATION_TARGET_REF")" || installer_die "Cannot inspect the downloaded image."
+    [[ "$target_id" =~ ^sha256:[0-9a-f]{64}$ ]] || installer_die "Unexpected target image identity."
+    digest_list="$(timeout 20 docker image inspect -f '{{join .RepoDigests ","}}' "$MIGRATION_TARGET_REF")" ||
+        installer_die "Cannot inspect the downloaded image digest."
+    expected=""
+    local -a digest_items=()
+    IFS=',' read -ra digest_items <<< "$digest_list"
+    for item in "${digest_items[@]}"; do
+        [[ "$item" =~ ^ghcr\.io/lekoala/compose-panel@sha256:[0-9a-f]{64}$ ]] || continue
+        expected="$item"
+        count=$((count + 1))
+    done
+    [ "$count" = 1 ] || installer_die "The downloaded image does not carry exactly one official registry digest."
+    local target_version
+    target_version="$(timeout 20 docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$MIGRATION_TARGET_REF" 2>/dev/null || true)"
+    [[ "$target_version" =~ ^[0-9A-Za-z.+_-]{1,64}$ ]] || target_version=""
+    if [ -z "$migration_constraint" ]; then
+        [[ "$target_version" =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]] ||
+            installer_die "The downloaded image has no release version to verify."
+        migration_constraint="$(migration_registered_constraint "$target_version")"
+    fi
+    [ "$expected" = "$migration_constraint" ] || installer_die "The downloaded image does not match the registered release digest."
+
+    local -a run_args=(
+        container run
+        --name compose-panel-updater
+        --label io.github.lekoala.compose-panel.updater=1
+        --label io.github.lekoala.compose-panel.updater.operation=migrate
+        --label "io.github.lekoala.compose-panel.updater.previous-image=$PANEL_IMAGE_ID"
+        --label "io.github.lekoala.compose-panel.updater.previous-reference=$PANEL_IMAGE_REF"
+        --label "io.github.lekoala.compose-panel.updater.target-image=$target_id"
+        --label "io.github.lekoala.compose-panel.updater.target-reference=$MIGRATION_TARGET_REF"
+        --label "io.github.lekoala.compose-panel.updater.migration-backup=$MIGRATION_COMPOSE_FILE.before-official-image"
+        --network none
+        --pull never
+        --restart no
+        --mount "type=bind,source=$PANEL_SOCKET_SOURCE,target=/var/run/docker.sock"
+        --mount "type=bind,source=$MIGRATION_WORKDIR,target=$MIGRATION_WORKDIR"
+        --entrypoint bun
+    )
+    if [ -n "$target_version" ]; then
+        run_args+=(--label "io.github.lekoala.compose-panel.updater.target-version=$target_version")
+    fi
+    local panel_user group
+    panel_user="$(timeout 20 docker inspect -f '{{.Config.User}}' compose-panel)" || installer_die "Cannot inspect the panel user."
+    if [ -n "$panel_user" ]; then
+        [[ "$panel_user" =~ ^[a-zA-Z0-9_.-]{1,64}(:[a-zA-Z0-9_.-]{1,64})?$ ]] || installer_die "Unexpected panel container user."
+        run_args+=(--user "$panel_user")
+    fi
+    while IFS= read -r group; do
+        [ -n "$group" ] || continue
+        [[ "$group" =~ ^[a-zA-Z0-9_.-]{1,64}$ ]] || installer_die "Unexpected panel container group."
+        run_args+=(--group-add "$group")
+    done < <(timeout 20 docker inspect -f '{{range .HostConfig.GroupAdd}}{{println .}}{{end}}' compose-panel)
+
+    printf '  ...   Migrating the panel; it restarts during this step\n'
+    timeout --kill-after=5 900 docker "${run_args[@]}" "$target_id" src/scripts/self-update.ts \
+        --discover-panel compose-panel \
+        --target-image "$target_id" \
+        --expected-digest "$expected" \
+        --migrate-to-official yes \
+        --target-reference "$MIGRATION_TARGET_REF" || {
+        local status=$?
+        printf '  FAIL  Migration did not complete (updater exit %s). Read: docker logs compose-panel-updater\n' "$status" >&2
+        exit 1
+    }
+    printf '  ok    Panel migrated to %s\n' "$MIGRATION_TARGET_REF"
+    printf '  note  Rollback commands are in: docker logs compose-panel-updater\n'
+    local caddy_refresh
+    if caddy_refresh="$(migration_caddy_refresh_command)"; then
+        printf '  note  Refresh the host helper after migration: %s\n' "$caddy_refresh"
+    else
+        printf '  note  Refresh the host helper from the checkout that owns this Compose deployment.\n'
+    fi
+}
+
 installer_apply() {
     confirm_plan
     [ -f "$ENV_FILE" ] || ask_credentials
@@ -1000,6 +1217,7 @@ installer_main() {
         case "$1" in
             --check) MODE=check ;;
             --install) MODE=install ;;
+            --migrate-to-official) MODE=migrate ;;
             --yes) ASSUME_YES=1 ;;
             --version)
                 [ -z "$version" ] && [[ "${2:-}" =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]] ||
@@ -1017,9 +1235,21 @@ installer_main() {
     # Library fixtures replace installer_prepare and inspect a temporary tree.
     local inspection_root=/
     installer_prepare
-    if [ "$MODE" = install ]; then
+    if [ "$MODE" = install ] || [ "$MODE" = migrate ]; then
         umask 077
         acquire_installer_lock
+    fi
+    if [ "$MODE" = migrate ]; then
+        select_migration_target "$version"
+        migration_preflight
+        show_migration_plan
+        confirm_plan
+        secure_installer_log
+        : > "$LOG" || installer_die "Cannot truncate the installation log: $LOG"
+        printf 'Compose Panel migration, %s
+' "$(date -Is)" >> "$LOG"
+        run_official_migration
+        return 0
     fi
     select_panel_image "$version"
     installer_preflight "$inspection_root"

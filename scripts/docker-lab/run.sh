@@ -35,6 +35,9 @@ LAB_IMAGE="$IMAGE"
 # loopback. The suite publishes the registry itself on 5030 inside the lab; this
 # mapping carries it out, keeping one reference valid on both sides.
 LAB_PUBLISH="127.0.0.1:5030:5030"
+# The migration fixture pushes to a clearly marked ghcr.io stand-in inside the
+# disposable daemon; no lab traffic reaches the public ghcr.io.
+LAB_GHCR_LOOPBACK=1
 trap lab_on_exit EXIT
 lab_start
 
