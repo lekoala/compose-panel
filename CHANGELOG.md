@@ -1,5 +1,64 @@
 # Changelog
 
+## Unreleased
+
+### Upgrade notes
+
+- Upgrading the panel does not migrate an existing local-build deployment by
+  itself. Migration to the official image is explicit: use
+  `sudo bash scripts/install.sh --migrate-to-official [--version X.Y.Z]` on
+  the host, or the About migration flow when the running local-build panel
+  already includes migration support. The migration keeps the Compose project,
+  service, environment files and deployment layout, and leaves a documented rollback
+  point.
+
+### Panel self-update and official-image migration
+
+- Added a controlled one-way migration from a locally built
+  `compose-panel:local` deployment to `ghcr.io/lekoala/compose-panel`, without
+  turning self-update into a generic image switcher. The only browser target
+  is the verified official `latest` image; host migration may select an
+  explicit release version ([ADR 0069](docs/adr/0069-official-image-migration.md)).
+- The migration rewrites exactly one supported Compose file in a narrow,
+  line-oriented way: it replaces only the panel service's direct `image`
+  scalar, removes only its direct `build` block, and preserves unrelated
+  bytes, comments and key order. Interpolation, anchors, repeated keys,
+  symlinked paths, multiple Compose files and other shapes it cannot prove
+  are refused instead of guessed.
+- The host installer verifies the pulled official image ID and digest against
+  the trusted release registry before starting the same one-shot updater used
+  by the browser flow. The updater runs with no network, no shell and fixed
+  Docker arguments; ordinary updates keep the deployment mount read-only.
+- Before any Compose write, the previous image is tagged as
+  `compose-panel:rollback` and that tag is inspected back to the immutable
+  previous image ID. The original file is kept as
+  `<compose-file>.before-official-image`; external edits during preparation
+  and stale rollback tags are refused, while stale updater state from another
+  checkout is never applied to the wrong deployment.
+- Generated rollback commands retag the immutable previous image ID rather
+  than trusting the mutable rollback tag. Migration rollback restores the
+  Compose backup first, then recreates only the panel service without pulling
+  or building. Deployment identity and recovery commands remain visible on
+  About even when a custom or partially migrated image is not eligible for an
+  update.
+- After migration, the installer points to the Caddy refresh command matching
+  the deployment's actual Compose file: `--production` only for
+  `deploy/compose.prod.yaml`, not merely because the image is official.
+
+### Container tables and technical identifiers
+
+- Container listings use fixed column proportions and wrapping so long image
+  references or port lists no longer squeeze names and state out of the card.
+  Docker's compact health detail is shown on a secondary line instead of
+  widening the State column.
+- Digest-pinned image references in listings show the readable repository or
+  tag first, with a short digest underneath; bare immutable image IDs use
+  Docker's short form. Full values remain available in tooltips, and detail
+  pages continue to show complete technical identifiers.
+- Detail and property tables use a consistent fixed layout: row labels keep a
+  bounded share of the width and long values wrap instead of stretching the
+  table or overflowing narrow screens.
+
 ## 0.9.0
 
 This minor release adds bounded Server resource operations, a host-maintained
