@@ -47,7 +47,11 @@ export function migrationBackupPath(composeFile: string): string {
  * the image source.
  */
 export function migrateComposeImageSource(source: string, service: string, currentRef: string, targetRef: string): string {
-    const newline = source.includes("\r\n") ? "\r\n" : "\n";
+    const crlf = source.includes("\r\n");
+    if (crlf && source.replace(/\r\n/g, "").includes("\n")) {
+        throw new MigrationConfigError("The Compose file mixes line ending styles, which migration does not rewrite.");
+    }
+    const newline = crlf ? "\r\n" : "\n";
     const lines = source.split(/\r?\n/);
     const trailing = lines.at(-1) === "" ? newline : null;
     if (trailing !== null) lines.pop();
@@ -147,8 +151,14 @@ export function migrateComposeImageSource(source: string, service: string, curre
     }
 
     const imageLine = lines[imageIndex]!;
-    const comment = /([ \t]+#.*)$/.exec(imageLine)?.[1] ?? "";
-    lines[imageIndex] = `${imageLine.slice(0, imageLine.indexOf(":") + 1)} ${targetRef}${comment}`;
+    const colon = imageLine.indexOf(":");
+    const rest = imageLine.slice(colon + 1);
+    const leading = /^[ \t]*/.exec(rest)?.[0] ?? "";
+    const remainder = rest.slice(leading.length);
+    if (!remainder.startsWith(currentRef)) {
+        throw new MigrationConfigError(`The ${service} image is not the plain local reference reported by Docker Compose.`);
+    }
+    lines[imageIndex] = `${imageLine.slice(0, colon + 1)}${leading}${targetRef}${remainder.slice(currentRef.length)}`;
     lines.splice(buildIndex, buildEnd - buildIndex);
     return `${lines.join(newline)}${trailing ?? ""}`;
 }

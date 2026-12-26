@@ -372,9 +372,10 @@ const RUN_LABELS = {
 } as const;
 
 /**
- * `docker container run` for the updater: started from the image the panel
- * runs now, no network (the daemon pulls, not the updater), the socket and the
- * deployment directory read-only at the same path, same user and groups.
+ * `docker container run` for the updater: no network (the daemon pulls, not
+ * the updater), the socket, the deployment at the same path, same user and
+ * groups. Ordinary updates run from the current image with a read-only
+ * deployment; migrations run from the verified target with it writable.
  */
 export function updaterRunArgs(identity: SelfIdentity, plan: UpdatePlan): string[] {
     if (!isImageId(plan.targetImageId)) throw new SelfUpdateError("The target image is not a valid image ID.", 400);

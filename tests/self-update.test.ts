@@ -643,6 +643,9 @@ services:
         expect(rewritten).toContain("    # Keep this service comment.");
         expect(rewritten).not.toContain("Context belongs to the build");
         expect((rewritten.match(/build:/g) ?? []).length).toBe(0);
+
+        const aligned = deployment.replace("image: compose-panel:local", "image:    compose-panel:local   # local build");
+        expect(migrateComposeImageSource(aligned, "panel", localRef, IMAGE_REF)).toContain(`image:    ${IMAGE_REF}   # local build`);
     });
 
     test("refuses indirect or atypical image source configuration", () => {
@@ -650,6 +653,8 @@ services:
         expect(() => migrateComposeImageSource(withoutBuild, "panel", localRef, IMAGE_REF)).toThrow(/no local build key/);
         const indirect = deployment.replace("image: compose-panel:local", "image: ${PANEL_IMAGE}");
         expect(() => migrateComposeImageSource(indirect, "panel", localRef, IMAGE_REF)).toThrow(/plain local reference/);
+        const mixedEndings = deployment.replace("container_name: compose-panel\n", "container_name: compose-panel\r\n");
+        expect(() => migrateComposeImageSource(mixedEndings, "panel", localRef, IMAGE_REF)).toThrow(/mixes line ending styles/);
     });
 
     test("runs the migration updater from the verified target image with a writable deployment", () => {
@@ -747,6 +752,19 @@ services:
         expect(migrated).not.toContain("build:");
         expect(readFileSync(migrationBackupPath(join(dir, "compose.yaml")), "utf8")).toBe(deployment);
         expect(run.lines.some((line) => line.includes(`cp -- ${migrationBackupPath(join(dir, "compose.yaml"))}`))).toBe(true);
+    });
+
+    test("refuses to overwrite a different existing migration backup", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "compose-panel-migration-"));
+        writeFileSync(join(dir, "compose.yaml"), deployment);
+        const backup = migrationBackupPath(join(dir, "compose.yaml"));
+        writeFileSync(backup, "# operator backup\n");
+        const run = migrationSetup(dir, { image: IMAGE_REF, build: false });
+        const code = await runSelfUpdate(migrationArgs(dir), run.deps);
+        expect(code).toBe(UPDATER_EXIT.refused);
+        expect(run.ups()).toBe(0);
+        expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(deployment);
+        expect(readFileSync(backup, "utf8")).toBe("# operator backup\n");
     });
 
     test("restores the original compose file when post-write verification fails", async () => {

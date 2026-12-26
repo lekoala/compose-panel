@@ -61,9 +61,9 @@ The rewrite is line-oriented, never a YAML parser round trip:
 5. leave every other byte, including unrelated services, comments and key
    order, unchanged.
 
-Interpolation in the image reference, anchors, tab indentation, repeated keys,
-a missing build key, several Compose files and other shapes the migration
-cannot prove are refused. The file is read without following a final symlink,
+Interpolation in the image reference, anchors, tab indentation, mixed line
+endings, repeated keys, a missing build key, several Compose files and other
+shapes the migration cannot prove are refused. The file is read without following a final symlink,
 bounded in size, written through a same-directory temporary file plus rename,
 and keeps its owner, group and mode.
 
@@ -147,6 +147,9 @@ implementation; the installer is therefore the first migration path.
   non-secret Compose configuration as the active file. It must be protected
   and removed by the operator with the same care as that file. Secret values
   belong in env files, which migration never copies or rewrites.
+- An explicit target release older than this feature cannot perform the
+  migration. Its updater argument parser refuses before the file is rewritten;
+  use `latest` or a release containing this implementation.
 - Running the migration updater from the target image means a malicious image
   could execute before becoming the panel. The release verification is
   therefore not merely cosmetic; it is the boundary that makes this acceptable.

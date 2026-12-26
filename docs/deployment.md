@@ -1718,6 +1718,8 @@ sudo bash scripts/install.sh --migrate-to-official --yes
 ```
 
 Add `--version X.Y.Z` to choose a registered release instead of `latest`. The
+target release must contain the migration updater; an older target refuses
+before rewriting anything. The
 installer verifies from the effective Compose configuration that the panel
 service still builds the running local image, pulls only
 `ghcr.io/lekoala/compose-panel`, checks its digest against the trusted
