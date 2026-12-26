@@ -124,9 +124,14 @@ local build. Both the installer preflight and the updater use the effective
 Compose `build` entry as the authoritative local-build fact.
 
 The browser flow on a panel version that already contains this feature uses
-the same updater and the release verification required by ADR 0018. Older
-local builds cannot offer the button because they do not contain the migration
-implementation; the installer is therefore the first migration path.
+the same updater and the release verification required by ADR 0018. The panel
+itself does not mount its deployment directory: only the updater does. When
+Compose is therefore unreadable in the panel, a non-official image reference
+is treated as a migration candidate while the updater remains the authority
+that proves the effective local `build` entry or refuses. An official image
+reference keeps the ordinary update path. Older local builds cannot offer the
+button because they do not contain the migration implementation; the installer
+is therefore the first migration path.
 
 ## Consequences
 
