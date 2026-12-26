@@ -209,6 +209,14 @@ interface MigrationWrite {
     backupPath: string;
 }
 
+/** A pre-existing backup is reusable only when it is the exact pre-migration file. */
+async function validateMigrationBackup(file: SafeFile, backupPath: string): Promise<void> {
+    const existing = await readFileSafe(backupPath, COMPOSE_FILE_MAX_BYTES);
+    if (existing && existing.hash !== file.hash) {
+        throw new MigrationConfigError(`The migration backup already exists with different content: ${backupPath}`);
+    }
+}
+
 /** Preserve the exact pre-migration file next to it; an identical backup can be reused after a restored attempt. */
 async function writeMigrationBackup(file: SafeFile, backupPath: string): Promise<void> {
     const existing = await readFileSafe(backupPath, COMPOSE_FILE_MAX_BYTES);
@@ -231,8 +239,8 @@ async function restoreMigrationConfig(write: MigrationWrite): Promise<boolean> {
     }
 }
 
-/** Rewrite the one compose file, then let Compose prove the effective image source. */
-async function writeMigrationConfig(args: UpdaterArgs, targetReference: string): Promise<MigrationWrite> {
+/** Validate the rewrite and backup before the updater changes either Docker or the deployment file. */
+async function prepareMigrationWrite(args: UpdaterArgs, targetReference: string): Promise<MigrationWrite> {
     if (args.composeFiles.length !== 1) throw new MigrationConfigError("Migration supports exactly one Compose file.");
     const path = args.composeFiles[0]!;
     const canonical = await realpath(path).catch(() => null);
@@ -249,9 +257,40 @@ async function writeMigrationConfig(args: UpdaterArgs, targetReference: string):
     if (!isSafePath(backupPath) || !isInside(args.workingDir, backupPath)) {
         throw new MigrationConfigError("The migration backup path is not inside the deployment directory.");
     }
-    await writeMigrationBackup(file, backupPath);
-    await writeFileAtomic(path, transformed, file);
+    await validateMigrationBackup(file, backupPath);
     return { file, transformed, backupPath };
+}
+
+/** Write the validated backup and compose file, then let Compose prove the effective image source. */
+async function writeMigrationConfig(write: MigrationWrite): Promise<void> {
+    const unchanged = async (): Promise<void> => {
+        const current = await readFileSafe(write.file.path, COMPOSE_FILE_MAX_BYTES);
+        if (!current || current.hash !== write.file.hash) {
+            throw new MigrationConfigError("The Compose file changed while the migration was being prepared, so it was not overwritten.");
+        }
+    };
+    await unchanged();
+    await writeMigrationBackup(write.file, write.backupPath);
+    await unchanged();
+    await writeFileAtomic(write.file.path, write.transformed, write.file);
+}
+
+/** Tag and inspect the rollback image before any migration write, so the tag cannot still name an older operation. */
+async function prepareRollbackImage(args: UpdaterArgs, runner: DockerRunner): Promise<string | null> {
+    const kept = await runner(["image", "tag", "--", args.previousImage, ROLLBACK_TAG]);
+    if (kept.code !== 0 || kept.timedOut) {
+        return `Docker could not tag the previous image as ${ROLLBACK_TAG}, so a rollback would not be protected.`;
+    }
+    const inspected = await runner(["image", "inspect", "--", ROLLBACK_TAG]);
+    if (inspected.code !== 0 || inspected.timedOut || inspected.truncated)
+        return `Docker could not verify ${ROLLBACK_TAG} after tagging it.`;
+    try {
+        const row = (JSON.parse(inspected.stdout) as { Id?: unknown }[])[0];
+        if (row?.Id === args.previousImage) return null;
+    } catch {
+        // Verified below as a mismatch; the exact identity is never guessed.
+    }
+    return `${ROLLBACK_TAG} does not identify the exact previous image ${args.previousImage}.`;
 }
 
 /**
@@ -266,8 +305,10 @@ export async function runSelfUpdate(args: UpdaterArgs, deps: UpdaterDeps): Promi
     };
     const migrationBackup = args.migrateToOfficial && args.composeFiles.length === 1 ? migrationBackupPath(args.composeFiles[0]!) : null;
     const rollback = (): void => {
-        log(`Roll back to the previous image (${ROLLBACK_TAG}) from the host:`);
-        const lines = migrationBackup ? migrationRollbackCommands(args, migrationBackup) : rollbackCommands(args);
+        log(`Roll back to the exact previous image (${args.previousImage}, kept as ${ROLLBACK_TAG}) from the host:`);
+        const lines = migrationBackup
+            ? migrationRollbackCommands(args, migrationBackup, args.previousImage)
+            : rollbackCommands(args, args.previousImage);
         for (const line of lines) log(`  ${line}`);
     };
     const fail = (reason: string): number => {
@@ -332,12 +373,30 @@ export async function runSelfUpdate(args: UpdaterArgs, deps: UpdaterDeps): Promi
     if (args.migrateToOfficial && !details.build)
         return refuse(`The ${args.service} service does not build locally, so there is no local deployment to migrate.`);
 
-    // 4. A migration rewrites exactly one Compose file, keeping the original
-    //    next to it. Compose itself must then prove the service uses the
-    //    official image and no longer builds locally.
+    // 4. Validate the migration rewrite before Docker state changes. Writing it
+    //    is deferred until the rollback image has been prepared and verified.
+    let preparedMigration: MigrationWrite | null = null;
     if (args.migrateToOfficial) {
         try {
-            migrationWrite = await writeMigrationConfig(args, targetReference);
+            preparedMigration = await prepareMigrationWrite(args, targetReference);
+        } catch (error) {
+            return refuse(error instanceof Error ? error.message : "The Compose file could not be migrated.");
+        }
+    }
+
+    // 5. Keep the exact previous image reachable for a rollback. A stale tag is
+    //    overwritten, then inspected against the immutable previous image ID
+    //    before any Compose file is modified.
+    const rollbackProblem = await prepareRollbackImage(args, runner);
+    if (rollbackProblem) return refuse(rollbackProblem);
+
+    // 6. A migration rewrites exactly one Compose file, keeping the original
+    //    next to it. Compose itself must then prove the service uses the
+    //    official image and no longer builds locally.
+    if (args.migrateToOfficial && preparedMigration) {
+        try {
+            await writeMigrationConfig(preparedMigration);
+            migrationWrite = preparedMigration;
         } catch (error) {
             return refuse(error instanceof Error ? error.message : "The Compose file could not be migrated.");
         }
@@ -349,14 +408,7 @@ export async function runSelfUpdate(args: UpdaterArgs, deps: UpdaterDeps): Promi
         }
     }
 
-    // 5. Keep the exact previous image reachable for a rollback.
-    const kept = await runner(["image", "tag", "--", args.previousImage, ROLLBACK_TAG]);
-    if (kept.code !== 0 || kept.timedOut) {
-        const reason = `Docker could not tag the previous image as ${ROLLBACK_TAG}, so a rollback would not be possible.`;
-        return args.migrateToOfficial ? await failBeforeRecreate(reason) : refuse(reason);
-    }
-
-    // 6. Recreate the panel service from the local image only.
+    // 7. Recreate the panel service from the local image only.
     log("Recreating the panel container. The panel stops now.");
     const up = await provider.recreateService({
         ...files,

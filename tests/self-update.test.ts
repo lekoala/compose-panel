@@ -230,9 +230,9 @@ describe("recovery commands", () => {
             composeFiles: ["/srv/it's panel/deploy/compose.yaml"],
         };
         const backup = "/srv/it's panel/deploy/compose.yaml.before-official-image";
-        expect(migrationRollbackCommands(spaced, backup)).toEqual([
+        expect(migrationRollbackCommands(spaced, backup, OLD_IMAGE)).toEqual([
             "cp -- '/srv/it'\\''s panel/deploy/compose.yaml.before-official-image' '/srv/it'\\''s panel/deploy/compose.yaml'",
-            "docker image tag compose-panel:rollback ghcr.io/lekoala/compose-panel:latest",
+            `docker image tag ${OLD_IMAGE} ghcr.io/lekoala/compose-panel:latest`,
             "cd '/srv/it'\\''s panel/deploy'",
             "docker compose -p compose-panel --project-directory '/srv/it'\\''s panel/deploy' -f '/srv/it'\\''s panel/deploy/compose.yaml' up -d --no-deps --no-build --pull never panel",
         ]);
@@ -261,7 +261,10 @@ describe("recovery commands", () => {
         const code = await runSelfUpdate(args, {
             runner: async (command) => ({
                 code: 0,
-                stdout: command[1] === "inspect" ? JSON.stringify([{ Id: NEW_IMAGE, RepoDigests: [NEW_DIGEST] }]) : "",
+                stdout:
+                    command[1] === "inspect"
+                        ? JSON.stringify([{ Id: command.at(-1) === ROLLBACK_TAG ? OLD_IMAGE : NEW_IMAGE, RepoDigests: [NEW_DIGEST] }])
+                        : "",
                 stderr: "",
                 timedOut: false,
                 truncated: false,
@@ -276,7 +279,8 @@ describe("recovery commands", () => {
         expect(code).toBe(UPDATER_EXIT.failed);
         const at = (commands: string[]) => lines.indexOf(commands[0]!);
         expect(lines.slice(at(recoveryCommands(target)), at(recoveryCommands(target)) + 3)).toEqual(recoveryCommands(target));
-        expect(lines.slice(at(rollbackCommands(target)), at(rollbackCommands(target)) + 3)).toEqual(rollbackCommands(target));
+        const rollback = rollbackCommands(target, OLD_IMAGE);
+        expect(lines.slice(at(rollback), at(rollback) + 3)).toEqual(rollback);
     });
 });
 
@@ -510,6 +514,7 @@ describe("runSelfUpdate", () => {
         image?: string;
         digests?: string[];
         tagCode?: number;
+        rollbackId?: string;
     }
 
     function setup(scenario: Scenario = {}) {
@@ -519,8 +524,17 @@ describe("runSelfUpdate", () => {
         let ups = 0;
         const runner: DockerRunner = async (command) => {
             const key = command.slice(0, 2).join(" ");
-            if (key === "image inspect")
-                return ok(JSON.stringify([{ Id: scenario.tag ?? NEW_IMAGE, RepoDigests: scenario.digests ?? [NEW_DIGEST] }]));
+            if (key === "image inspect") {
+                const rollback = command.at(-1) === ROLLBACK_TAG;
+                return ok(
+                    JSON.stringify([
+                        {
+                            Id: rollback ? (scenario.rollbackId ?? OLD_IMAGE) : (scenario.tag ?? NEW_IMAGE),
+                            RepoDigests: scenario.digests ?? [NEW_DIGEST],
+                        },
+                    ]),
+                );
+            }
             if (key === "image tag") {
                 tagged.push(command);
                 return { ...ok(), code: scenario.tagCode ?? 0 };
@@ -579,7 +593,7 @@ describe("runSelfUpdate", () => {
         // The exact previous image is kept for a rollback before the recreate.
         expect(run.tagged).toEqual([["image", "tag", "--", OLD_IMAGE, ROLLBACK_TAG]]);
         expect(run.lines.some((line) => line.includes("0.3.0"))).toBe(true);
-        expect(run.lines.some((line) => line.includes(`docker image tag ${ROLLBACK_TAG} ${IMAGE_REF}`))).toBe(true);
+        expect(run.lines.some((line) => line.includes(`docker image tag ${OLD_IMAGE} ${IMAGE_REF}`))).toBe(true);
     });
 
     test("without a health check, the new container must keep running", async () => {
@@ -594,6 +608,7 @@ describe("runSelfUpdate", () => {
         ["compose config failed", { composeImage: null }],
         ["the approved image lacks the release digest", { digests: [`ghcr.io/lekoala/compose-panel@sha256:${"8".repeat(64)}`] }],
         ["the previous image cannot be kept for a rollback", { tagCode: 1 }],
+        ["the rollback tag cannot be verified against the previous image", { rollbackId: `sha256:${"9".repeat(64)}` }],
     ];
     for (const [name, scenario] of refusals) {
         test(`refuses without recreating when ${name}`, async () => {
@@ -748,7 +763,11 @@ services:
         };
     }
 
-    function migrationSetup(dir: string, secondConfig: { image: string; build: boolean } | null) {
+    function migrationSetup(
+        dir: string,
+        secondConfig: { image: string; build: boolean } | null,
+        behavior: { tagCode?: number; rollbackId?: string; mutateDuringTag?: string } = {},
+    ) {
         const lines: string[] = [];
         let configReads = 0;
         let ups = 0;
@@ -767,8 +786,17 @@ services:
         const runner: DockerRunner = async (command) => {
             const key = command.slice(0, 2).join(" ");
             const result = { code: 0, stdout: "", stderr: "", timedOut: false, truncated: false };
-            if (key === "image inspect") return { ...result, stdout: JSON.stringify([{ Id: NEW_IMAGE, RepoDigests: [NEW_DIGEST] }]) };
-            if (key === "image tag") return result;
+            if (key === "image inspect") {
+                const rollback = command.at(-1) === ROLLBACK_TAG;
+                return {
+                    ...result,
+                    stdout: JSON.stringify([{ Id: rollback ? (behavior.rollbackId ?? OLD_IMAGE) : NEW_IMAGE, RepoDigests: [NEW_DIGEST] }]),
+                };
+            }
+            if (key === "image tag") {
+                if (behavior.mutateDuringTag !== undefined) writeFileSync(join(dir, "compose.yaml"), behavior.mutateDuringTag);
+                return { ...result, code: behavior.tagCode ?? 0 };
+            }
             if (key === "container ls") return { ...result, stdout: `${"c".repeat(64)}\n` };
             if (key === "container inspect") {
                 return {
@@ -814,6 +842,8 @@ services:
         expect(migrated).not.toContain("build:");
         expect(readFileSync(migrationBackupPath(join(dir, "compose.yaml")), "utf8")).toBe(deployment);
         expect(run.lines.some((line) => line.includes(`cp -- ${migrationBackupPath(join(dir, "compose.yaml"))}`))).toBe(true);
+        expect(run.lines.some((line) => line.includes(`docker image tag ${OLD_IMAGE} ${localRef}`))).toBe(true);
+        expect(run.lines.some((line) => line.includes(`docker image tag ${ROLLBACK_TAG} ${localRef}`))).toBe(false);
     });
 
     test("refuses before writing when migration would exceed the Compose size limit", async () => {
@@ -854,6 +884,40 @@ services:
         expect(run.ups()).toBe(0);
         expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(deployment);
         expect(readFileSync(backup, "utf8")).toBe("# operator backup\n");
+    });
+
+    test("leaves the active compose file unchanged when the rollback tag cannot be created", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "compose-panel-migration-"));
+        writeFileSync(join(dir, "compose.yaml"), deployment);
+        const run = migrationSetup(dir, { image: IMAGE_REF, build: false }, { tagCode: 1 });
+        const code = await runSelfUpdate(migrationArgs(dir), run.deps);
+        expect(code).toBe(UPDATER_EXIT.refused);
+        expect(run.ups()).toBe(0);
+        expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(deployment);
+        expect(existsSync(migrationBackupPath(join(dir, "compose.yaml")))).toBe(false);
+    });
+
+    test("refuses a stale rollback tag before touching the compose file", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "compose-panel-migration-"));
+        writeFileSync(join(dir, "compose.yaml"), deployment);
+        const run = migrationSetup(dir, { image: IMAGE_REF, build: false }, { rollbackId: `sha256:${"9".repeat(64)}` });
+        const code = await runSelfUpdate(migrationArgs(dir), run.deps);
+        expect(code).toBe(UPDATER_EXIT.refused);
+        expect(run.ups()).toBe(0);
+        expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(deployment);
+        expect(existsSync(migrationBackupPath(join(dir, "compose.yaml")))).toBe(false);
+    });
+
+    test("does not silently overwrite an external compose change during migration", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "compose-panel-migration-"));
+        writeFileSync(join(dir, "compose.yaml"), deployment);
+        const external = `${deployment}\n# edited by the administrator\n`;
+        const run = migrationSetup(dir, { image: IMAGE_REF, build: false }, { mutateDuringTag: external });
+        const code = await runSelfUpdate(migrationArgs(dir), run.deps);
+        expect(code).toBe(UPDATER_EXIT.refused);
+        expect(run.ups()).toBe(0);
+        expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(external);
+        expect(existsSync(migrationBackupPath(join(dir, "compose.yaml")))).toBe(false);
     });
 
     test("restores the original compose file when post-write verification fails", async () => {
@@ -1067,9 +1131,9 @@ describe("release policy (ADR 0018)", () => {
         });
     });
 
-    test("rollback commands re-tag the kept image and never download or build", () => {
-        const commands = rollbackCommands(identityOf());
-        expect(commands[0]).toBe(`docker image tag ${ROLLBACK_TAG} ${IMAGE_REF}`);
+    test("rollback commands re-tag the exact previous image and never download or build", () => {
+        const commands = rollbackCommands(identityOf(), OLD_IMAGE);
+        expect(commands[0]).toBe(`docker image tag ${OLD_IMAGE} ${IMAGE_REF}`);
         expect(commands.at(-1)).toContain("up -d --no-deps --no-build --pull never panel");
         expect(commands.some((line) => line.includes(" pull "))).toBe(false);
     });

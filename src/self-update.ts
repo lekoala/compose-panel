@@ -292,22 +292,23 @@ export function recoveryCommands(target: ComposeIdentity): string[] {
 
 /**
  * Host commands that go back to the exact image the panel ran before the
- * update: the updater kept it as `ROLLBACK_TAG`. Nothing is downloaded and no
- * file is edited; the next Check downloads the newer image again.
+ * update. They name the immutable image ID rather than the mutable
+ * `ROLLBACK_TAG`; that tag only keeps the image from being pruned. Nothing is
+ * downloaded and no file is edited; the next Check downloads the newer image again.
  */
-export function rollbackCommands(target: ComposeIdentity): string[] {
+export function rollbackCommands(target: ComposeIdentity, previousImage: string): string[] {
     return [
-        `docker image tag ${ROLLBACK_TAG} ${shellQuote(target.imageRef)}`,
+        `docker image tag ${shellQuote(previousImage)} ${shellQuote(target.imageRef)}`,
         `cd ${shellQuote(target.workingDir)}`,
         `${composeCommand(target)} up -d --no-deps --no-build --pull never ${shellQuote(target.service)}`,
     ];
 }
 
-/** Host commands reversing a migration: restore the Compose file first, then the local image it references. */
-export function migrationRollbackCommands(target: ComposeIdentity, backupPath: string): string[] {
+/** Host commands reversing a migration: restore the Compose file first, then the exact local image it references. */
+export function migrationRollbackCommands(target: ComposeIdentity, backupPath: string, previousImage: string): string[] {
     return [
         `cp -- ${shellQuote(backupPath)} ${shellQuote(target.composeFiles[0] ?? "")}`,
-        `docker image tag ${ROLLBACK_TAG} ${shellQuote(target.imageRef)}`,
+        `docker image tag ${shellQuote(previousImage)} ${shellQuote(target.imageRef)}`,
         `cd ${shellQuote(target.workingDir)}`,
         `${composeCommand(target)} up -d --no-deps --no-build --pull never ${shellQuote(target.service)}`,
     ];

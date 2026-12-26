@@ -1664,12 +1664,14 @@ With the official image (`ghcr.io/lekoala/compose-panel`), **About**
    read-only. A migration starts it from the verified target image (the old
    local image does not contain the migration code) and mounts the directory
    writable. The updater checks that the tag still resolves to the approved
-   image with the release digest and that the Compose file still matches. A
+   image with the release digest and that the Compose file still matches. It
+   tags the current image as `compose-panel:rollback` and verifies that this
+   tag identifies the exact previous image ID before any migration write. A
    migration then rewrites exactly that one service's direct `image` scalar,
    removes its direct `build:` block and preserves the previous file as
    `<compose-file>.before-official-image`; post-write `compose config` must
-   prove the result. It tags the current image as `compose-panel:rollback`,
-   runs `docker compose up -d --no-deps --no-build --pull never --force-recreate panel`
+   prove the result. It runs
+   `docker compose up -d --no-deps --no-build --pull never --force-recreate panel`
    for a migration (`--force-recreate` is omitted for an ordinary update;
    nothing is downloaded or built), then waits until the new container is
    healthy. Managed stacks are not touched.
@@ -1694,11 +1696,12 @@ updater keeps going, and the next panel start shows its outcome. The 72-hour
 delay is a panel policy only: the downloaded image stays usable from the host
 CLI.
 
-**Rollback** to the exact image the panel ran before the last update (shown on
-**About**, with the project's own `-p`/`-f` options filled in):
+**Rollback** to the exact image the panel ran before the last update. The
+commands shown on **About** and in the updater output use that image's
+immutable ID, with the project's own `-p`/`-f` options filled in:
 
 ```sh
-docker image tag compose-panel:rollback ghcr.io/lekoala/compose-panel:latest
+docker image tag <previous-image-id> ghcr.io/lekoala/compose-panel:latest
 cd /path/to/compose-panel/deploy
 docker compose -p compose-panel --project-directory /path/to/compose-panel/deploy -f /path/to/compose-panel/deploy/compose.yaml up -d --no-deps --no-build --pull never panel
 ```

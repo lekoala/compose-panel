@@ -67,15 +67,20 @@ shapes the migration cannot prove are refused. The file is read without followin
 bounded in size, written through a same-directory temporary file plus rename,
 and keeps its owner, group and mode.
 
-Before the active file is replaced, its exact pre-migration bytes are written
-to `<compose-file>.before-official-image` next to it. A different existing
-backup is never overwritten; an identical backup left by an attempt that was
-already restored may be reused. After writing, `docker compose config` must
-prove that the same project and service now resolve to the official target and
-no longer carry a build entry. If verification or rollback preparation fails
-before recreation, the updater restores the original file only when its bytes
-are still exactly the bytes it wrote. Otherwise it refuses further changes and
-prints the manual rollback.
+Before any Compose-file write, the updater tags the previous image as
+`compose-panel:rollback` and inspects that tag back to the immutable previous
+image ID. A missing, stale or unverifiable tag refuses the migration before the
+active file or backup is written. Before the active file is replaced, its exact
+pre-migration bytes are written to `<compose-file>.before-official-image` next
+to it. A different existing backup is never overwritten; an identical backup
+left by an attempt that was already restored may be reused. The active file's
+hash is checked again before the backup and before replacement, so an external
+edit during preparation is not silently overwritten. After writing,
+`docker compose config` must prove that the same project and service now
+resolve to the official target and no longer carry a build entry. If
+verification fails before recreation, the updater restores the original file
+only when its bytes are still exactly the bytes it wrote. Otherwise it refuses
+further changes and prints the manual rollback.
 
 ### Replacement reuses the updater boundary
 
@@ -86,19 +91,23 @@ ordinary updates keep it read-only. The updater:
 
 1. re-verifies that the official tag resolves to the approved target image ID
    and that the image carries the approved official digest;
-2. performs the narrow rewrite and post-write Compose verification;
-3. tags the previous local image as `compose-panel:rollback`;
-4. force-recreates only the panel service with
+2. validates the narrow rewrite without writing it;
+3. tags the previous local image as `compose-panel:rollback` and verifies that
+   the tag identifies that exact image ID;
+4. performs the narrow rewrite and post-write Compose verification;
+5. force-recreates only the panel service with
    `up -d --no-deps --no-build --pull never --force-recreate` (the image and
    reference can already match when a local build was tagged with the official reference);
-5. waits for a replacement container on the target image to become healthy,
+6. waits for a replacement container on the target image to become healthy,
    or stable when no health check exists.
 
 The updater labels record `operation=migrate`, the previous image reference
 and the backup path, so the next panel can display migration rollback commands
 rather than the ordinary image-only commands. Rollback restores the Compose
-file first, retags `compose-panel:rollback` to the original local reference,
-then recreates only the panel service without pulling or building.
+file first, retags the immutable previous image ID to the original local
+reference, then recreates only the panel service without pulling or building.
+The mutable rollback tag protects the image from pruning; it is not the source
+of truth used by the generated rollback command.
 
 A migration needs migration code that an old local image does not contain. The
 migration updater therefore runs from the already verified target image,

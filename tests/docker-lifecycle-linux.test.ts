@@ -661,8 +661,8 @@ describe.skipIf(!enabled)("Docker lifecycle on a disposable lab daemon", () => {
 
         // The documented rollback, without download or file edit, brings the
         // previous image back.
-        const [retag, , up] = rollbackCommands(support.identity);
-        expect(retag).toBe(`docker image tag ${ROLLBACK_TAG} ${ref}`);
+        const [retag, , up] = rollbackCommands(support.identity, previous);
+        expect(retag).toBe(`docker image tag ${previous} ${ref}`);
         expect(up).toContain("up -d --no-deps --no-build --pull never panel");
         await dockerOk(["image", "tag", ROLLBACK_TAG, ref]);
         await dockerOk([
@@ -773,7 +773,7 @@ describe.skipIf(!enabled)("Docker lifecycle on a disposable lab daemon", () => {
         expect(JSON.parse((await dockerOk(["image", "inspect", "--format", "{{json .Id}}", ROLLBACK_TAG])).trim())).toBe(previous);
 
         // The documented migration rollback restores the compose file before re-tagging the local image.
-        const rollback = migrationRollbackCommands(support.identity, `${join(dir, "compose.yaml")}.before-official-image`);
+        const rollback = migrationRollbackCommands(support.identity, `${join(dir, "compose.yaml")}.before-official-image`, previous);
         expect(rollback[0]).toContain("compose.yaml.before-official-image");
         await writeFile(join(dir, "compose.yaml"), original);
         await dockerOk(["image", "tag", ROLLBACK_TAG, "compose-panel:local"]);
@@ -1250,6 +1250,48 @@ describe.skipIf(!enabled)("Docker lifecycle on a disposable lab daemon", () => {
             previousReference: "compose-panel:local",
             targetImage: target,
             migrationBackup: `${join(migrationDir, "compose.yaml")}.before-official-image`,
+        });
+
+        // The point of the migration is the ordinary self-update path afterwards:
+        // publish a newer official image and update the migrated panel with it.
+        await dockerOk(["container", "create", "--name", "cp-qa-panel-next", official]);
+        await dockerOk(["commit", "--change", "LABEL org.opencontainers.image.version=0.0.3", "cp-qa-panel-next", official]);
+        await dockerOk(["container", "rm", "cp-qa-panel-next"]);
+        await dockerOk(["push", official]);
+        const next = await imageIdOf(official);
+        expect(next).not.toBe(target);
+        const nextDigests = JSON.parse(
+            (await dockerOk(["image", "inspect", "--format", "{{json .RepoDigests}}", official])).trim(),
+        ) as string[];
+        const nextDigest = nextDigests.find((value) => value.startsWith("ghcr.io/lekoala/compose-panel@"));
+        if (!nextDigest) throw new Error("The newer ghcr.io stand-in did not record an official-image digest.");
+        const migratedSupport = parseSelfInspect(await dockerOk(["container", "inspect", migratedPanel]), migratedPanel);
+        if (migratedSupport.kind !== "ready") throw new Error(migratedSupport.reason);
+        await dockerOk(["rm", "-f", UPDATER_NAME]);
+        await dockerOk(
+            updaterRunArgs(migratedSupport.identity, {
+                targetImageId: next,
+                expectedDigest: nextDigest,
+                targetVersion: "0.0.3",
+                previousVersion: "0.0.2",
+            }),
+        );
+        const postMigrationExit = Number((await dockerOk(["container", "wait", UPDATER_NAME], 300_000)).trim());
+        if (postMigrationExit !== UPDATER_EXIT.updated) {
+            throw new Error(`The post-migration updater exited ${postMigrationExit}:\n${(await docker(["logs", UPDATER_NAME])).stdout}`);
+        }
+        const repanelled = (await dockerOk(["container", "inspect", "--format", "{{.Id}}", "compose-panel"])).trim();
+        expect(repanelled).not.toBe(migratedPanel);
+        expect(JSON.parse((await dockerOk(["container", "inspect", "--format", "{{json .Image}}", repanelled])).trim())).toBe(next);
+        expect(await healthOf(repanelled)).toBe("healthy");
+        expect(await imageIdOf(ROLLBACK_TAG)).toBe(target);
+        const postMigrationLookup = parseUpdaterInspect(await dockerOk(["container", "inspect", UPDATER_NAME]));
+        expect(postMigrationLookup.kind === "run" && postMigrationLookup.run).toMatchObject({
+            outcome: "updated",
+            operation: "update",
+            previousImage: target,
+            targetImage: next,
+            targetVersion: "0.0.3",
         });
 
         await docker(["rm", "-f", UPDATER_NAME, "cp-qa-registry-e2e", "cp-qa-ghcr-e2e"]);

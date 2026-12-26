@@ -157,8 +157,8 @@ export function aboutPage(options: AboutPageOptions): SafeHtml {
         // Compose file first, so incomplete migration labels deliberately show
         // no simplified rollback rather than a command that cannot work.
         const migrationLines =
-            run.operation === "migrate" && identity && run.previousReference && run.migrationBackup
-                ? migrationRollbackCommands({ ...identity, imageRef: run.previousReference }, run.migrationBackup)
+            run.operation === "migrate" && identity && run.previousReference && run.migrationBackup && run.previousImage
+                ? migrationRollbackCommands({ ...identity, imageRef: run.previousReference }, run.migrationBackup, run.previousImage)
                 : null;
         const rollback =
             (run.outcome === "failed" || run.outcome === "updated") && identity && run.previousImage
@@ -166,7 +166,7 @@ export function aboutPage(options: AboutPageOptions): SafeHtml {
                     ? h`<details${run.outcome === "failed" ? h` open` : ""}><summary>Roll back to the local deployment</summary><p class="muted">The previous Compose file is kept next to the deployment file and the previous image as <code>${ROLLBACK_TAG}</code>. These host commands restore the file, then recreate the panel from the local image.</p><pre class="output">${migrationLines.join("\n")}</pre></details>`
                     : run.operation === "migrate"
                       ? ""
-                      : h`<details${run.outcome === "failed" ? h` open` : ""}><summary>Roll back to the previous image</summary><p class="muted">The previous image is kept locally as <code>${ROLLBACK_TAG}</code>. These host commands recreate the panel from it, without downloading anything or editing a file.</p><pre class="output">${rollbackCommands(identity).join("\n")}</pre></details>`
+                      : h`<details${run.outcome === "failed" ? h` open` : ""}><summary>Roll back to the previous image</summary><p class="muted">The previous image is kept locally as <code>${ROLLBACK_TAG}</code>. These host commands recreate the panel from it, without downloading anything or editing a file.</p><pre class="output">${rollbackCommands(identity, run.previousImage).join("\n")}</pre></details>`
                 : "";
         const imageRow = (label: string, version: string | null, id: string | null): SafeHtml =>
             id ? detailRow(label, h`${version ? h`<span class="version">${version}</span> ` : ""}<code>${id}</code>`) : EMPTY;
