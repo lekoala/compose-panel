@@ -142,11 +142,14 @@ even when a partially migrated file no longer builds, so the failed migration
 keeps the Docker-derived identity needed by its recovery and rollback
 commands. The updater remains the authority that proves the effective local
 `build` entry or refuses. A non-official repository without a proven local
-`build` entry stays unsupported rather than receiving a false migration offer.
-An official image reference keeps the ordinary update path unless Compose
-positively proves a local `build` entry. Older local builds cannot offer the
-button because they do not contain the migration implementation; the installer
-is therefore the first migration path.
+`build` entry stays ineligible rather than receiving a false migration offer.
+Eligibility is nevertheless kept separate from deployment identity: when the
+panel can validate the Compose identity from Docker, an ineligible image keeps
+that identity visible so failed-update recovery and rollback commands remain
+available. An official image reference keeps the ordinary update path unless
+Compose positively proves a local `build` entry. Older local builds cannot
+offer the button because they do not contain the migration implementation; the
+installer is therefore the first migration path.
 
 ## Consequences
 

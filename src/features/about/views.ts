@@ -54,8 +54,9 @@ export function aboutPage(options: AboutPageOptions): SafeHtml {
     const error = options.error ? note("error", options.error.message, { title: options.error.title }) : "";
     const notice = options.notice ? note(options.notice.kind, options.notice.text) : "";
     const support = status.support;
-    const identity = support.kind === "ready" ? support.identity : null;
-    const installation = support.kind === "ready" ? support.installation : null;
+    const identity = support.identity;
+    const eligibility = support.eligibility;
+    const installation = eligibility.kind === "ready" ? eligibility.installation : null;
 
     const rows: SafeHtml[] = [detailRow("Version", h`<code>${VERSION}</code>`)];
     if (identity) {
@@ -64,15 +65,15 @@ export function aboutPage(options: AboutPageOptions): SafeHtml {
             : h`<span class="muted">unknown</span>`;
         rows.push(
             detailRow("Image", h`<code>${identity.imageRef}</code>`),
-            detailRow("Image source", installation === "local" ? h`local build` : h`official release`),
+            detailRow("Image source", installation === null ? h`unknown` : installation === "local" ? h`local build` : h`official release`),
             detailRow("Running image", running),
             detailRow("Compose project", h`<code>${identity.project}</code> · service <code>${identity.service}</code>`),
             detailRow("Deployment directory", h`<code>${identity.workingDir}</code>`),
         );
     }
     const unsupported =
-        support.kind === "unsupported"
-            ? note("warn", `${support.reason} The steps are in docs/deployment.md, under "Upgrade and rollback".`, {
+        eligibility.kind === "unsupported"
+            ? note("warn", `${eligibility.reason} The steps are in docs/deployment.md, under "Upgrade and rollback".`, {
                   title: "Self-update unavailable.",
               })
             : "";
@@ -81,9 +82,9 @@ export function aboutPage(options: AboutPageOptions): SafeHtml {
     const lastRun = status.lastRun;
     const updating = options.pending || (lastRun.kind === "run" && lastRun.run.outcome === "running");
     let updatesCard: SafeHtml = EMPTY;
-    if (identity) {
+    if (identity && installation) {
         const migration = installation === "local";
-        const targetReference = updateReference(identity, installation ?? "official");
+        const targetReference = updateReference(identity, installation);
         let body: SafeHtml;
         if (updating) {
             const waiting = note(

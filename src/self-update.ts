@@ -81,8 +81,16 @@ export interface SelfIdentity {
 
 export type PanelInstallation = "official" | "local";
 export type SelfInspection = { kind: "ready"; identity: SelfIdentity } | { kind: "unsupported"; reason: string };
-export type SelfSupport =
-    { kind: "ready"; identity: SelfIdentity; installation: PanelInstallation } | { kind: "unsupported"; reason: string };
+export type UpdateEligibility = { kind: "ready"; installation: PanelInstallation } | { kind: "unsupported"; reason: string };
+/**
+ * What Docker proves about the deployment, kept independently of whether the
+ * panel may update it. Recovery commands need the identity even when eligibility
+ * is refused (for example after a partially failed migration with a custom image).
+ */
+export interface SelfSupport {
+    identity: SelfIdentity | null;
+    eligibility: UpdateEligibility;
+}
 
 export function isUpdaterContainerId(value: string): boolean {
     return CONTAINER_ID.test(value);
@@ -713,6 +721,15 @@ function firstLine(text: string): string {
 
 const UNAVAILABLE = "Docker did not respond. Nothing was changed.";
 
+const unsupportedSupport = (reason: string, identity: SelfIdentity | null = null): SelfSupport => ({
+    identity,
+    eligibility: { kind: "unsupported", reason },
+});
+const readySupport = (identity: SelfIdentity, installation: PanelInstallation): SelfSupport => ({
+    identity,
+    eligibility: { kind: "ready", installation },
+});
+
 /** The panel-side half of ADR 0018. */
 export class SelfUpdater {
     private readonly readMountinfo: () => Promise<string | null>;
@@ -737,22 +754,25 @@ export class SelfUpdater {
             const mountinfo = await this.readMountinfo();
             const id = mountinfo ? containerIdFromMountinfo(mountinfo) : null;
             if (!id)
-                return unsupported("The panel is not running in a Docker container, so it cannot update itself. Update it from the host.");
+                return unsupportedSupport(
+                    "The panel is not running in a Docker container, so it cannot update itself. Update it from the host.",
+                );
             const result = await this.run(["container", "inspect", "--", id]);
             if (result.code !== 0 || result.timedOut || result.truncated)
-                return unsupported("Docker could not describe the panel container.");
-            const support = parseSelfInspect(result.stdout, id);
-            if (support.kind !== "ready") return support;
+                return unsupportedSupport("Docker could not describe the panel container.");
+            const inspection = parseSelfInspect(result.stdout, id);
+            if (inspection.kind !== "ready") return unsupportedSupport(inspection.reason);
+            const identity = inspection.identity;
             // Releases are verified against a fixed source, so only the
             // official image can be updated from the panel.
-            const images = await this.options.provider.inspectImages([support.identity.imageId]);
+            const images = await this.options.provider.inspectImages([identity.imageId]).catch(() => null);
             const current =
-                images.timedOut || images.truncated
+                !images || images.timedOut || images.truncated
                     ? undefined
-                    : parseImageInspect(images.stdout).find((detail) => detail.id === support.identity.imageId);
-            // Fail closed: without the image description the panel cannot tell
-            // a pulled image from a local build.
-            if (!current) return unsupported("Docker could not describe the image the panel runs.");
+                    : parseImageInspect(images.stdout).find((detail) => detail.id === identity.imageId);
+            // Fail closed for eligibility, but keep the validated deployment
+            // identity: it remains the diagnostic and recovery information.
+            if (!current) return unsupportedSupport("Docker could not describe the image the panel runs.", identity);
             // Compose, not RepoDigests, decides whether this is a local build:
             // containerd-backed Docker can record a digest even for an image
             // built locally and never pushed. The deployment directory is not
@@ -760,31 +780,35 @@ export class SelfUpdater {
             // be unreadable here even for a supported deployment. The documented
             // local reference is therefore offered for migration optimistically,
             // also when a partially migrated file no longer builds; the updater
-            // remains the authoritative verifier and the old container's Docker
-            // identity stays available for recovery commands. Other repositories
-            // without a proven build entry keep the pre-migration unsupported
-            // outcome rather than receiving a false migration offer.
-            const details = await this.options.provider.serviceImageDetails({
-                project: support.identity.project,
-                cwd: support.identity.workingDir,
-                composeFiles: support.identity.composeFiles,
-                envFiles: support.identity.envFiles,
-                service: support.identity.service,
-            });
-            if (details?.build || imageRepository(support.identity.imageRef) === LOCAL_IMAGE_REPOSITORY) {
-                return { kind: "ready", identity: support.identity, installation: "local" };
+            // remains the authoritative verifier. Other repositories without a
+            // proven build entry stay ineligible without losing their identity.
+            const details = await this.options.provider
+                .serviceImageDetails({
+                    project: identity.project,
+                    cwd: identity.workingDir,
+                    composeFiles: identity.composeFiles,
+                    envFiles: identity.envFiles,
+                    service: identity.service,
+                })
+                .catch(() => null);
+            if (details?.build || imageRepository(identity.imageRef) === LOCAL_IMAGE_REPOSITORY) {
+                return readySupport(identity, "local");
             }
             if (current.repoDigests.length === 0) {
-                return unsupported(
+                return unsupportedSupport(
                     "The panel runs a locally built image whose Compose service has no build entry. Update it from the host.",
+                    identity,
                 );
             }
-            if (imageRepository(support.identity.imageRef) !== OFFICIAL_IMAGE) {
-                return unsupported(`Self-update only installs releases of ${OFFICIAL_IMAGE}. Update this image from the host.`);
+            if (imageRepository(identity.imageRef) !== OFFICIAL_IMAGE) {
+                return unsupportedSupport(
+                    `Self-update only installs releases of ${OFFICIAL_IMAGE}. Update this image from the host.`,
+                    identity,
+                );
             }
-            return { kind: "ready", identity: support.identity, installation: "official" };
+            return readySupport(identity, "official");
         } catch {
-            return unsupported("Docker could not describe the panel container.");
+            return unsupportedSupport("Docker could not describe the panel container.");
         }
     }
 
@@ -792,9 +816,11 @@ export class SelfUpdater {
     async status(): Promise<SelfUpdateStatus> {
         const support = await this.identify();
         const lastRun = await this.lookup().catch((): UpdaterLookup => ({ kind: "none" }));
-        if (support.kind !== "ready") return { support, current: null, available: null, verdict: null, lastRun };
-        const { imageId } = support.identity;
-        const imageRef = updateReference(support.identity, support.installation);
+        const identity = support.identity;
+        const eligibility = support.eligibility;
+        if (!identity || eligibility.kind !== "ready") return { support, current: null, available: null, verdict: null, lastRun };
+        const { imageId } = identity;
+        const imageRef = updateReference(identity, eligibility.installation);
         let current: ImageVersion | null = null;
         let available: AvailableUpdate | null = null;
         try {
@@ -804,7 +830,7 @@ export class SelfUpdater {
                 const running = details.find((detail) => detail.id === imageId);
                 current = running ? versionOf(running) : null;
                 const tagged = findByTag(details, imageRef);
-                if (tagged && (support.installation === "local" || tagged.id !== imageId) && isImageId(tagged.id)) {
+                if (tagged && (eligibility.installation === "local" || tagged.id !== imageId) && isImageId(tagged.id)) {
                     const label = tagged.labels["org.opencontainers.image.version"]?.trim() ?? null;
                     available = {
                         imageId: tagged.id,

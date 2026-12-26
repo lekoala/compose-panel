@@ -318,14 +318,17 @@ describe("SelfUpdater", () => {
     test("is unavailable outside a container, without calling Docker", async () => {
         const docker = fakeDocker();
         const support = await fakeSelfUpdater(docker, null).identify();
-        expect(support.kind).toBe("unsupported");
+        expect(support.eligibility.kind).toBe("unsupported");
+        expect(support.identity).toBeNull();
         expect(docker.calls).toEqual([]);
     });
 
-    test("fails closed when Docker cannot describe the panel image", async () => {
+    test("fails closed for eligibility but keeps identity when Docker cannot describe the panel image", async () => {
         const docker = fakeDocker();
         docker.imageInspectFails = true;
-        expect((await fakeSelfUpdater(docker).identify()).kind).toBe("unsupported");
+        const support = await fakeSelfUpdater(docker).identify();
+        expect(support.eligibility.kind).toBe("unsupported");
+        expect(support.identity?.imageId).toBe(OLD_IMAGE);
     });
 
     test("a locally built image is ready for migration to the official image", async () => {
@@ -334,8 +337,8 @@ describe("SelfUpdater", () => {
             docker.localBuild = true;
             docker.localDigest = localDigest;
             const support = await fakeSelfUpdater(docker).identify();
-            expect(support.kind).toBe("ready");
-            expect(support.kind === "ready" && support.installation).toBe("local");
+            expect(support.eligibility.kind).toBe("ready");
+            expect(support.eligibility.kind === "ready" && support.eligibility.installation).toBe("local");
         }
     });
 
@@ -343,16 +346,16 @@ describe("SelfUpdater", () => {
         const official = fakeDocker();
         official.composeConfigFails = true;
         const officialSupport = await fakeSelfUpdater(official).identify();
-        expect(officialSupport.kind).toBe("ready");
-        expect(officialSupport.kind === "ready" && officialSupport.installation).toBe("official");
+        expect(officialSupport.eligibility.kind).toBe("ready");
+        expect(officialSupport.eligibility.kind === "ready" && officialSupport.eligibility.installation).toBe("official");
 
         const local = fakeDocker();
         local.localBuild = true;
         local.inspectOutput = panelInspect({ config: { Image: "compose-panel:local" } });
         local.composeConfigFails = true;
         const localSupport = await fakeSelfUpdater(local).identify();
-        expect(localSupport.kind).toBe("ready");
-        expect(localSupport.kind === "ready" && localSupport.installation).toBe("local");
+        expect(localSupport.eligibility.kind).toBe("ready");
+        expect(localSupport.eligibility.kind === "ready" && localSupport.eligibility.installation).toBe("local");
     });
 
     test("a non-official image stays identified when the migrated file no longer builds", async () => {
@@ -361,8 +364,8 @@ describe("SelfUpdater", () => {
         docker.composeBuild = false;
         docker.inspectOutput = panelInspect({ config: { Image: "compose-panel:local" } });
         const support = await fakeSelfUpdater(docker).identify();
-        expect(support.kind).toBe("ready");
-        expect(support.kind === "ready" && support.installation).toBe("local");
+        expect(support.eligibility.kind).toBe("ready");
+        expect(support.eligibility.kind === "ready" && support.eligibility.installation).toBe("local");
     });
 
     test("a local deployment checks and offers the official latest image for migration", async () => {
@@ -371,12 +374,12 @@ describe("SelfUpdater", () => {
         docker.inspectOutput = panelInspect({ config: { Image: "compose-panel:local" } });
         const updater = fakeSelfUpdater(docker);
         const before = await updater.status();
-        expect(before.support.kind).toBe("ready");
+        expect(before.support.eligibility.kind).toBe("ready");
         expect(before.available).toBeNull();
-        if (before.support.kind !== "ready") throw new Error("not ready");
+        if (before.support.eligibility.kind !== "ready" || !before.support.identity) throw new Error("not ready");
         expect((await updater.pull(before.support.identity, "ghcr.io/lekoala/compose-panel:latest")).code).toBe(0);
         const after = await updater.status();
-        expect(after.support.kind === "ready" && after.support.installation).toBe("local");
+        expect(after.support.eligibility.kind === "ready" && after.support.eligibility.installation).toBe("local");
         expect(after.available?.imageId).toBe(NEW_IMAGE);
         expect(after.available?.releaseVersion).toBe("0.3.0");
     });
@@ -385,11 +388,11 @@ describe("SelfUpdater", () => {
         const docker = fakeDocker();
         const updater = fakeSelfUpdater(docker);
         const before = await updater.status();
-        expect(before.support.kind).toBe("ready");
+        expect(before.support.eligibility.kind).toBe("ready");
         expect(before.current?.version).toBe("0.2.0");
         expect(before.available).toBeNull();
 
-        if (before.support.kind !== "ready") throw new Error("not ready");
+        if (before.support.eligibility.kind !== "ready" || !before.support.identity) throw new Error("not ready");
         expect((await updater.pull(before.support.identity)).code).toBe(0);
         expect(docker.calls).toContainEqual(["image", "pull", "--quiet", "--", IMAGE_REF]);
         const after = await updater.status();
@@ -1100,10 +1103,23 @@ describe("release policy (ADR 0018)", () => {
         expect(releases.calls).toEqual(["0.3.0"]);
     });
 
-    test("only the official image is offered", async () => {
+    test("only the official image is offered, but an ineligible deployment stays identified", async () => {
         const docker = fakeDocker();
         docker.inspectOutput = panelInspect({ config: { Image: "ghcr.io/someone/compose-panel:latest" } });
-        expect((await fakeSelfUpdater(docker).identify()).kind).toBe("unsupported");
+        const support = await fakeSelfUpdater(docker).identify();
+        expect(support.eligibility.kind).toBe("unsupported");
+        expect(support.identity?.imageRef).toBe("ghcr.io/someone/compose-panel:latest");
+    });
+
+    test("a custom local image stays identified when a partial migration removes its build entry", async () => {
+        const docker = fakeDocker();
+        docker.localBuild = true;
+        docker.composeBuild = false;
+        docker.inspectOutput = panelInspect({ config: { Image: "example.invalid/panel:local" } });
+        const support = await fakeSelfUpdater(docker).identify();
+        expect(support.eligibility.kind).toBe("unsupported");
+        expect(support.identity?.imageRef).toBe("example.invalid/panel:local");
+        expect(support.identity?.workingDir).toBe(WORKING_DIR);
     });
 
     test("the updater labels are read back, and invalid values dropped", () => {
