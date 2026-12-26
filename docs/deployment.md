@@ -1669,8 +1669,9 @@ With the official image (`ghcr.io/lekoala/compose-panel`), **About**
    removes its direct `build:` block and preserves the previous file as
    `<compose-file>.before-official-image`; post-write `compose config` must
    prove the result. It tags the current image as `compose-panel:rollback`,
-   runs `docker compose up -d --no-deps --no-build --pull never panel`
-   (nothing is downloaded or built), then waits until the new container is
+   runs `docker compose up -d --no-deps --no-build --pull never --force-recreate panel`
+   for a migration (`--force-recreate` is omitted for an ordinary update;
+   nothing is downloaded or built), then waits until the new container is
    healthy. Managed stacks are not touched.
 5. The page reloads by itself when the panel is back. Sign in again (sessions
    live in memory). **About** shows the result, the previous and target images,

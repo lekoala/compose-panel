@@ -88,8 +88,9 @@ ordinary updates keep it read-only. The updater:
    and that the image carries the approved official digest;
 2. performs the narrow rewrite and post-write Compose verification;
 3. tags the previous local image as `compose-panel:rollback`;
-4. recreates only the panel service with
-   `up -d --no-deps --no-build --pull never`;
+4. force-recreates only the panel service with
+   `up -d --no-deps --no-build --pull never --force-recreate` (the image and
+   reference can already match when a local build was tagged with the official reference);
 5. waits for a replacement container on the target image to become healthy,
    or stable when no health check exists.
 
