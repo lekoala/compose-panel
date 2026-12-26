@@ -35,7 +35,8 @@ is `ghcr.io/lekoala/compose-panel:latest`, verified by the same release and
 registry policy as an ordinary update before the browser can start the
 migration. The host installer may migrate to `latest` or to an explicit
 `--version X.Y.Z`; in both cases it uses the mutable official tag in the
-Compose file and checks the pulled image's official registry digest. The host
+Compose file and checks the pulled image's digest against the trusted release
+registry entry for its version. The host
 is already the trusted manual-update boundary, so the installer does not impose
 the browser's 72-hour waiting period.
 
@@ -110,10 +111,12 @@ verification. Ordinary updates keep the stronger current-image boundary.
 `scripts/install.sh --migrate-to-official [--version X.Y.Z]` is the host
 entry point. It requires the standard `compose-panel` container, verifies from
 the effective Compose configuration that the panel service still builds the
-running local image, pulls the selected official tag, checks its official
-digest, then runs the target image as the same fixed updater with
-`--discover-panel compose-panel`. Discovery reads the Compose project, service,
-files, user and image identity from Docker labels, never from operator input.
+running local image, pulls the selected official tag, checks its digest
+against the trusted release registry entry for its version, then runs the
+target image as the same fixed updater with
+`--discover-panel compose-panel`. Discovery reads the Compose project,
+service, files, user and image identity from Docker labels, never from
+operator input.
 The host path is mounted at the same path it has inside the panel, as in the
 documented deployment. `RepoDigests` is not used to prove that the current
 image is local: containerd-backed Docker can record a digest for a never-pushed
@@ -147,8 +150,9 @@ implementation; the installer is therefore the first migration path.
 - Running the migration updater from the target image means a malicious image
   could execute before becoming the panel. The release verification is
   therefore not merely cosmetic; it is the boundary that makes this acceptable.
-  Host migration without the browser waiting period remains equivalent to the
-  already documented host manual-update privilege.
+  Host migration verifies the same trusted release registry before running
+  without the browser waiting period; it remains equivalent to the already
+  documented host manual-update privilege.
 
 ## Alternatives considered
 
@@ -189,5 +193,5 @@ local deployment with the documented rollback shape. A second end-to-end test
 builds the real panel image, invokes the installer migration functions against
 the disposable daemon, lets `--discover-panel` expand Docker's identity labels,
 runs the updater container from the verified target image and validates the
-migration labels, backup, replacement image and health. No host Docker
-resources are used.
+registered-digest constraint for the mutable target, migration labels, backup,
+replacement image and health. No host Docker resources are used.

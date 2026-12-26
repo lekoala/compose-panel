@@ -983,18 +983,23 @@ show_summary() {
 # Migration target selection deliberately uses the mutable official tag: the
 # digest is still checked after the pull, while the Compose file must keep a
 # tag that later self-updates can follow.
-select_migration_target() {
+migration_registered_constraint() {
     local version="$1" registry digest
-    MIGRATION_TARGET_REF="ghcr.io/lekoala/compose-panel:latest"
-    MIGRATION_CONSTRAINT=""
-    [ -n "$version" ] || return 0
-    command -v python3 >/dev/null || installer_die "python3 is required for --version."
+    command -v python3 >/dev/null || installer_die "python3 is required for release digest verification."
     registry="$REPO/releases.json"
     [ -f "$registry" ] && [ ! -L "$registry" ] && trusted_path "$registry" 0 ||
         installer_die "Release registry must be a trusted file in this checkout."
     digest="$(release_digest "$registry" "$version")" || installer_die "No valid registered digest for $version in releases.json."
+    printf 'ghcr.io/lekoala/compose-panel@%s\n' "$digest"
+}
+
+select_migration_target() {
+    local version="$1"
+    MIGRATION_TARGET_REF="ghcr.io/lekoala/compose-panel:latest"
+    MIGRATION_CONSTRAINT=""
+    [ -n "$version" ] || return 0
+    MIGRATION_CONSTRAINT="$(migration_registered_constraint "$version")"
     MIGRATION_TARGET_REF="ghcr.io/lekoala/compose-panel:$version"
-    MIGRATION_CONSTRAINT="ghcr.io/lekoala/compose-panel@$digest"
 }
 
 migration_preflight() {
@@ -1113,13 +1118,16 @@ run_official_migration() {
         count=$((count + 1))
     done
     [ "$count" = 1 ] || installer_die "The downloaded image does not carry exactly one official registry digest."
-    if [ -n "$migration_constraint" ] && [ "$expected" != "$migration_constraint" ]; then
-        installer_die "The downloaded image does not match the registered release digest."
-    fi
-
     local target_version
     target_version="$(timeout 20 docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$MIGRATION_TARGET_REF" 2>/dev/null || true)"
     [[ "$target_version" =~ ^[0-9A-Za-z.+_-]{1,64}$ ]] || target_version=""
+    if [ -z "$migration_constraint" ]; then
+        [[ "$target_version" =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]] ||
+            installer_die "The downloaded image has no release version to verify."
+        migration_constraint="$(migration_registered_constraint "$target_version")"
+    fi
+    [ "$expected" = "$migration_constraint" ] || installer_die "The downloaded image does not match the registered release digest."
+
     local -a run_args=(
         container run
         --name compose-panel-updater

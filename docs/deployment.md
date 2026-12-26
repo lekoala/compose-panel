@@ -1720,9 +1720,9 @@ sudo bash scripts/install.sh --migrate-to-official --yes
 Add `--version X.Y.Z` to choose a registered release instead of `latest`. The
 installer verifies from the effective Compose configuration that the panel
 service still builds the running local image, pulls only
-`ghcr.io/lekoala/compose-panel`, checks the official registry digest,
-discovers the Compose identity from Docker labels and runs
-the same one-shot updater as the browser flow. It refuses a panel that is not
+`ghcr.io/lekoala/compose-panel`, checks its digest against the trusted
+release registry entry for its version, discovers the Compose identity from
+Docker labels and runs the same one-shot updater as the browser flow. It refuses a panel that is not
 a local build, a missing/nonstandard `compose-panel` container, unsafe paths
 and configurations the updater cannot prove. Migration preflight also needs
 `python3` on the host to read Compose's bounded JSON description without

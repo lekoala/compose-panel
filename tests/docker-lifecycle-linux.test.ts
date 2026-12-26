@@ -1164,9 +1164,20 @@ describe.skipIf(!enabled)("Docker lifecycle on a disposable lab daemon", () => {
         const official = "ghcr.io/lekoala/compose-panel:latest";
         await dockerOk(["tag", ref, official]);
         await waitFor(async () => (await docker(["push", official])).code === 0, 60_000, "the lab ghcr.io stand-in to accept a push");
+        const officialDigests = JSON.parse(
+            (await dockerOk(["image", "inspect", "--format", "{{json .RepoDigests}}", official])).trim(),
+        ) as string[];
+        const officialDigest = officialDigests.find((value) => value.startsWith("ghcr.io/lekoala/compose-panel@"));
+        if (!officialDigest) throw new Error("The ghcr.io stand-in did not record an official-image digest.");
 
         const migrationDir = join(shared, "panel-migration");
+        const releaseDir = join(shared, "migration-release-registry");
         await mkdir(migrationDir, { recursive: true });
+        await mkdir(releaseDir, { recursive: true });
+        await writeFile(
+            join(releaseDir, "releases.json"),
+            JSON.stringify({ schema: 1, releases: [{ version: "0.0.2", digest: officialDigest.split("@")[1] }] }),
+        );
         await writeFile(join(migrationDir, "Dockerfile"), "FROM cp-qa-panel-base:0.0.1\nLABEL cp-qa-local-migration=1\n");
         await writeFile(join(migrationDir, "panel.env"), await readFile(join(dir, "panel.env"), "utf8"));
         const migrationCompose = [
@@ -1201,9 +1212,10 @@ describe.skipIf(!enabled)("Docker lifecycle on a disposable lab daemon", () => {
             [
                 "bash",
                 "-c",
-                'export COMPOSE_PANEL_INSTALL_LIB=1; source "$0"; LOG="$1"; select_migration_target ""; migration_preflight; run_official_migration',
+                'export COMPOSE_PANEL_INSTALL_LIB=1 SUDO_UID="$(id -u)" SUDO_GID="$(id -g)"; source "$0"; LOG="$1"; REPO="$2"; select_migration_target ""; migration_preflight; run_official_migration',
                 join(import.meta.dir, "..", "scripts", "install.sh"),
                 installerLog,
+                releaseDir,
             ],
             { stdout: "pipe", stderr: "pipe" },
         );
