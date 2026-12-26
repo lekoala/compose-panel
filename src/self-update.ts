@@ -761,8 +761,8 @@ export class SelfUpdater {
             // also when a partially migrated file no longer builds; the updater
             // remains the authoritative verifier and the old container's Docker
             // identity stays available for recovery commands. Other repositories
-            // keep the pre-migration unsupported outcome rather than receiving a
-            // false migration offer.
+            // without a proven build entry keep the pre-migration unsupported
+            // outcome rather than receiving a false migration offer.
             const details = await this.options.provider.serviceImageDetails({
                 project: support.identity.project,
                 cwd: support.identity.workingDir,

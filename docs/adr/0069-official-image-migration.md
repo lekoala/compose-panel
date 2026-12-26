@@ -132,10 +132,10 @@ image repository is treated as a migration candidate. It remains a candidate
 even when a partially migrated file no longer builds, so the failed migration
 keeps the Docker-derived identity needed by its recovery and rollback
 commands. The updater remains the authority that proves the effective local
-`build` entry or refuses. A non-official repository without a proven local `build` entry stays
-unsupported rather than receiving a false migration offer. An official image reference
-keeps the ordinary update path unless Compose positively proves a local
-`build` entry. Older local builds cannot offer the
+`build` entry or refuses. A non-official repository without a proven local
+`build` entry stays unsupported rather than receiving a false migration offer.
+An official image reference keeps the ordinary update path unless Compose
+positively proves a local `build` entry. Older local builds cannot offer the
 button because they do not contain the migration implementation; the installer
 is therefore the first migration path.
 
