@@ -108,9 +108,11 @@ selected.
    contents do not appear in the effective-configuration fingerprint.
 2. Build the candidate `.env` in memory and prove the complete
    effective-configuration scope before any mutation.
-3. Use the exact immutable reference locally when Docker already resolves
-   and verifies it, otherwise pull it with a fixed digest-only command; inspect
-   the local image ID Docker resolved for it either way. Manifest digest,
+3. Inspect the exact immutable reference locally first. Only the protected
+   recovery image may skip the pull, after reference and local image-ID
+   correspondence is proven; otherwise pull with a fixed digest-only command
+   because inspection does not apply Docker's default platform. Inspect the
+   local image ID Docker resolved for the artifact either way. Manifest digest,
    platform manifest digest and local image ID are not treated as
    interchangeable. The effective-configuration fingerprint captured by the
    proof is revalidated after artifact resolution, immediately before `.env`

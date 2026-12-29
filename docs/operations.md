@@ -61,9 +61,11 @@ automatic-rollback option. The operation then:
 2. builds a candidate `.env` in memory and proves with `docker compose config`
    that the promotion changes only the selected service image — no service or
    top-level resource, config, secret or unrelated service field;
-3. uses the exact artifact locally when `repository@sha256:…` already resolves
-   to a verified local image identity, otherwise pulls exactly that reference
-   with the Docker CLI; mutable tags and bare image IDs are never substitutes;
+3. inspects `repository@sha256:…` locally first, but only an exact protected
+   recovery image whose reference and image ID both match may skip the pull;
+   otherwise the operation pulls exactly that reference with the Docker CLI
+   because local inspection does not apply Docker's default platform. Mutable
+   tags and bare image IDs are never substitutes;
 4. writes one bounded attempt record below
    `<stacksRoot>/.compose-panel/digest-deploy/<stack>/<service>.json`, keeping
    the previously verified recovery digest and image ID. That image is
