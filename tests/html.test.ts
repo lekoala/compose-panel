@@ -501,6 +501,37 @@ test("digestDeployPage renders no executable form for an invalid or ineligible s
     expect(html).not.toContain('name="digest"');
 });
 
+test("digestDeployPage keeps recovery identity visible for an ineligible service without a form", () => {
+    const recovery = `sha256:${"a".repeat(64)}`;
+    const html = digestDeployPage({
+        stack: "demo",
+        csrf: "csrf-token",
+        service: "web",
+        entries: [
+            {
+                service: "web",
+                invalid: false,
+                ready: false,
+                reason: "exactly one running container is required",
+                repository: "ghcr.io/acme/app",
+                digestEnv: "APP_DIGEST",
+                currentDigest: recovery,
+                runningImage: null,
+                runningImageId: null,
+                recoveryDigest: recovery,
+                recoveryImageId: `sha256:${"1".repeat(64)}`,
+                lastRequestedDigest: recovery,
+                lastPhase: "verify",
+                lastOutcome: "unhealthy",
+                lastUpdatedAt: "2026-01-01T00:00:00.000Z",
+            },
+        ],
+    }).markup;
+    expect(html).toContain(recovery);
+    expect(html).toContain("unhealthy");
+    expect(html).not.toContain('action="/stacks/demo/deploy-image"');
+});
+
 test("digestDeployPage renders the requested digest in the plain POST form", () => {
     const digest = `sha256:${"a".repeat(64)}`;
     const html = digestDeployPage({

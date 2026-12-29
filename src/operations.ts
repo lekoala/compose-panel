@@ -596,7 +596,7 @@ export class OperationManager {
             if ("intervention" in outcome) {
                 // The rollout reached an irreversible phase and refused to remove
                 // anything automatically. The operator must inspect Docker.
-                this.appendText(operation, outcome.intervention);
+                this.appendTerminalText(operation, outcome.intervention);
                 operation.status = "intervention";
                 operation.endedAt = Date.now();
                 this.emit(operation);
@@ -605,7 +605,7 @@ export class OperationManager {
             if ("unknown" in outcome) {
                 // A deployment may have changed desired state or containers while
                 // its outcome cannot be proven. Never turn that into success.
-                this.appendText(operation, outcome.unknown);
+                this.appendTerminalText(operation, outcome.unknown);
                 operation.status = "unknown";
                 operation.endedAt = Date.now();
                 this.emit(operation);
@@ -661,6 +661,10 @@ export class OperationManager {
         const chunk = [result.stdout, result.stderr].filter((text) => text.length > 0).join("\n");
         this.appendText(operation, chunk);
         operation.truncated ||= result.truncated;
+    }
+
+    private appendTerminalText(operation: OperationView, message: string): void {
+        if (!operation.output.includes(message)) this.appendText(operation, message);
     }
 
     private appendText(operation: OperationView, chunk: string): void {

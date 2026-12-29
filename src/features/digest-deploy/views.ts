@@ -57,7 +57,8 @@ function entryCard(stack: string, entry: DigestDeployEntry): SafeHtml {
         const badge = entry.invalid
             ? h`<span class="state state-failed">Declaration invalid</span>`
             : h`<span class="state state-refused">Not eligible</span>`;
-        return h`<section class="card"><h2><code>${entry.service}</code> ${badge}</h2>${entry.reason ? note("warn", entry.reason) : ""}</section>`;
+        const identity = entry.recoveryDigest || entry.lastOutcome ? identityRows(entry) : "";
+        return h`<section class="card"><h2><code>${entry.service}</code> ${badge}</h2>${entry.reason ? note("warn", entry.reason) : ""}${identity}</section>`;
     }
     const href = `/stacks/${encodeURIComponent(stack)}/deploy-image?service=${encodeURIComponent(entry.service)}`;
     return h`<section class="card"><h2><code>${entry.service}</code> <span class="state state-done">Declared</span></h2>${identityRows(entry)}<p><a class="btn" href="${href}">Review digest deployment</a></p></section>`;

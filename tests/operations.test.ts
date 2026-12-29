@@ -34,6 +34,7 @@ function fakeProvider(
         serviceImageFacts: async () => null,
         serviceDeployFacts: async () => null,
         verifyDigestPromotion: async () => null,
+        digestPromotionFingerprint: async () => null,
         pullImageExact: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, truncated: false }),
         managedSiteFacts: async () => null,
         inspectRemoteManifest: async () => ok,
@@ -428,4 +429,31 @@ test("startApp notifies the finish callback exactly once for a refusal", async (
     manager.startApp({ stack: "demo", source: "backend", script: "db:migrate", label: "x", run });
     await settle(manager);
     expect(finished).toEqual(["refused"]);
+});
+
+test("startApp does not duplicate a streamed terminal intervention or unknown summary", async () => {
+    const manager = new OperationManager(new StackLocks(), fakeProvider(), { timeoutMs: 1000, maxBytes: 10_000 });
+    const interventionRun = async ({ onOutput }: { onOutput: (chunk: string) => void }) => {
+        onOutput("Intervention required: inspect the container\n");
+        return { intervention: "inspect the container" };
+    };
+    manager.startApp({ stack: "demo", source: "backend", script: "db:migrate", label: "x", run: interventionRun });
+    await settle(manager);
+    expect(manager.forStack("demo")!.output.match(/inspect the container/g)).toHaveLength(1);
+
+    const unknownRun = async ({ onOutput }: { onOutput: (chunk: string) => void }) => {
+        onOutput("deployment outcome is unknown\n");
+        return { unknown: "deployment outcome is unknown" };
+    };
+    manager.startApp({ stack: "two", source: "backend", script: "db:migrate", label: "x", run: unknownRun });
+    await settle(manager);
+    expect(manager.forStack("two")!.output.match(/deployment outcome is unknown/g)).toHaveLength(1);
+});
+
+test("startApp still appends a terminal summary that was not streamed", async () => {
+    const manager = new OperationManager(new StackLocks(), fakeProvider(), { timeoutMs: 1000, maxBytes: 10_000 });
+    const run = async () => ({ unknown: "not streamed" });
+    manager.startApp({ stack: "demo", source: "backend", script: "db:migrate", label: "x", run });
+    await settle(manager);
+    expect(manager.forStack("demo")!.output).toContain("not streamed");
 });
