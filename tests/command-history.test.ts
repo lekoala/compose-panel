@@ -102,6 +102,20 @@ describe("command history", () => {
         await rm(dir, { recursive: true, force: true });
     });
 
+    test("reports an update as unpersisted when byte retention drops that row", async () => {
+        const dir = await freshDir("update-trimmed");
+        const store = createCommandHistoryStore({ root: dir, maxBytes: 800 });
+        for (let index = 0; index < 5; index += 1) {
+            await store.create({ stack: "demo", project: "demo", service: "app", commands: [["echo", `entry-${index}`]] });
+        }
+        const entries = await store.list();
+        expect(entries).toHaveLength(2);
+        const oldest = entries.at(-1)!;
+        const updated = await store.update(oldest.id, { steps: [{ state: "succeeded", exitCode: 0 }], overall: "succeeded" });
+        expect(updated).toBeNull();
+        expect((await store.list()).some((entry) => entry.id === oldest.id)).toBe(false);
+    });
+
     test("deletes one entry and clears all entries explicitly", async () => {
         const dir = await freshDir("delete");
         const store = createCommandHistoryStore({ root: dir });

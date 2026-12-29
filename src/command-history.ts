@@ -233,26 +233,30 @@ export function createCommandHistoryStore(options: {
         return { entries: parseHistory(existing.source), file, directory };
     }
 
-    function serializeBounded(entries: CommandHistoryEntry[]): string {
+    function serializeBounded(entries: CommandHistoryEntry[]): { source: string; retainedIds: Set<string> } {
         const retained = entries.slice(0, limit);
         const hadEntries = retained.length > 0;
         while (retained.length > 0) {
             const source = serializeHistory(retained);
-            if (Buffer.byteLength(source, "utf8") <= maxBytes) return source;
+            if (Buffer.byteLength(source, "utf8") <= maxBytes) {
+                return { source, retainedIds: new Set(retained.map((entry) => entry.id)) };
+            }
             retained.pop();
         }
         if (hadEntries) throw new CommandHistoryError("The command history entry is too large to store safely.");
-        return serializeHistory([]);
+        return { source: serializeHistory([]), retainedIds: new Set() };
     }
 
-    async function writeEntries(file: string, entries: CommandHistoryEntry[]): Promise<void> {
+    async function writeEntries(file: string, entries: CommandHistoryEntry[]): Promise<Set<string>> {
         const existing = await readFileSafe(file, HISTORY_FILE_BYTES);
         const ids = processIds();
-        await writeFileAtomic(file, serializeBounded(entries), {
+        const serialized = serializeBounded(entries);
+        await writeFileAtomic(file, serialized.source, {
             mode: 0o600,
             uid: existing?.uid ?? ids.uid,
             gid: existing?.gid ?? ids.gid,
         });
+        return serialized.retainedIds;
     }
 
     return {
@@ -285,7 +289,8 @@ export function createCommandHistoryStore(options: {
                     overall: "running",
                 };
                 const next = [entry, ...entries].slice(0, limit);
-                await writeEntries(file, next);
+                const retainedIds = await writeEntries(file, next);
+                if (!retainedIds.has(entry.id)) throw new CommandHistoryError("The command history entry is too large to store safely.");
                 return structuredClone(entry);
             });
         },
@@ -301,7 +306,8 @@ export function createCommandHistoryStore(options: {
                 entry.updatedAt = now().toISOString();
                 validateEntry(entry);
                 entries[index] = entry;
-                await writeEntries(file, entries);
+                const retainedIds = await writeEntries(file, entries);
+                if (!retainedIds.has(entry.id)) return null;
                 return structuredClone(entry);
             });
         },
