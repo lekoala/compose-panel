@@ -45,6 +45,7 @@ export interface CommandRoutesDependencies {
     commandHistoryEnabled: boolean;
     commandPerCommandTimeoutMs: number;
     commandSequenceTimeoutMs: number;
+    dockerTimeoutMs: number;
     dockerMaxBytes: number;
     maxCommands?: number;
     access: string;
@@ -124,13 +125,10 @@ export function createCommandRoutes(deps: CommandRoutesDependencies): CommandRou
             status: 409,
         });
         if (expired()) return deadlineFailure();
-        const context = await resolveProjectContext(
-            deps.stacksRoot,
-            stack,
-            deps.provider,
-            false,
-            deadlineMs === undefined ? {} : { deadlineMs },
-        );
+        const context = await resolveProjectContext(deps.stacksRoot, stack, deps.provider, false, {
+            readTimeoutMs: deps.dockerTimeoutMs,
+            ...(deadlineMs === undefined ? {} : { deadlineMs }),
+        });
         if (context.kind !== "resolved" || !context.project) {
             const messages: Record<ProjectContext["kind"], string> = {
                 resolved: "",
@@ -142,6 +140,8 @@ export function createCommandRoutes(deps: CommandRoutesDependencies): CommandRou
             return { ok: false, message: messages[context.kind], status: context.kind === "invalid" ? 400 : 409 };
         }
         if (expired()) return deadlineFailure();
+        const readTimeout = (remaining: number | undefined): number =>
+            remaining === undefined ? deps.dockerTimeoutMs : Math.max(1, Math.min(deps.dockerTimeoutMs, Math.floor(remaining)));
         const timeout = remainingMs();
         const input = {
             project: context.project,
@@ -149,7 +149,7 @@ export function createCommandRoutes(deps: CommandRoutesDependencies): CommandRou
             cwd: context.cwd,
             service,
             envFile: context.envFile ?? undefined,
-            ...(timeout === undefined ? {} : { timeoutMs: Math.max(1, timeout) }),
+            timeoutMs: readTimeout(timeout),
         };
         const services = await deps.provider.listServices(input);
         if (!services)
@@ -160,7 +160,7 @@ export function createCommandRoutes(deps: CommandRoutesDependencies): CommandRou
         const runningTimeout = remainingMs();
         const ids = await deps.provider.runningContainerIds({
             ...input,
-            ...(runningTimeout === undefined ? {} : { timeoutMs: Math.max(1, runningTimeout) }),
+            timeoutMs: readTimeout(runningTimeout),
         });
         if (!ids)
             return { ok: false, message: "Docker did not provide a reliable container identity, so commands are refused.", status: 409 };
@@ -180,11 +180,7 @@ export function createCommandRoutes(deps: CommandRoutesDependencies): CommandRou
         }
         if (expired()) return deadlineFailure();
         const inspectTimeout = remainingMs();
-        const runtime = await inspectRuntime(
-            deps.inspector,
-            containerId,
-            inspectTimeout === undefined ? undefined : Math.max(1, inspectTimeout),
-        );
+        const runtime = await inspectRuntime(deps.inspector, containerId, readTimeout(inspectTimeout));
         if (!runtime)
             return { ok: false, message: "Docker could not verify the selected container, so commands are refused.", status: 409 };
         if (!runtime.running) return { ok: false, message: "The selected container is no longer running.", status: 409 };

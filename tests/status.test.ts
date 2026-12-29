@@ -7,7 +7,7 @@ import { resolveRoot } from "../src/stacks.ts";
 import type { ComposeProvider } from "../src/compose-provider.ts";
 import type { CommandResult } from "../src/docker.ts";
 import { StackError } from "../src/stacks.ts";
-import { loadProjects, loadStackDetail, loadStackStates } from "../src/status.ts";
+import { loadProjects, loadStackDetail, loadStackStates, resolveProjectContext } from "../src/status.ts";
 
 const ok: CommandResult = { code: 0, stdout: "[]", stderr: "", timedOut: false, truncated: false };
 
@@ -71,6 +71,29 @@ describe("loadStackStates without a stacks directory", () => {
         expect(dockerCalls).toBe(0);
         expect(logged).toEqual([]);
     });
+});
+
+test("project resolution caps each read instead of spending the whole shared deadline on it", async () => {
+    const root = await resolveRoot(await mkdtemp(join(tmpdir(), "cp-resolution-budget-")));
+    const file = join(root, "demo", "compose.yaml");
+    const timeouts: (number | undefined)[] = [];
+    try {
+        await mkdir(join(root, "demo"), { recursive: true });
+        await writeFile(file, "services: {}\n");
+        const provider = stubProvider({ stdout: JSON.stringify([{ Name: "demo", Status: "running(1)", ConfigFiles: file }]) });
+        provider.listProjects = async (options) => {
+            timeouts.push(options?.timeoutMs);
+            return { ...ok, stdout: JSON.stringify([{ Name: "demo", Status: "running(1)", ConfigFiles: file }]) };
+        };
+        const context = await resolveProjectContext(root, "demo", provider, false, {
+            deadlineMs: Date.now() + 900_000,
+            readTimeoutMs: 1234,
+        });
+        expect(context.kind).toBe("resolved");
+        expect(timeouts).toEqual([1234]);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
 });
 
 describe("loadProjects with a truncated Docker list", () => {

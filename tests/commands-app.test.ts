@@ -371,9 +371,9 @@ describe("service command routes", () => {
         expect(response.status).toBe(303);
         await settle(app);
         expect(readTimeouts.length).toBeGreaterThan(0);
-        expect(readTimeouts.every((timeout) => timeout > 0 && timeout <= 900_000)).toBe(true);
+        expect(readTimeouts.every((timeout) => timeout > 0 && timeout <= 5000)).toBe(true);
         expect(inspectTimeouts.length).toBeGreaterThan(0);
-        expect(inspectTimeouts.every((timeout) => timeout > 0 && timeout <= 900_000)).toBe(true);
+        expect(inspectTimeouts.every((timeout) => timeout > 0 && timeout <= 5000)).toBe(true);
         expect(execCalls).toEqual([
             { id: ID, argv: ["echo", "one"] },
             { id: ID, argv: ["php", "bin/console", "cache:clear"] },

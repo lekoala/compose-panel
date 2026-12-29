@@ -782,6 +782,7 @@ export function createApp(options: AppOptions): App {
         commandHistoryEnabled: config.commandHistoryEnabled,
         commandPerCommandTimeoutMs: config.commandPerCommandTimeoutMs,
         commandSequenceTimeoutMs: config.commandSequenceTimeoutMs,
+        dockerTimeoutMs: config.dockerTimeoutMs,
         dockerMaxBytes: config.dockerMaxBytes,
         access,
         instanceName: config.instanceName || undefined,
