@@ -5254,6 +5254,7 @@ export function createApp(options: AppOptions): App {
             }
             let recoveryDigest: string | null = null;
             let recoveryImageId: string | null = null;
+            let protectedRecoveryImageId: string | null = null;
             let lastRequestedDigest: string | null = null;
             let lastPhase: string | null = null;
             let lastOutcome: string | null = null;
@@ -5272,6 +5273,24 @@ export function createApp(options: AppOptions): App {
                 } else {
                     recoveryDigest = stateRead.state.recoveryDigest;
                     recoveryImageId = stateRead.state.recoveryImageId;
+                    protectedRecoveryImageId = recoveryImageId;
+                    const prefix = `${declaration.repository}@`;
+                    const runningDigest =
+                        runningImage?.startsWith(prefix) && isImageDigest(runningImage.slice(prefix.length))
+                            ? runningImage.slice(prefix.length)
+                            : null;
+                    // A missing predecessor must not block a different deployment
+                    // when the verified artifact still running can become the
+                    // recovery point. Display keeps the recorded predecessor;
+                    // this identity is only the readiness protection check.
+                    if (
+                        (stateRead.state.outcome === "deployed" || stateRead.state.outcome === "healthy") &&
+                        stateRead.state.targetImageId !== null &&
+                        runningDigest === stateRead.state.requestedDigest &&
+                        runningImageId === stateRead.state.targetImageId
+                    ) {
+                        protectedRecoveryImageId = stateRead.state.targetImageId;
+                    }
                     lastRequestedDigest = stateRead.state.requestedDigest;
                     lastPhase = stateRead.state.phase;
                     lastOutcome = stateRead.state.outcome;
@@ -5284,18 +5303,19 @@ export function createApp(options: AppOptions): App {
                         ? runningImage.slice(prefix.length)
                         : null;
                 recoveryImageId = recoveryDigest ? runningImageId : null;
+                protectedRecoveryImageId = recoveryImageId;
                 if (!recoveryDigest || !recoveryImageId) {
                     ready = false;
                     reason =
                         "The running image is not identified as an immutable digest of the declared repository, so no recovery point can be established.";
                 }
             }
-            if (recoveryImageId) {
+            if (protectedRecoveryImageId) {
                 try {
-                    const inspected = await provider.inspectImages([recoveryImageId]);
+                    const inspected = await provider.inspectImages([protectedRecoveryImageId]);
                     const images =
                         inspected.code === 0 && !inspected.timedOut && !inspected.truncated ? parseImageInspect(inspected.stdout) : [];
-                    if (images.length !== 1 || canonicalImageId(images[0]!.id) !== recoveryImageId) {
+                    if (images.length !== 1 || canonicalImageId(images[0]!.id) !== protectedRecoveryImageId) {
                         ready = false;
                         reason = "The protected recovery image cannot be inspected locally, so deployment is refused.";
                     }

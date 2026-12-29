@@ -5525,6 +5525,7 @@ describe("manual digest deployment (ADR 0065)", () => {
     const DIGEST_C = `sha256:${"c".repeat(64)}`;
     const IMAGE_A = `sha256:${"1".repeat(64)}`;
     const IMAGE_B = `sha256:${"2".repeat(64)}`;
+    const IMAGE_C = `sha256:${"3".repeat(64)}`;
     const CID = "c".repeat(64);
     const okResult: CommandResult = { code: 0, stdout: "", stderr: "", timedOut: false, truncated: false };
 
@@ -5755,6 +5756,34 @@ describe("manual digest deployment (ADR 0065)", () => {
             const app = makeApp({}, undefined, provider, undefined, stacks, inspector);
             const session = await login(app);
             const html = await (await authed(app, "/stacks/demo/deploy-image?service=app", session)).text();
+            expect(html).toContain(DIGEST_C);
+        } finally {
+            await rm(stacks, { recursive: true, force: true });
+        }
+    });
+
+    test("a missing predecessor does not block a deployment protected by the verified running image", async () => {
+        const { stacks, provider, inspector } = await fixture();
+        try {
+            await writeDigestDeployState(stacks, {
+                version: 1,
+                stack: "demo",
+                service: "app",
+                project: "digest-demo",
+                repository: "example.invalid/repo",
+                requestedDigest: DIGEST_A,
+                previousDesiredDigest: DIGEST_C,
+                recoveryDigest: DIGEST_C,
+                recoveryImageId: IMAGE_C,
+                targetImageId: IMAGE_A,
+                phase: "verify",
+                outcome: "deployed",
+                updatedAt: "2026-01-01T00:00:00.000Z",
+            });
+            const app = makeApp({}, undefined, provider, undefined, stacks, inspector);
+            const session = await login(app);
+            const html = await (await authed(app, "/stacks/demo/deploy-image?service=app", session)).text();
+            expect(html).toContain('action="/stacks/demo/deploy-image"');
             expect(html).toContain(DIGEST_C);
         } finally {
             await rm(stacks, { recursive: true, force: true });
