@@ -50,6 +50,7 @@ interface Harness {
         verifiedCandidate: string | null;
     };
     setTarget(digest: string, imageId: string): void;
+    setPullFails(value: boolean): void;
 }
 
 async function harness(
@@ -78,6 +79,7 @@ async function harness(
     let targetDigest = DIGEST_B;
     let targetImageId = IMAGE_B;
     let desiredDigest = DIGEST_A;
+    let pullFails = options.pullFails === true;
     let runningImage = `${REPO}@${DIGEST_A}`;
     let runningImageId = IMAGE_A;
     const deps: DigestDeployRunDependencies = {
@@ -108,7 +110,7 @@ async function harness(
                 calls.pull.push(input.reference);
                 if (options.mutateEnvDuringPull) await writeFile(envPath, "APP_DIGEST=sha256:external\n", "utf8");
                 if (options.mutateComposeDuringPull) await writeFile(composePath, "# external operator edit\n", "utf8");
-                if (options.pullFails) return { ...ok(), code: 1, stderr: "pull failed" };
+                if (pullFails) return { ...ok(), code: 1, stderr: "pull failed" };
                 return ok();
             },
             inspectImages: async (refs) => {
@@ -147,6 +149,9 @@ async function harness(
         setTarget: (digest, imageId) => {
             targetDigest = digest;
             targetImageId = imageId;
+        },
+        setPullFails: (value) => {
+            pullFails = value;
         },
     };
 }
@@ -196,6 +201,29 @@ describe("manual digest deployment phase machine", () => {
             if (state.kind === "ok") {
                 expect(state.state.requestedDigest).toBe(DIGEST_C);
                 expect(state.state.previousDesiredDigest).toBe(DIGEST_B);
+                expect(state.state.recoveryDigest).toBe(DIGEST_B);
+                expect(state.state.recoveryImageId).toBe(IMAGE_B);
+            }
+        } finally {
+            await rm(h.dir, { recursive: true, force: true });
+        }
+    });
+
+    test("a rollback can use the exact protected local image when the registry no longer serves it", async () => {
+        const h = await harness();
+        try {
+            const first = await runDigestDeploy(h.deps);
+            expect("code" in first && first.code).toBe(0);
+            h.setTarget(DIGEST_A, IMAGE_A);
+            h.deps.digest = DIGEST_A;
+            h.setPullFails(true);
+            const rollback = await runDigestDeploy(h.deps);
+            expect("code" in rollback && rollback.code).toBe(0);
+            expect(h.calls.recreate).toBe(2);
+            const state = await readDigestDeployState(h.dir, "demo", "app");
+            expect(state.kind).toBe("ok");
+            if (state.kind === "ok") {
+                expect(state.state.requestedDigest).toBe(DIGEST_A);
                 expect(state.state.recoveryDigest).toBe(DIGEST_B);
                 expect(state.state.recoveryImageId).toBe(IMAGE_B);
             }

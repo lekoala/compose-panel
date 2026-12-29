@@ -89,8 +89,10 @@ digest field, and confirm. That both restores the digest as desired state in
 `.env` and recreates the service. If you only want to repair desired state
 without recreating, edit `.env` deliberately in the stack editor instead; the
 service then remains **Recreate pending** until an explicit Up or a later digest
-deployment. Failed attempts do not replace the last verified recovery point.
-The panel-owned record is only evidence and protection metadata; hosted
+deployment. If the registry no longer serves that digest, the operation may
+still use the exact protected image already present locally; it never falls
+back to another artifact. Failed attempts do not replace the last verified
+recovery point. The panel-owned record is only evidence and protection metadata; hosted
 applications do not depend on it. CI-triggered digest deployment,
 zero-downtime rollout and multi-service promotion are not implemented.
 

@@ -148,8 +148,10 @@ automatically; the operator reconciles with Docker.
 A rollback is a new explicit deployment of the previous verified digest through
 the same browser path. It is not an automatic reverse and is not exposed as a
 checkbox. That digest remains available because the previous verified image is
-protected before activation; failed or unverified attempts do not replace that
-recovery point. No automatic rollback on a failed healthcheck is added.
+protected before activation; when the registry has retired it, the exact local
+recovery image may be used after its identity is proven, never another artifact.
+Failed or unverified attempts do not replace that recovery point. No automatic
+rollback on a failed healthcheck is added.
 
 ### CI trigger
 

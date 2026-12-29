@@ -457,7 +457,18 @@ export async function runDigestDeploy(deps: DigestDeployRunDependencies): Promis
             timedOut: false,
             truncated: false,
         }));
-    if (pulled.code !== 0 || pulled.timedOut || pulled.terminationUnconfirmed) return pulled;
+    const cleanPullFailure = pulled.code !== 0 && !pulled.timedOut && !pulled.terminationUnconfirmed;
+    if ((pulled.code !== 0 || pulled.timedOut || pulled.terminationUnconfirmed) && !cleanPullFailure) return pulled;
+
+    // A rollback must not depend on the registry still serving a retired
+    // digest: the protected recovery artifact is already local. Use that exact
+    // image only after proving that the immutable reference resolves to the
+    // recorded recovery image ID; never turn a partial or unconfirmed pull
+    // into success.
+    const localRecoveryDigest = target.existingState?.recoveryDigest ?? target.recoveryDigest;
+    const localRecoveryImageId = target.existingState?.recoveryImageId ?? target.recoveryImageId;
+    const mayUseLocalRecovery = cleanPullFailure && deps.digest === localRecoveryDigest;
+    if (pulled.code !== 0 && !mayUseLocalRecovery) return pulled;
 
     const pulledImage = await inspectedImageId(deps.provider, requestedReference);
     if (!pulledImage || !pulledImage.matchesReference) {
@@ -465,6 +476,10 @@ export async function runDigestDeploy(deps: DigestDeployRunDependencies): Promis
             deps,
             "The pulled image could not be resolved to the requested immutable reference; .env was left unchanged.",
         );
+    }
+    if (pulled.code !== 0 && pulledImage.id !== localRecoveryImageId) return pulled;
+    if (pulled.code !== 0) {
+        deps.onOutput("The registry pull failed, but the exact protected recovery image is present locally; using it for this rollback.\n");
     }
     const targetImageId = pulledImage.id;
     deps.record?.({ imageId: targetImageId });
