@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+    IMAGE_CHECK_TIMEOUT_MS,
     ImageCheckBusyError,
     ImageCheckManager,
     ImageCheckRefusedError,
@@ -46,16 +47,24 @@ function dockerRow(value: ImageDetails) {
 }
 
 function providerOf(script: ProviderScript = {}) {
-    const calls = { facts: 0, local: 0, remote: [] as string[] };
+    const calls = {
+        facts: 0,
+        factsTimeouts: [] as Array<number | undefined>,
+        local: 0,
+        localTimeouts: [] as Array<number | undefined>,
+        remote: [] as string[],
+    };
     const provider = {
-        serviceImageFacts: async () => {
+        serviceImageFacts: async (input?: { timeoutMs?: number }) => {
             calls.facts += 1;
+            calls.factsTimeouts.push(input?.timeoutMs);
             return typeof script.facts === "function"
                 ? script.facts()
                 : (script.facts ?? new Map([["app", { image: "app:1", build: false }]]));
         },
-        inspectImages: async () => {
+        inspectImages: async (_refs: string[], options?: { timeoutMs?: number }) => {
             calls.local += 1;
+            calls.localTimeouts.push(options?.timeoutMs);
             const details =
                 typeof script.local === "function" ? script.local() : (script.local ?? [detail({ repoDigests: [`app@${digest("b")}`] })]);
             return ok(JSON.stringify(details.map(dockerRow)));
@@ -505,6 +514,23 @@ describe("ImageCheckManager global inventory", () => {
             "blog/gateway",
             "website/static",
         ]);
+    });
+
+    test("validation rereads receive the remaining shared deadline", async () => {
+        const { provider, calls } = providerOf();
+        const manager = new ImageCheckManager(provider);
+        await manager.start({ stack: "demo", target });
+        expect((await settled(manager, "demo")).discarded).toBe(false);
+        const discovery = globalDiscovery([globalGroup("app:1", [{ stack: "one", service: "app" }], digest("b"))]);
+        await manager.startGlobal({ discover: async () => discovery });
+        expect((await settledGlobal(manager)).discarded).toBe(false);
+        expect(
+            calls.factsTimeouts.every((timeout) => typeof timeout === "number" && timeout > 0 && timeout <= IMAGE_CHECK_TIMEOUT_MS),
+        ).toBe(true);
+        expect(calls.localTimeouts.length).toBeGreaterThanOrEqual(3);
+        expect(
+            calls.localTimeouts.every((timeout) => typeof timeout === "number" && timeout > 0 && timeout <= IMAGE_CHECK_TIMEOUT_MS),
+        ).toBe(true);
     });
 
     test("different tags and registries stay distinct lookups", async () => {

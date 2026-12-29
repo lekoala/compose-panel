@@ -190,7 +190,7 @@ export class ImageCheckManager {
         const globalGeneration = this.globalGeneration;
         let facts: Map<string, ServiceImageFact> | null;
         try {
-            facts = await this.provider.serviceImageFacts(input.target);
+            facts = await this.provider.serviceImageFacts({ ...input.target, timeoutMs: this.timeoutMs });
         } catch {
             facts = null;
         }
@@ -446,7 +446,10 @@ export class ImageCheckManager {
             .map((group) => group.localDigest)
             .filter((entry): entry is Extract<LocalDigestResolution, { kind: "digest" }> => entry?.kind === "digest");
         if (verified.length > 0) {
-            const read = await this.inspectLocal(verified.map((entry) => entry.reference));
+            const read = await this.inspectLocal(
+                verified.map((entry) => entry.reference),
+                { timeoutMs: Math.max(1, Math.floor(deadline - this.now())) },
+            );
             if (read.failure) return false;
             for (const entry of verified) {
                 const current = resolveLocalDigest(findByTag(read.details, entry.reference), entry.reference);
@@ -498,7 +501,7 @@ export class ImageCheckManager {
         startedAt: number;
     }): Promise<void> {
         const deadline = input.startedAt + this.timeoutMs;
-        const local = await this.readLocal(input.tracked);
+        const local = await this.readLocal(input.tracked, deadline);
         // Equivalent spellings of one mutable tag share one local resolution and
         // one registry lookup inside a stack too; every service still gets its
         // own row from the shared verdict.
@@ -519,7 +522,7 @@ export class ImageCheckManager {
         // last await: a mutation that completed in that gap already bumped them,
         // and nothing can interleave between this read and the store below.
         const publish =
-            (await this.stillCurrent(input, local)) &&
+            (await this.stillCurrent(input, local, deadline)) &&
             (this.generations.get(input.stack) ?? 0) === input.generation &&
             this.globalGeneration === input.globalGeneration;
         if (!publish) {
@@ -550,11 +553,14 @@ export class ImageCheckManager {
     }
 
     /** Local digests of every distinct tracked reference, read once before the queries. */
-    private async readLocal(tracked: TrackedImage[]): Promise<Map<string, LocalDigestResolution>> {
+    private async readLocal(tracked: TrackedImage[], deadline: number): Promise<Map<string, LocalDigestResolution>> {
         const resolutions = new Map<string, LocalDigestResolution>();
         if (tracked.length === 0) return resolutions;
         const unique = [...new Map(tracked.map((image) => [normalizeReference(image.reference), image])).values()];
-        const read = await this.inspectLocal(unique.map((image) => image.reference));
+        const read = await this.inspectLocal(
+            unique.map((image) => image.reference),
+            { timeoutMs: Math.max(1, Math.floor(deadline - this.now())) },
+        );
         const byReference = new Map<string, LocalDigestResolution>();
         for (const image of unique) {
             const resolution = read.failure
@@ -566,10 +572,13 @@ export class ImageCheckManager {
         return resolutions;
     }
 
-    private async inspectLocal(refs: string[]): Promise<{ details: ImageDetails[]; failure: RemoteCheckReason | null }> {
+    private async inspectLocal(
+        refs: string[],
+        options: { timeoutMs?: number } = {},
+    ): Promise<{ details: ImageDetails[]; failure: RemoteCheckReason | null }> {
         let result: CommandResult;
         try {
-            result = await this.provider.inspectImages(refs);
+            result = await this.provider.inspectImages(refs, options);
         } catch {
             return { details: [], failure: "unsupported" };
         }
@@ -588,28 +597,35 @@ export class ImageCheckManager {
     private async stillCurrent(
         input: { stack: string; target: ImageCheckTarget; generation: number; globalGeneration: number; signature: string },
         local: Map<string, LocalDigestResolution>,
+        deadline: number,
     ): Promise<boolean> {
         if (this.shuttingDown) return false;
+        if (this.now() >= deadline) return false;
         if ((this.generations.get(input.stack) ?? 0) !== input.generation) return false;
         if (this.globalGeneration !== input.globalGeneration) return false;
         let facts: Map<string, ServiceImageFact> | null;
         try {
-            facts = await this.provider.serviceImageFacts(input.target);
+            facts = await this.provider.serviceImageFacts({ ...input.target, timeoutMs: Math.max(1, Math.floor(deadline - this.now())) });
         } catch {
             return false;
         }
         if (!facts || signatureOf(facts) !== input.signature) return false;
+        if (this.now() >= deadline) return false;
         const verified = [...local.values()].filter(
             (entry): entry is Extract<LocalDigestResolution, { kind: "digest" }> => entry.kind === "digest",
         );
         if (verified.length > 0) {
-            const read = await this.inspectLocal(verified.map((entry) => entry.reference));
+            const read = await this.inspectLocal(
+                verified.map((entry) => entry.reference),
+                { timeoutMs: Math.max(1, Math.floor(deadline - this.now())) },
+            );
             if (read.failure) return false;
             for (const entry of verified) {
                 const current = resolveLocalDigest(findByTag(read.details, entry.reference), entry.reference);
                 if (current.kind !== "digest" || current.digest !== entry.digest) return false;
             }
         }
+        if (this.now() >= deadline) return false;
         return (this.generations.get(input.stack) ?? 0) === input.generation && this.globalGeneration === input.globalGeneration;
     }
 
