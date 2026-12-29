@@ -8,6 +8,12 @@ const MANIFEST_MEDIA_TYPES = new Set([
     "application/vnd.docker.distribution.manifest.v2+json",
 ]);
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
+const FULL_IMAGE_ID = /^(?:sha256:)?[0-9a-f]{64}$/;
+
+/** A full immutable Docker image ID, with or without the `sha256:` prefix. */
+export function isFullImageId(value: string): boolean {
+    return FULL_IMAGE_ID.test(value);
+}
 
 /**
  * Why a tag could not be compared. Registry failures are classified so the

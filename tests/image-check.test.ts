@@ -320,6 +320,7 @@ describe("ImageCheckManager", () => {
             ["built", { image: "app:local", build: true }],
             ["pinned", { image: `app@${digest("a")}`, build: false }],
             ["byid", { image: digest("a"), build: false }],
+            ["bareid", { image: "a".repeat(64), build: false }],
             ["plain", { image: null, build: false }],
         ]);
         const { provider, calls } = providerOf({ facts });
@@ -328,6 +329,7 @@ describe("ImageCheckManager", () => {
         const view = await settled(manager, "demo");
         expect(calls.remote).toEqual([]);
         expect(view.services.map((entry) => [entry.service, entry.verdict.kind])).toEqual([
+            ["bareid", "not-tracked"],
             ["built", "not-tracked"],
             ["byid", "not-tracked"],
             ["pinned", "not-tracked"],

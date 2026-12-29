@@ -2,7 +2,7 @@ import type { CommandResult } from "./docker.ts";
 import type { ComposeProvider, ServiceImageFact } from "./compose-provider.ts";
 import { parseImageInspect, type ImageDetails } from "./compose-state.ts";
 import { findByTag, normalizeReference } from "./updates.ts";
-import { classifyRemoteResult, parseRemoteManifest, resolveLocalDigest } from "./image-check-core.ts";
+import { classifyRemoteResult, isFullImageId, parseRemoteManifest, resolveLocalDigest } from "./image-check-core.ts";
 import type { LocalDigestResolution, RemoteCheckReason, RemoteVerdict } from "./image-check-core.ts";
 import type { InventoryReferenceGroup, UpdatesInventoryDiscovery } from "./features/updates/inventory.ts";
 export {
@@ -27,7 +27,6 @@ export const IMAGE_CHECK_TIMEOUT_MS = 30_000;
 const REMOTE_CONCURRENCY = 4;
 /** A stack with more pullable images than this is refused instead of hammering registries. */
 const MAX_TRACKED_SERVICES = 50;
-const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 const GLOBAL_CHECK_SCOPE = "\0global-image-check";
 
 export interface ServiceRemoteCheck {
@@ -220,7 +219,7 @@ export class ImageCheckManager {
                 untracked.push({ service, reference, verdict: { kind: "not-tracked", reason: "digest-pinned" } });
                 continue;
             }
-            if (IMAGE_ID.test(reference)) {
+            if (isFullImageId(reference)) {
                 untracked.push({ service, reference, verdict: { kind: "not-tracked", reason: "image-id" } });
                 continue;
             }

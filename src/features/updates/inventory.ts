@@ -1,4 +1,5 @@
 import type { ComposeProvider, ServiceImageFact } from "../../compose-provider.ts";
+import { isFullImageId } from "../../image-check-core.ts";
 import { parseComposeImages, parseComposePs, parseContainerImages, parseImageInspect, type ImageDetails } from "../../compose-state.ts";
 import type { LocalDigestResolution, NotTrackedReason, RemoteCheckReason, RemoteVerdict } from "../../image-check-core.ts";
 import { resolveLocalDigest } from "../../image-check-core.ts";
@@ -12,8 +13,6 @@ export const UPDATE_INVENTORY_MAX_SERVICES = 200;
 export const UPDATE_INVENTORY_MAX_REFERENCES = 100;
 /** Local discovery is bounded independently of the number of stacks. */
 export const UPDATE_INVENTORY_DISCOVERY_TIMEOUT_MS = 15_000;
-
-const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 
 export type InventoryDeploymentState = "not-deployed" | "not-running" | "up-to-date" | "update-ready" | "unknown";
 
@@ -109,7 +108,7 @@ export function trackedImageReason(fact: ServiceImageFact): NotTrackedReason | n
     if (fact.build) return "build";
     if (!fact.image) return "no-image";
     if (fact.image.includes("@")) return "digest-pinned";
-    if (IMAGE_ID.test(fact.image)) return "image-id";
+    if (isFullImageId(fact.image)) return "image-id";
     return null;
 }
 
@@ -164,7 +163,7 @@ async function loadRunningFacts(
             // bare image ID after a tag moves. The container still carries the
             // reference it was created with, exactly like the stack-scoped
             // update detection recovers it.
-            if (!service.image || IMAGE_ID.test(service.image)) recoverable.set(service.name, service.container);
+            if (!service.image || isFullImageId(service.image)) recoverable.set(service.name, service.container);
         }
         if (recoverable.size > 0) {
             // The two project reads may have consumed most of the budget;
@@ -228,7 +227,7 @@ function deploymentOf(use: PendingUse, localImageId: string | null): InventorySe
     // its image IDs are compared.
     else if (
         !use.runningReference ||
-        IMAGE_ID.test(use.runningReference) ||
+        isFullImageId(use.runningReference) ||
         normalizeReference(use.runningReference) !== normalizeReference(use.reference)
     )
         deployment = "unknown";

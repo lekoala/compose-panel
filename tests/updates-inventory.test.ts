@@ -152,10 +152,12 @@ describe("cross-stack update inventory discovery", () => {
                 { stack: "alpha", service: "built", image: "local/built:latest", build: true, runningImageId: sha("a") },
                 { stack: "alpha", service: "missing", image: null, runningImageId: sha("a") },
                 { stack: "alpha", service: "byid", image: sha("f"), runningImageId: sha("a") },
+                { stack: "alpha", service: "bareid", image: "f".repeat(64), runningImageId: sha("a") },
             ]);
             const inventory = await discoverUpdatesInventory(root, provider);
             expect(inventory.groups).toEqual([]);
             expect(inventory.excluded.map((entry) => [entry.service, entry.reason])).toEqual([
+                ["bareid", "image-id"],
                 ["built", "build"],
                 ["byid", "image-id"],
                 ["missing", "no-image"],
