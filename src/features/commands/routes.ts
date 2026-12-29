@@ -251,6 +251,12 @@ export function createCommandRoutes(deps: CommandRoutesDependencies): CommandRou
                 }),
             };
         }
+        const pending = await deps.refusePendingDeploy(request, stack, session.csrf, "command");
+        if (pending) return { ok: false, response: pending };
+        // These synchronous checks are deliberately last: after them the caller
+        // starts the operation without another await, so a shutdown or a
+        // self-update cannot slip in during the asynchronous admission checks.
+        if (!deps.isSessionActive(session.id)) return { ok: false, response: deps.sessionEnded() };
         if (deps.isShuttingDown()) {
             return {
                 ok: false,
@@ -282,9 +288,6 @@ export function createCommandRoutes(deps: CommandRoutesDependencies): CommandRou
                 }),
             };
         }
-        const pending = await deps.refusePendingDeploy(request, stack, session.csrf, "command");
-        if (pending) return { ok: false, response: pending };
-        if (!deps.isSessionActive(session.id)) return { ok: false, response: deps.sessionEnded() };
         return { ok: true, target: resolved.target };
     }
 
