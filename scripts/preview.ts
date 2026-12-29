@@ -545,12 +545,13 @@ const runner: DockerRunner = async (args, options) => {
                 const seed = pseudo(name, 7);
                 const cpu = (seed % 900) / 10;
                 const used = (20 + (seed % 880)) * 1024 ** 2;
+                const containerId = serviceContainerId(project, service.name);
                 lines.push(
                     JSON.stringify({
                         // Like `docker stats --no-trunc`: "Container" is the full ID.
-                        Container: service.imageId.replace("sha256:", ""),
+                        Container: containerId,
                         Name: name,
-                        ID: service.imageId.replace("sha256:", ""),
+                        ID: containerId,
                         CPUPerc: `${cpu.toFixed(2)}%`,
                         MemUsage: `${humanBytes(used)} / ${humanBytes(limit)}`,
                         MemPerc: `${((used / limit) * 100).toFixed(2)}%`,
