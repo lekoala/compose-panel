@@ -49,6 +49,25 @@ function detailOf(result: CommandResult): string {
     return `exit code ${result.code}`;
 }
 
+function utf8Bytes(text: string): number {
+    return Buffer.byteLength(text, "utf8");
+}
+
+function sliceUtf8(text: string, maxBytes: number): string {
+    const bytes = Buffer.from(text, "utf8");
+    if (bytes.byteLength <= maxBytes) return text;
+    let end = maxBytes;
+    while (end > 0 && end < bytes.byteLength && (bytes[end]! & 0xc0) === 0x80) end -= 1;
+    return new TextDecoder().decode(bytes.subarray(0, end));
+}
+
+function perCommandOutputBudget(maxBytes: number, commandCount: number): number {
+    // Reserve one fifth of the operation retention cap for step state lines.
+    // Raw output shares the rest equally, so one verbose command cannot crowd
+    // out the outcome of later commands in the same retained operation view.
+    return Math.max(0, Math.floor((maxBytes * 4) / 5 / Math.max(1, commandCount)));
+}
+
 /**
  * Execute one already validated argv sequence in order against one pinned
  * container. This module owns no routing, locking or history; the caller holds
@@ -102,10 +121,26 @@ export async function runCommandSequence(options: CommandSequenceRunOptions): Pr
         }
 
         options.onOutput(line(`→ Command ${step.index}/${total} running`));
+        const outputBudget = perCommandOutputBudget(options.maxBytes, total);
+        let outputBytes = 0;
+        let outputTruncated = false;
         let streamed = false;
         const stepOutput = (chunk: string) => {
             streamed = true;
-            options.onOutput(chunk);
+            if (!chunk) return;
+            const remaining = Math.max(0, outputBudget - outputBytes);
+            const chunkBytes = utf8Bytes(chunk);
+            if (remaining > 0) {
+                const part = sliceUtf8(chunk, remaining);
+                if (part) {
+                    options.onOutput(part);
+                    outputBytes += utf8Bytes(part);
+                }
+            }
+            if (chunkBytes > remaining && !outputTruncated) {
+                outputTruncated = true;
+                options.onOutput(line(`\n… Command ${step.index}/${total} output truncated after ${outputBudget} bytes.`));
+            }
         };
         let result: CommandResult;
         try {

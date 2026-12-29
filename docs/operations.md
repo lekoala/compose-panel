@@ -346,9 +346,10 @@ With the separate `COMPOSE_PANEL_COMMAND_HISTORY_ENABLED=true`, the form shows
 **Remember commands**. Remembered arguments are stored in plain text under
 `<stacksRoot>/.compose-panel/commands/history.json`; output is never stored.
 Do not put passwords, tokens or other secrets in command arguments. Entries can
-be recalled into the editor, copied, deleted individually or cleared. Recall
-never executes by itself, and the target container is verified fresh on every
-execution. A row left running by a restart is shown as interrupted/unknown and
+be recalled into the editor, copied, deleted individually or cleared globally
+after an explicit confirmation. Recall never executes by itself, and the target
+container is verified fresh on every execution. A row left running by a restart
+is shown as interrupted/unknown and
 is never resumed.
 
 The activity log records the actor, stack, service, command count and outcome,

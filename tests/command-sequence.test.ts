@@ -103,6 +103,20 @@ describe("command sequence", () => {
         expect(calls[0]?.argv).toEqual(["echo"]);
     });
 
+    test("verbose output is truncated per command instead of crowding out outcomes", async () => {
+        const large = "x".repeat(3000);
+        const { outcome, output } = await run({
+            results: async (target) => {
+                target.onOutput?.(large);
+                return ok;
+            },
+        });
+        expect(outcome.overall).toBe("succeeded");
+        expect(output).toContain("✓ Command 2/2 succeeded");
+        expect(output).toContain("output truncated");
+        expect(Buffer.byteLength(output, "utf8")).toBeLessThan(4096);
+    });
+
     test("the total sequence deadline prevents later commands", async () => {
         let current = 0;
         let checks = 0;

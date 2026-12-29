@@ -43,7 +43,7 @@ docker exec <verified-container-id> <program> <arguments>
 
 The Docker executable is fixed, arguments are an explicit array, stdin is ignored, no TTY is allocated, output is capped, and each command has a timeout. The browser supplies only the in-container program and arguments. The container default user and working directory are used.
 
-The target is revalidated under the per-stack lock before execution. If the container changed between page resolution and lock acquisition, the run is refused rather than switched to the replacement. The Compose service and pinned container are resolved again before later commands; if the service mapping changes, the container disappears or it stops, the sequence stops and reports the established facts.
+The rendered form carries the reviewed immutable container ID. If recreation changed the service after the page was rendered, the submission is refused before admission rather than pinned to the replacement. The same ID is revalidated under the per-stack lock before execution. The Compose service and pinned container are resolved again before later commands; if the service mapping changes, the container disappears or it stops, the sequence stops and reports the established facts.
 
 ### Sequential execution and outcome
 
@@ -51,7 +51,7 @@ The whole sequence is parsed and validated before anything starts. It then runs 
 
 The initial implementation always stops on the first failure or unknown outcome. Each step is shown as pending, running, succeeded, failed, unknown or skipped, with an exit code when one is established. Output is streamed through the existing operation view as plain text and remains bounded. Partial success is never reported as total success. A Docker CLI timeout or unconfirmed termination is unknown because it does not prove what the in-container process did afterward.
 
-The per-command timeout defaults to five minutes and the whole sequence to fifteen minutes. Both can be configured with positive `COMPOSE_PANEL_COMMAND_TIMEOUT_MS` and `COMPOSE_PANEL_COMMAND_SEQUENCE_TIMEOUT_MS` values. Retained operation output remains bounded by the existing Docker output cap.
+The per-command timeout defaults to five minutes and the whole sequence to fifteen minutes. Both can be configured with positive `COMPOSE_PANEL_COMMAND_TIMEOUT_MS` and `COMPOSE_PANEL_COMMAND_SEQUENCE_TIMEOUT_MS` values. Captured output remains bounded by the existing Docker output cap. Within the retained operation view, each command receives an equal share of at most four fifths of that cap; the remaining share is reserved for step states and final outcomes so verbose output cannot hide which later commands ran.
 
 ### Coordination and admission
 
@@ -69,7 +69,7 @@ An entry records a stable random ID, timestamps, stack and project identity, ser
 
 Entries can be recalled into the editor, copied, individually deleted, or cleared entirely. Recall never executes anything; the administrator can edit the text and must explicitly submit it. The service and container target are resolved and validated fresh on every execution. Missing or changed targets are never replaced by inference.
 
-Deletion and clearing are authenticated, CSRF-protected POST operations. They affect only history, never audit.
+Deletion and clearing are authenticated, CSRF-protected POST operations. Clearing uses a native two-step confirmation which discloses that it applies to remembered commands in every stack. They affect only history, never audit.
 
 ### Audit distinction
 
