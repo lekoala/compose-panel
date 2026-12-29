@@ -24,6 +24,7 @@ import {
 } from "./digest-deploy-state.ts";
 import { anchorDir, backupFile, ensureBackupDir, ensureManagedDir, randomSuffix, readFileSafe, writeFileAtomic } from "./fs-safe.ts";
 import { ENV_FILENAME } from "./stacks.ts";
+import { digestReferenceMatches } from "./image-reference.ts";
 import type { ProjectContext } from "./status.ts";
 
 /**
@@ -199,10 +200,10 @@ async function inspectedImageId(
         if (images.length !== 1) return null;
         const id = canonicalImageId(images[0]!.id);
         if (!id) return null;
-        return {
-            id,
-            matchesReference: images[0]!.repoDigests.includes(reference) || images[0]!.descriptor?.digest === reference.split("@")[1],
-        };
+        const digest = reference.split("@")[1];
+        const matchesReference =
+            images[0]!.repoDigests.some((entry) => digestReferenceMatches(entry, reference)) || images[0]!.descriptor?.digest === digest;
+        return { id, matchesReference };
     } catch {
         return null;
     }
