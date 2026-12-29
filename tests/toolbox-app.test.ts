@@ -206,6 +206,10 @@ async function harness(options: { audit?: boolean } = {}): Promise<Harness> {
         toolboxMaxManifestBytes: 262_144,
         toolboxMaxActions: 50,
         toolboxMaxTimeoutMs: 900_000,
+        commandExecEnabled: false,
+        commandHistoryEnabled: false,
+        commandPerCommandTimeoutMs: 300_000,
+        commandSequenceTimeoutMs: 900_000,
     };
     const runner: DockerRunner = async () => ok;
     const app = createApp({ config, stacksRoot: root, runner, provider, inspector, actionRunner });

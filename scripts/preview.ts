@@ -14,6 +14,7 @@
  */
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { createApp } from "../src/app.ts";
 import { createComposeProvider } from "../src/compose-provider.ts";
@@ -93,6 +94,59 @@ for (const [name, compose] of Object.entries(DEMO)) {
     if (name === "db") await writeFile(join(dir, ".env"), "POSTGRES_PASSWORD=change-me\n");
 }
 const stacksRoot = await resolveRoot(stacksDir);
+
+// Existing remembered sequences demonstrate recall, copy, per-command outcomes
+// and the failed/skipped distinction before the first preview execution.
+const previewHistoryFile = join(stacksRoot, ".compose-panel", "commands", "history.json");
+if (!existsSync(previewHistoryFile)) {
+    await mkdir(dirname(previewHistoryFile), { recursive: true, mode: 0o700 });
+    const stamp = "2026-10-12T08:30:00.000Z";
+    await writeFile(
+        previewHistoryFile,
+        `${JSON.stringify(
+            {
+                version: 1,
+                entries: [
+                    {
+                        id: "aaaaaaaaaaaaaaaaaa",
+                        createdAt: stamp,
+                        updatedAt: stamp,
+                        stack: "web",
+                        project: "web",
+                        service: "app",
+                        commands: [
+                            ["echo", "first"],
+                            ["fail", "stop-here"],
+                            ["echo", "never-runs"],
+                        ],
+                        operationId: null,
+                        steps: [
+                            { state: "succeeded", exitCode: 0 },
+                            { state: "failed", exitCode: 1 },
+                            { state: "skipped", exitCode: null },
+                        ],
+                        overall: "failed",
+                    },
+                    {
+                        id: "bbbbbbbbbbbbbbbbbb",
+                        createdAt: "2026-10-11T08:30:00.000Z",
+                        updatedAt: "2026-10-11T08:30:00.000Z",
+                        stack: "web",
+                        project: "web",
+                        service: "app",
+                        commands: [["echo", "hello from history"]],
+                        operationId: null,
+                        steps: [{ state: "succeeded", exitCode: 0 }],
+                        overall: "succeeded",
+                    },
+                ],
+            },
+            null,
+            2,
+        )}\n`,
+        { mode: 0o600 },
+    );
+}
 
 // ---- Simulated Docker -------------------------------------------------------
 // A tiny model of the engine: images (with OCI labels), local tags, newer tags
@@ -375,6 +429,10 @@ function containerNameOf(project: string, service: string): string {
     return `${project}-${service}-1`;
 }
 
+function serviceContainerId(project: string, service: string): string {
+    return createHash("sha256").update(`preview:${project}:${service}`).digest("hex");
+}
+
 /** Deterministic pseudo-value so the simulated stats are stable across reloads. */
 function pseudo(text: string, salt: number): number {
     let hash = salt >>> 0;
@@ -419,6 +477,27 @@ async function stream(options: RunOptions | undefined, lines: string[]): Promise
 }
 
 const runner: DockerRunner = async (args, options) => {
+    if (args[0] === "exec") {
+        const id = args[1] ?? "";
+        const argv = args.slice(2);
+        let found: Service | null = null;
+        for (const [project, services] of projects) {
+            found = services.find((service) => serviceContainerId(project, service.name) === id) ?? null;
+            if (found) break;
+        }
+        if (!found || found.state !== "running") return fail(`Error response from daemon: container ${id} is not running (simulated)`);
+        const label = argv.join(" ");
+        await stream(options, [`simulated exec in ${found.name}: ${label}`]);
+        if (argv[0] === "fail")
+            return {
+                code: 1,
+                stdout: `simulated exec in ${found.name}: ${label}\n`,
+                stderr: "simulated failure\n",
+                timedOut: false,
+                truncated: false,
+            };
+        return ok(`simulated exec in ${found.name}: ${label}\n`);
+    }
     if (args[0] === "image" && args[1] === "inspect") {
         const refs = args.slice(args.indexOf("--") + 1);
         const found = refs.map(inspect).filter(Boolean);
@@ -519,7 +598,7 @@ const runner: DockerRunner = async (args, options) => {
             for (const service of services) {
                 const running = service.state === "running";
                 const fields = [
-                    service.imageId.replace("sha256:", ""),
+                    serviceContainerId(project, service.name),
                     containerNameOf(project, service.name),
                     service.image,
                     service.state,
@@ -549,7 +628,7 @@ const runner: DockerRunner = async (args, options) => {
         }
         if (other) return ok(JSON.stringify([otherInspect(other)]));
         for (const [project, services] of projects) {
-            const service = services.find((item) => item.imageId.replace("sha256:", "") === id);
+            const service = services.find((item) => serviceContainerId(project, item.name) === id);
             if (!service) continue;
             return ok(
                 JSON.stringify([
@@ -594,8 +673,14 @@ const runner: DockerRunner = async (args, options) => {
         );
     }
     if (args.includes("ps")) {
+        const services = projects.get(project) ?? [];
+        if (args.includes("-q")) {
+            const serviceFilter = args[args.length - 1];
+            const running = services.filter((service) => service.state === "running" && (!serviceFilter || service.name === serviceFilter));
+            return ok(running.map((service) => serviceContainerId(project, service.name)).join("\n"));
+        }
         return ok(
-            (projects.get(project) ?? [])
+            services
                 .map((service) =>
                     JSON.stringify({
                         Service: service.name,
@@ -627,6 +712,7 @@ const runner: DockerRunner = async (args, options) => {
         // full interpolation and YAML syntax in production.
         const source = await readFile(composeFile, "utf8");
         const explicitName = /^name:\s*["']?([a-z0-9][a-z0-9_-]*)["']?\s*$/m.exec(source)?.[1];
+        if (args.includes("--services")) return ok(`${services.map((service) => service.name).join("\n")}\n`);
         return args.includes("--quiet")
             ? ok()
             : ok(
@@ -746,6 +832,8 @@ const config = loadConfig({
     COMPOSE_PANEL_ADMIN_USER: "admin",
     COMPOSE_PANEL_ADMIN_PASSWORD_HASH: await Bun.password.hash(PASSWORD, { algorithm: "argon2id" }),
     COMPOSE_PANEL_DATABASE_EXPLORER_URL: process.env.COMPOSE_PANEL_DATABASE_EXPLORER_URL || "https://db.example.com",
+    COMPOSE_PANEL_COMMAND_EXEC_ENABLED: process.env.COMPOSE_PANEL_COMMAND_EXEC_ENABLED || "true",
+    COMPOSE_PANEL_COMMAND_HISTORY_ENABLED: process.env.COMPOSE_PANEL_COMMAND_HISTORY_ENABLED || "true",
 });
 const app = createApp({ config, stacksRoot, provider, runner });
 const server = Bun.serve({ hostname: "127.0.0.1", port: config.port, fetch: (request) => app.fetch(request) });

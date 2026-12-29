@@ -311,6 +311,50 @@ raised. The panel passes `--no-interaction`, so a prompt such as "Continue as
 root?" never blocks the action. See
 [ADR 0026](adr/0026-application-toolbox.md).
 
+
+## Advanced service commands
+
+With `COMPOSE_PANEL_COMMAND_EXEC_ENABLED=true`, a running single-container
+service shows **Execute command…** in the Services table. This is an operational
+escape hatch for application-specific maintenance, not a terminal and not a
+replacement for declared App actions.
+
+Enter one non-interactive command per line, for example:
+
+```text
+php bin/console cache:clear
+php bin/console app:message "Hello world"
+```
+
+Whitespace separates arguments. Use single or double quotes around arguments
+containing spaces or shell metacharacters; a backslash escapes the next
+character outside single quotes. The panel parses each line into an argument
+array and runs it with `docker exec` in the verified container. It never passes
+the textarea to a host shell. Unquoted pipes, redirection, `&&`/`||`, command
+separators, variables, command substitution, globbing and background operators
+are rejected rather than interpreted. Multiline scripts, interactive input,
+replicas, a custom user and a custom working directory are outside this first
+implementation.
+
+Commands run in order and always stop at the first failure or unknown outcome.
+Each line is shown as pending, running, succeeded, failed, unknown or skipped.
+The operation keeps running if you close the browser, but it is never replayed
+after a panel crash. A timeout is unknown because the work inside the container
+may continue; inspect the container before retrying.
+
+With the separate `COMPOSE_PANEL_COMMAND_HISTORY_ENABLED=true`, the form shows
+**Remember commands**. Remembered arguments are stored in plain text under
+`<stacksRoot>/.compose-panel/commands/history.json`; output is never stored.
+Do not put passwords, tokens or other secrets in command arguments. Entries can
+be recalled into the editor, copied, deleted individually or cleared. Recall
+never executes by itself, and the target container is verified fresh on every
+execution. A row left running by a restart is shown as interrupted/unknown and
+is never resumed.
+
+The activity log records the actor, stack, service, command count and outcome,
+not arbitrary command arguments or output. Deleting history does not delete
+that audit record. See [ADR 0071](adr/0071-service-command-sequences.md).
+
 ## Service rollout
 
 With `COMPOSE_PANEL_ROLLOUT_ENABLED=true`, a service that declares

@@ -2,6 +2,8 @@
 
 Status: accepted
 
+Amended by [ADR 0071](0071-service-command-sequences.md): the same fixed `docker exec` boundary may also execute explicitly validated ad-hoc argv when that separate opt-in feature is enabled.
+
 ## Context
 
 [ADR 0026](0026-application-toolbox.md) launches every application action

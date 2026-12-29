@@ -529,6 +529,7 @@ export function servicesSection(
     rolloutServices: string[] = [],
     remoteCheck?: RemoteCheckOptions,
     digestDeployServices: Record<string, { valid: boolean; reason: string | null }> = {},
+    commandExecEnabled = false,
 ): SafeHtml {
     const check = actions && remoteCheck ? remoteCheckCard(actions, remoteCheck) : "";
     let content: SafeHtml;
@@ -540,7 +541,7 @@ export function servicesSection(
         const rows = h`${services.map((service) => {
             const rollout = rolloutServices.includes(service.name) && service.state.toLowerCase() === "running";
             const deploy = digestDeployServices[service.name];
-            const cell = scoped ? h`<td>${serviceActions(actions, service, rollout, deploy)}</td>` : "";
+            const cell = scoped ? h`<td>${serviceActions(actions, service, rollout, deploy, commandExecEnabled)}</td>` : "";
             const pending =
                 scoped && recreatePending.includes(service.name)
                     ? h`<div class="update" data-recreate-pending><span class="state state-update">Recreate pending</span>${infoTip("Up recreates this service with the current Compose file and .env. Restart keeps the existing container as it is.")}</div>`
@@ -564,6 +565,7 @@ function serviceActions(
     service: ComposeService,
     rollout: boolean,
     deploy?: { valid: boolean; reason: string | null },
+    commandExecEnabled = false,
 ): SafeHtml {
     const buttons = h`${(["pull", "restart", "up"] as const).map((action) => {
         const label = action === "pull" ? "Pull" : action === "restart" ? "Restart" : "Up";
@@ -578,7 +580,11 @@ function serviceActions(
         deploy && (service.state.toLowerCase() === "running" || !deploy.valid) && !actions.busy
             ? h`<a class="btn btn-quiet" href="/stacks/${encodeURIComponent(actions.name)}/deploy-image?service=${encodeURIComponent(service.name)}"${deploy.valid ? "" : h` title="${deploy.reason ?? "The digest deployment declaration is invalid."}"`}>Deploy image…</a>`
             : "";
-    return h`<div class="row-actions">${buttons}${rolloutLink}${deployLink}</div>`;
+    const commandLink =
+        commandExecEnabled && service.state.toLowerCase() === "running" && !actions.busy
+            ? h`<a class="btn btn-quiet" href="/stacks/${encodeURIComponent(actions.name)}/commands/${encodeURIComponent(service.name)}" title="Run explicit non-interactive commands inside this service container">Execute command…</a>`
+            : "";
+    return h`<div class="row-actions">${buttons}${rolloutLink}${deployLink}${commandLink}</div>`;
 }
 
 const OPERATIONS: { action: OperationAction; label: string; help: string; style: string; needsDeployment: boolean }[] = [

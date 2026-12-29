@@ -34,6 +34,10 @@ export interface OperationView {
     imageId?: string;
     /** Catalog revision revalidated under the lock, for the audit record. */
     revision?: string;
+    /** Authenticated administrator who started a command sequence, for its audit record. */
+    actor?: string;
+    /** Number of commands in an ad-hoc command sequence; arguments are never stored here. */
+    commandCount?: number;
     status: OperationStatus;
     startedAt: number;
     endedAt: number | null;
@@ -129,6 +133,11 @@ export class OperationManager {
         return this.tasks.size;
     }
 
+    /** Live operation ids, used to distinguish a running history row from an interrupted one. */
+    activeOperationIds(): Set<string> {
+        return new Set([...this.last.values()].filter((operation) => operation.status === "running").map((operation) => operation.id));
+    }
+
     start(input: { stack: string; action: OperationAction; target: ComposeTarget }): OperationView {
         const { operation, release } = this.begin({
             stack: input.stack,
@@ -144,6 +153,39 @@ export class OperationManager {
             maxBytes: this.options.maxBytes,
         };
         const task = this.execute(operation, input.action, target, release);
+        this.tasks.add(task);
+        void task.finally(() => this.tasks.delete(task));
+        return operation;
+    }
+
+    /**
+     * Run one explicitly enabled ad-hoc command sequence. The caller's closure
+     * revalidates and pins the exact container under the same stack lock and
+     * conservative unknown semantics as a declared application action.
+     */
+    startCommand(input: {
+        stack: string;
+        service: string;
+        actor: string;
+        commandCount: number;
+        project?: string;
+        run: (context: {
+            onOutput: (chunk: string) => void;
+            record: (detail: { containerId?: string; imageId?: string; revision?: string }) => void;
+            /** Live ID of this in-memory operation; never a durable replay token. */
+            operationId: string;
+        }) => Promise<AppActionOutcome>;
+    }): OperationView {
+        const { operation, release } = this.begin({
+            stack: input.stack,
+            action: "command",
+            label: "Execute commands",
+            service: input.service,
+            project: input.project,
+        });
+        operation.actor = input.actor;
+        operation.commandCount = input.commandCount;
+        const task = this.executeApp(operation, input.run, release, input.project);
         this.tasks.add(task);
         void task.finally(() => this.tasks.delete(task));
         return operation;
@@ -552,6 +594,7 @@ export class OperationManager {
         run: (context: {
             onOutput: (chunk: string) => void;
             record: (detail: { containerId?: string; imageId?: string; revision?: string }) => void;
+            operationId: string;
         }) => Promise<AppActionOutcome>,
         release: () => void,
         project: string | undefined,
@@ -582,7 +625,7 @@ export class OperationManager {
                     return;
                 }
             }
-            const outcome = await run({ onOutput, record });
+            const outcome = await run({ onOutput, record, operationId: operation.id });
             if ("refused" in outcome) {
                 // Nothing ran: the locked revalidation found a changed declaration.
                 // Append while still "running" (no final notification yet), then set

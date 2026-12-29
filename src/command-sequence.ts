@@ -1,0 +1,179 @@
+import type { ActionRunner } from "./action-runner.ts";
+import type { CommandResult } from "./docker.ts";
+import { formatCommandArgv } from "./command-parser.ts";
+
+export type CommandStepState = "succeeded" | "failed" | "unknown" | "skipped";
+export type CommandSequenceOverall = "succeeded" | "failed" | "unknown";
+
+export interface CommandStepOutcome {
+    /** One-based position in the administrator's original sequence. */
+    index: number;
+    argv: string[];
+    state: CommandStepState;
+    exitCode: number | null;
+    detail: string | null;
+}
+
+export interface CommandSequenceOutcome {
+    steps: CommandStepOutcome[];
+    overall: CommandSequenceOverall;
+    /**
+     * The final command result when one command established it. Null when the
+     * sequence itself became unknown before a command could establish one.
+     */
+    result: CommandResult | null;
+    /** Infrastructure/deadline fact behind an unknown overall state. */
+    unknown: string | null;
+}
+
+export interface CommandSequenceRunOptions {
+    containerId: string;
+    commands: string[][];
+    actionRunner: ActionRunner;
+    /** Null when the pinned container is still present and running. */
+    validateContainer: () => Promise<string | null>;
+    perCommandTimeoutMs: number;
+    totalTimeoutMs: number;
+    maxBytes: number;
+    onOutput: (chunk: string) => void;
+    now?: () => number;
+}
+
+function line(text: string): string {
+    return `${text}\n`;
+}
+
+function detailOf(result: CommandResult): string {
+    if (result.terminationUnconfirmed) return "termination unconfirmed";
+    if (result.timedOut) return "timeout";
+    return `exit code ${result.code}`;
+}
+
+/**
+ * Execute one already validated argv sequence in order against one pinned
+ * container. This module owns no routing, locking or history; the caller holds
+ * the stack lock and decides how the aggregate outcome is published. It never
+ * retries, never switches containers and always stops after the first failure
+ * or unknown step.
+ */
+export async function runCommandSequence(options: CommandSequenceRunOptions): Promise<CommandSequenceOutcome> {
+    const now = options.now ?? Date.now;
+    const deadline = now() + options.totalTimeoutMs;
+    const steps: CommandStepOutcome[] = options.commands.map((argv, index) => ({
+        index: index + 1,
+        argv,
+        state: "skipped",
+        exitCode: null,
+        detail: "not executed",
+    }));
+    const total = options.commands.length;
+    options.onOutput(line(`Command sequence: ${total} command${total === 1 ? "" : "s"}, sequential execution, stop at the first failure.`));
+    for (const step of steps) options.onOutput(line(`– Command ${step.index}/${total} pending: ${formatCommandArgv(step.argv)}`));
+
+    let finalResult: CommandResult | null = null;
+    let lastSuccess: CommandResult | null = null;
+    let overall: CommandSequenceOverall = "succeeded";
+    let unknown: string | null = null;
+    let stop = false;
+
+    for (const step of steps) {
+        let remaining = Math.floor(deadline - now());
+        if (remaining <= 0) {
+            overall = "unknown";
+            unknown = "The sequence reached its total time limit before the next command could start.";
+            break;
+        }
+        let identityProblem: string | null;
+        try {
+            identityProblem = await options.validateContainer();
+        } catch (error) {
+            identityProblem = error instanceof Error ? error.message : "The pinned container could not be verified.";
+        }
+        if (identityProblem) {
+            overall = "unknown";
+            unknown = identityProblem;
+            break;
+        }
+        remaining = Math.floor(deadline - now());
+        if (remaining <= 0) {
+            overall = "unknown";
+            unknown = "The sequence reached its total time limit before the next command could start.";
+            break;
+        }
+
+        options.onOutput(line(`→ Command ${step.index}/${total} running`));
+        let streamed = false;
+        const stepOutput = (chunk: string) => {
+            streamed = true;
+            options.onOutput(chunk);
+        };
+        let result: CommandResult;
+        try {
+            result = await options.actionRunner.exec({
+                id: options.containerId,
+                argv: step.argv,
+                timeoutMs: Math.min(options.perCommandTimeoutMs, remaining),
+                maxBytes: options.maxBytes,
+                onOutput: stepOutput,
+            });
+        } catch (error) {
+            step.state = "unknown";
+            step.detail = error instanceof Error ? error.message : "execution failed before Docker returned a result";
+            options.onOutput(line(`? Command ${step.index}/${total} outcome unknown (${step.detail})`));
+            overall = "unknown";
+            unknown = step.detail;
+            stop = true;
+            break;
+        }
+
+        if (!streamed) {
+            const captured = [result.stdout, result.stderr].filter((text) => text.length > 0).join("\n");
+            if (captured) stepOutput(captured.endsWith("\n") ? captured : `${captured}\n`);
+        }
+        step.exitCode = result.timedOut || result.terminationUnconfirmed ? null : result.code;
+        if (result.timedOut || result.terminationUnconfirmed) {
+            step.state = "unknown";
+            step.detail = detailOf(result);
+            options.onOutput(line(`? Command ${step.index}/${total} outcome unknown (${step.detail})`));
+            finalResult = result;
+            overall = "unknown";
+            stop = true;
+            break;
+        }
+        if (result.code !== 0) {
+            step.state = "failed";
+            step.detail = `exit code ${result.code}`;
+            options.onOutput(line(`✕ Command ${step.index}/${total} failed (exit code ${result.code})`));
+            finalResult = result;
+            overall = "failed";
+            stop = true;
+            break;
+        }
+        step.state = "succeeded";
+        step.detail = "exit code 0";
+        lastSuccess = result;
+        options.onOutput(line(`✓ Command ${step.index}/${total} succeeded (exit code 0)`));
+    }
+
+    if (!stop && overall === "succeeded") {
+        for (const step of steps) {
+            if (step.state === "skipped") {
+                overall = "unknown";
+                unknown = "The sequence ended before every command could be evaluated.";
+                break;
+            }
+        }
+    }
+    if (overall === "succeeded") finalResult = lastSuccess;
+    if (overall !== "succeeded") {
+        for (const step of steps) {
+            if (step.state === "skipped") options.onOutput(line(`– Command ${step.index}/${total} skipped`));
+        }
+        const message =
+            overall === "failed" ? "The sequence stopped at the first failed command." : (unknown ?? "The sequence outcome is unknown.");
+        options.onOutput(line(message));
+    } else {
+        options.onOutput(line("The command sequence completed successfully."));
+    }
+    return { steps, overall, result: finalResult, unknown };
+}
