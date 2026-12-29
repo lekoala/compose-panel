@@ -30,8 +30,12 @@ export interface CommandSequenceRunOptions {
     containerId: string;
     commands: string[][];
     actionRunner: ActionRunner;
-    /** Null when the pinned container is still present and running. */
-    validateContainer: () => Promise<string | null>;
+    /**
+     * Null when the pinned container is still present and running. The
+     * argument is the remaining sequence budget in milliseconds: validation
+     * reads must use it rather than restarting several full Docker timeouts.
+     */
+    validateContainer: (remainingMs: number) => Promise<string | null>;
     perCommandTimeoutMs: number;
     totalTimeoutMs: number;
     maxBytes: number;
@@ -104,7 +108,7 @@ export async function runCommandSequence(options: CommandSequenceRunOptions): Pr
         }
         let identityProblem: string | null;
         try {
-            identityProblem = await options.validateContainer();
+            identityProblem = await options.validateContainer(remaining);
         } catch (error) {
             identityProblem = error instanceof Error ? error.message : "The pinned container could not be verified.";
         }

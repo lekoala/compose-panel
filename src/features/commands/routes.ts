@@ -96,9 +96,9 @@ function redirectTo(path: string): Response {
 }
 
 /** Read the exact inspect facts used by the command boundary. */
-async function inspectRuntime(inspector: ContainerInspector, id: string): Promise<ContainerRuntime | null> {
+async function inspectRuntime(inspector: ContainerInspector, id: string, timeoutMs?: number): Promise<ContainerRuntime | null> {
     try {
-        const result = await inspector.inspect(id);
+        const result = await inspector.inspect(id, timeoutMs === undefined ? undefined : { timeoutMs });
         if (result.code !== 0 || result.timedOut || result.truncated) return null;
         return parseRuntime(result.stdout);
     } catch {
@@ -109,9 +109,28 @@ async function inspectRuntime(inspector: ContainerInspector, id: string): Promis
 export function createCommandRoutes(deps: CommandRoutesDependencies): CommandRoutes {
     const maxCommands = deps.maxCommands ?? COMMAND_SEQUENCE_MAX_COMMANDS;
 
-    async function resolveTarget(stack: string, service: string, expectedContainerId?: string): Promise<ResolveResult> {
+    async function resolveTarget(
+        stack: string,
+        service: string,
+        expectedContainerId?: string,
+        deadlineMs?: number,
+    ): Promise<ResolveResult> {
         if (!isComposeServiceName(service)) return { ok: false, message: "This service name is not valid.", status: 400 };
-        const context = await resolveProjectContext(deps.stacksRoot, stack, deps.provider, false);
+        const remainingMs = (): number | undefined => (deadlineMs === undefined ? undefined : Math.floor(deadlineMs - Date.now()));
+        const expired = (): boolean => remainingMs() !== undefined && remainingMs()! <= 0;
+        const deadlineFailure = (): ResolveResult => ({
+            ok: false,
+            message: "The command sequence reached its total time limit while verifying the container.",
+            status: 409,
+        });
+        if (expired()) return deadlineFailure();
+        const context = await resolveProjectContext(
+            deps.stacksRoot,
+            stack,
+            deps.provider,
+            false,
+            deadlineMs === undefined ? {} : { deadlineMs },
+        );
         if (context.kind !== "resolved" || !context.project) {
             const messages: Record<ProjectContext["kind"], string> = {
                 resolved: "",
@@ -122,19 +141,27 @@ export function createCommandRoutes(deps: CommandRoutesDependencies): CommandRou
             };
             return { ok: false, message: messages[context.kind], status: context.kind === "invalid" ? 400 : 409 };
         }
+        if (expired()) return deadlineFailure();
+        const timeout = remainingMs();
         const input = {
             project: context.project,
             composeFile: context.composeFile,
             cwd: context.cwd,
             service,
             envFile: context.envFile ?? undefined,
+            ...(timeout === undefined ? {} : { timeoutMs: Math.max(1, timeout) }),
         };
         const services = await deps.provider.listServices(input);
         if (!services)
             return { ok: false, message: "The effective Compose service list could not be verified, so nothing was run.", status: 409 };
         if (!services.includes(service))
             return { ok: false, message: "This service is not part of the effective Compose configuration.", status: 404 };
-        const ids = await deps.provider.runningContainerIds(input);
+        if (expired()) return deadlineFailure();
+        const runningTimeout = remainingMs();
+        const ids = await deps.provider.runningContainerIds({
+            ...input,
+            ...(runningTimeout === undefined ? {} : { timeoutMs: Math.max(1, runningTimeout) }),
+        });
         if (!ids)
             return { ok: false, message: "Docker did not provide a reliable container identity, so commands are refused.", status: 409 };
         if (ids.length === 0) return { ok: false, message: "This service is not running.", status: 409 };
@@ -151,7 +178,13 @@ export function createCommandRoutes(deps: CommandRoutesDependencies): CommandRou
                 status: 409,
             };
         }
-        const runtime = await inspectRuntime(deps.inspector, containerId);
+        if (expired()) return deadlineFailure();
+        const inspectTimeout = remainingMs();
+        const runtime = await inspectRuntime(
+            deps.inspector,
+            containerId,
+            inspectTimeout === undefined ? undefined : Math.max(1, inspectTimeout),
+        );
         if (!runtime)
             return { ok: false, message: "Docker could not verify the selected container, so commands are refused.", status: 409 };
         if (!runtime.running) return { ok: false, message: "The selected container is no longer running.", status: 409 };
@@ -402,8 +435,13 @@ export function createCommandRoutes(deps: CommandRoutesDependencies): CommandRou
                                 containerId: locked.target.containerId,
                                 commands: parsed.commands,
                                 actionRunner: deps.actionRunner,
-                                validateContainer: async () => {
-                                    const current = await resolveTarget(stack, service, locked.target.containerId);
+                                validateContainer: async (remainingMs) => {
+                                    const current = await resolveTarget(
+                                        stack,
+                                        service,
+                                        locked.target.containerId,
+                                        Date.now() + remainingMs,
+                                    );
                                     return current.ok ? null : current.message;
                                 },
                                 perCommandTimeoutMs: deps.commandPerCommandTimeoutMs,

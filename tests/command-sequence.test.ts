@@ -27,7 +27,7 @@ function runner(results: CommandResult[] | ((target: ActionExecTarget, call: num
 async function run(options: {
     results: CommandResult[] | ((target: ActionExecTarget, call: number) => Promise<CommandResult>);
     commands?: string[][];
-    validate?: () => Promise<string | null>;
+    validate?: (remainingMs: number) => Promise<string | null>;
     now?: () => number;
     perCommandTimeoutMs?: number;
     totalTimeoutMs?: number;
@@ -64,6 +64,21 @@ describe("command sequence", () => {
         expect(calls.every((call) => call.user === undefined && call.workdir === undefined)).toBe(true);
         expect(output).toContain("pending");
         expect(output).toContain("running");
+    });
+
+    test("container validation receives the remaining sequence budget", async () => {
+        const budgets: number[] = [];
+        const { outcome } = await run({
+            results: [ok, ok],
+            validate: async (remainingMs) => {
+                budgets.push(remainingMs);
+                return null;
+            },
+            totalTimeoutMs: 5000,
+        });
+        expect(outcome.overall).toBe("succeeded");
+        expect(budgets).toHaveLength(2);
+        expect(budgets.every((budget) => budget > 0 && budget <= 5000)).toBe(true);
     });
 
     test("stops after a first-command failure and leaves the remainder skipped", async () => {

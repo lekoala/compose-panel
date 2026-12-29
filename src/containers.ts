@@ -78,7 +78,7 @@ export interface ContainerInspector {
     /** `docker container ls -a`, one structured line per container. */
     list(): Promise<CommandResult>;
     /** `docker container inspect` for a single, validated container ID. */
-    inspect(id: string): Promise<CommandResult>;
+    inspect(id: string, options?: InspectorReadOptions): Promise<CommandResult>;
     /** Bounded, one-shot `docker container logs`; no follow. */
     logs(target: ContainerLogTarget): Promise<CommandResult>;
     /** `docker info`, projected onto named fields by the caller (ADR 0015). */
@@ -98,10 +98,10 @@ class DockerContainerInspector implements ContainerInspector {
         return this.runner(["container", "ls", "-a", "--no-trunc", "--format", CONTAINER_LIST_FORMAT]);
     }
 
-    inspect(id: string): Promise<CommandResult> {
+    inspect(id: string, options: InspectorReadOptions = {}): Promise<CommandResult> {
         if (!isContainerId(id)) throw new ContainerRefError();
         // `--` ends option parsing: a reference can never be read as a flag.
-        return this.runner(["container", "inspect", "--", id]);
+        return this.runner(["container", "inspect", "--", id], { timeoutMs: options.timeoutMs, maxBytes: options.maxBytes });
     }
 
     logs(target: ContainerLogTarget): Promise<CommandResult> {

@@ -47,7 +47,7 @@ The rendered form carries the reviewed immutable container ID. If recreation cha
 
 ### Sequential execution and outcome
 
-The whole sequence is parsed and validated before anything starts. It then runs in order while holding the existing per-stack lock for the entire sequence. A later command starts only after the previous command succeeded. A non-zero exit, timeout, unconfirmed termination, lost container identity or exhausted sequence deadline stops the sequence. There is no automatic undo, retry, container switch, replay or resume.
+The whole sequence is parsed and validated before anything starts. It then runs in order while holding the existing per-stack lock for the entire sequence. A later command starts only after the previous command succeeded. A non-zero exit, timeout, unconfirmed termination, lost container identity or exhausted sequence deadline stops the sequence. Container revalidation reads receive the remaining sequence budget rather than restarting several full Docker read timeouts. There is no automatic undo, retry, container switch, replay or resume.
 
 The initial implementation always stops on the first failure or unknown outcome. Each step is shown as pending, running, succeeded, failed, unknown or skipped, with an exit code when one is established. Output is streamed through the existing operation view as plain text and remains bounded. Partial success is never reported as total success. A Docker CLI timeout or unconfirmed termination is unknown because it does not prove what the in-container process did afterward.
 

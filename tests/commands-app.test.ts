@@ -54,6 +54,8 @@ interface Harness {
     armOnExec(fn: () => Promise<void>): void;
     historyFile(): string;
     rootDir(): string;
+    readTimeouts: number[];
+    inspectTimeouts: number[];
 }
 
 async function harness(options: { execEnabled?: boolean; historyEnabled?: boolean; audit?: boolean } = {}): Promise<Harness> {
@@ -69,6 +71,8 @@ async function harness(options: { execEnabled?: boolean; historyEnabled?: boolea
     let execGate: Promise<void> | null = null;
     let onExec: (() => Promise<void>) | null = null;
     const execCalls: { id: string; argv: string[] }[] = [];
+    const readTimeouts: number[] = [];
+    const inspectTimeouts: number[] = [];
 
     const provider = {
         engine: "fake",
@@ -93,8 +97,12 @@ async function harness(options: { execEnabled?: boolean; historyEnabled?: boolea
         inspectRemoteManifest: async () => ok,
         serviceConfigHashes: async () => null,
         validateConfig: async () => ok,
-        listServices: async () => ["app"],
-        runningContainerIds: async () => {
+        listServices: async (input: ComposeTarget) => {
+            if (input.timeoutMs !== undefined) readTimeouts.push(input.timeoutMs);
+            return ["app"];
+        },
+        runningContainerIds: async (input: Parameters<ComposeProvider["runningContainerIds"]>[0]) => {
+            if (input.timeoutMs !== undefined) readTimeouts.push(input.timeoutMs);
             if (onFirstResolution) {
                 const fn = onFirstResolution;
                 onFirstResolution = null;
@@ -126,10 +134,13 @@ async function harness(options: { execEnabled?: boolean; historyEnabled?: boolea
     const inspector: ContainerInspector = {
         engine: "fake",
         list: async () => ok,
-        inspect: async (id) => ({
-            ...ok,
-            stdout: JSON.stringify([{ Id: id, Image: IMAGE, State: { Running: true }, Config: { WorkingDir: "/app" } }]),
-        }),
+        inspect: async (id, options) => {
+            if (options?.timeoutMs !== undefined) inspectTimeouts.push(options.timeoutMs);
+            return {
+                ...ok,
+                stdout: JSON.stringify([{ Id: id, Image: IMAGE, State: { Running: true }, Config: { WorkingDir: "/app" } }]),
+            };
+        },
         logs: async () => ok,
         info: async () => ok,
         stats: async () => ok,
@@ -242,6 +253,8 @@ async function harness(options: { execEnabled?: boolean; historyEnabled?: boolea
         },
         historyFile: () => join(instanceRoot, ".compose-panel", "commands", "history.json"),
         rootDir: () => instanceRoot,
+        readTimeouts,
+        inspectTimeouts,
     };
 }
 
@@ -351,12 +364,16 @@ describe("service command routes", () => {
     });
 
     test("executes a sequence in order against the verified immutable container and keeps it after redirect", async () => {
-        const { app, execCalls } = await harness({ execEnabled: true });
+        const { app, execCalls, readTimeouts, inspectTimeouts } = await harness({ execEnabled: true });
         const session = await login(app);
         const csrf = await csrfOf(await getPage(app, session));
         const response = await postCommand(app, session, csrf, "echo one\nphp bin/console cache:clear");
         expect(response.status).toBe(303);
         await settle(app);
+        expect(readTimeouts.length).toBeGreaterThan(0);
+        expect(readTimeouts.every((timeout) => timeout > 0 && timeout <= 900_000)).toBe(true);
+        expect(inspectTimeouts.length).toBeGreaterThan(0);
+        expect(inspectTimeouts.every((timeout) => timeout > 0 && timeout <= 900_000)).toBe(true);
         expect(execCalls).toEqual([
             { id: ID, argv: ["echo", "one"] },
             { id: ID, argv: ["php", "bin/console", "cache:clear"] },

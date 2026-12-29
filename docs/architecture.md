@@ -576,7 +576,8 @@ second operation manager or workflow engine ([ADR 0071](adr/0071-service-command
 Resolution uses the verified Compose project context, `config --services` and
 `compose ps --status running -q`: the service must have exactly one running
 container. The immutable container ID is inspected, revalidated under the
-per-stack lock and resolved again through Compose between commands. `ActionRunner.exec()` runs
+per-stack lock and resolved again through Compose between commands. Those
+revalidation reads share the remaining sequence deadline. `ActionRunner.exec()` runs
 `docker exec <id> <argv>` with no shell, no stdin/TTY, no user or working-dir
 override, bounded time and bounded output. The sequence always stops after a
 failed or unknown step and never retries, replays or switches containers.
