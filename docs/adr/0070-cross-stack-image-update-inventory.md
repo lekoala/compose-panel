@@ -79,11 +79,14 @@ verdict:
   outside the bounded run.
 
 The summary counts distinct normalized references and may count one reference
-in both update categories. Update readiness is claimed only when the running
-container can be traced to the same normalized reference, either directly from
-Compose or from the container creation reference recovered for the containerd
-bare-image-ID case. A pending edit to a different image is therefore unknown,
-never falsely reported as a downloaded update.
+in both update categories. Update readiness is claimed only when every active
+container of the service can be traced to the same normalized reference, either
+directly from Compose or from the container creation reference recovered for
+the containerd bare-image-ID case, and at least one runs an older image ID.
+Mixed replicas therefore remain individually meaningful: one outdated replica
+makes the service update-ready, while any replica whose reference cannot be
+proven makes the service unknown. A pending edit to a different image is never
+falsely reported as a downloaded update.
 
 No semantic version, security impact or application compatibility is inferred
 from a digest change.

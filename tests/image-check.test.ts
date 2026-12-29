@@ -232,7 +232,7 @@ function globalGroup(
         stack: string;
         service: string;
         deployment?: InventoryReferenceGroup["uses"][number]["deployment"];
-        runningImageId?: string | null;
+        runningImageIds?: string[];
     }[],
     localDigest: string,
 ): InventoryReferenceGroup {
@@ -244,7 +244,7 @@ function globalGroup(
             service: use.service,
             reference: key,
             project: use.stack,
-            runningImageId: use.runningImageId ?? null,
+            runningImageIds: use.runningImageIds ?? [],
             deployment: use.deployment ?? "up-to-date",
         })),
         localImageId: digest("a"),
@@ -524,7 +524,11 @@ describe("ImageCheckManager global inventory", () => {
 
     test("a remote failure keeps the per-service local update-ready state", async () => {
         const discovery = globalDiscovery([
-            globalGroup("app:1", [{ stack: "one", service: "app", deployment: "update-ready", runningImageId: digest("z") }], digest("b")),
+            globalGroup(
+                "app:1",
+                [{ stack: "one", service: "app", deployment: "update-ready", runningImageIds: [digest("z")] }],
+                digest("b"),
+            ),
         ]);
         const { provider } = providerOf({
             remote: () => ({ code: 1, stdout: "", stderr: "401 Unauthorized", timedOut: false, truncated: false }),

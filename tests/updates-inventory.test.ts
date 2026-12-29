@@ -190,6 +190,34 @@ describe("cross-stack update inventory discovery", () => {
         });
     });
 
+    test("mixed replicas are compared individually instead of keeping only the last row", async () => {
+        await withStacks(["alpha"], async (root) => {
+            const base = providerFor(root, [{ stack: "alpha", service: "web", image: "app:1", runningImageId: sha("a") }]);
+            const rows = (references: [string, string]) =>
+                references
+                    .map((reference, index) =>
+                        JSON.stringify({ Service: "web", Name: `alpha-web-${index + 1}`, Image: reference, State: "running" }),
+                    )
+                    .join("\n");
+            const images = [
+                { ContainerName: "alpha-web-1", ID: sha("0") },
+                { ContainerName: "alpha-web-2", ID: sha("a") },
+            ];
+            const providerWith = (references: [string, string]) =>
+                ({
+                    ...base,
+                    projectServices: async () => ok(rows(references)),
+                    projectImages: async () => ok(JSON.stringify(images)),
+                }) as ComposeProvider;
+
+            const mixed = await discoverUpdatesInventory(root, providerWith(["app:1", "app:1"]));
+            expect(mixed.groups[0]!.uses[0]).toMatchObject({ deployment: "update-ready", runningImageIds: [sha("0"), sha("a")] });
+
+            const unproven = await discoverUpdatesInventory(root, providerWith(["app:1", "app:2"]));
+            expect(unproven.groups[0]!.uses[0]).toMatchObject({ deployment: "unknown", runningImageIds: [sha("0"), sha("a")] });
+        });
+    });
+
     test("a stopped container is not treated as the currently running image", async () => {
         await withStacks(["alpha"], async (root) => {
             const provider = providerFor(root, [

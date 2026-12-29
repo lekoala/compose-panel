@@ -37,8 +37,8 @@ export interface InventoryServiceUse {
     reference: string;
     /** Verified Compose project identity when one exists or is provable for creation. */
     project: string | null;
-    /** Image ID the container runs, when one exists and Docker answered. */
-    runningImageId: string | null;
+    /** Image IDs the service's active containers run, when Docker answered. */
+    runningImageIds: string[];
     /** Local deployment comparison, independent of the remote registry verdict. */
     deployment: InventoryDeploymentState;
 }
@@ -85,9 +85,7 @@ interface PendingUse {
     reference: string;
     project: string | null;
     deployedProject: boolean;
-    runningImageId: string | null;
-    /** Reference the running container was created with, when it can be proven. */
-    runningReference: string | null;
+    runningContainers: RunningContainerFact[];
     runningComplete: boolean;
 }
 
@@ -97,10 +95,20 @@ interface PendingGroup {
     uses: PendingUse[];
 }
 
+interface RunningContainerFact {
+    container: string;
+    imageId: string;
+    /** Reference this container was created with, when it can be proven. */
+    reference: string | null;
+}
+
 interface RunningFacts {
     complete: boolean;
-    imageIds: Map<string, string>;
-    references: Map<string, string | null>;
+    containers: Map<string, RunningContainerFact[]>;
+}
+
+function emptyRunningFacts(complete: boolean): RunningFacts {
+    return { complete, containers: new Map() };
 }
 
 /** Whether a mutable reference is eligible for the remote comparison (ADR 0041 rules). */
@@ -153,28 +161,29 @@ async function loadRunningFacts(
             imagesResult.timedOut ||
             imagesResult.truncated
         ) {
-            return { complete: false, imageIds: new Map(), references: new Map() };
+            return emptyRunningFacts(false);
         }
         const services = parseComposePs(servicesResult.stdout);
         const images = new Map(parseComposeImages(imagesResult.stdout).map((row) => [row.container, row.imageId]));
-        const imageIds = new Map<string, string>();
-        const references = new Map<string, string | null>();
-        const recoverable = new Map<string, string>();
+        const containers = new Map<string, RunningContainerFact[]>();
+        const recoverable: RunningContainerFact[] = [];
         for (const service of services) {
             // Only a container that is actually up can prove the image the
             // service currently runs; a stopped container is not a running fact.
             if (!service.container || !["running", "restarting", "paused"].includes(service.state.toLowerCase())) continue;
             const imageId = images.get(service.container);
             if (!imageId) continue;
-            imageIds.set(service.name, imageId);
-            references.set(service.name, service.image);
+            const fact: RunningContainerFact = { container: service.container, imageId, reference: service.image };
+            const list = containers.get(service.name) ?? [];
+            list.push(fact);
+            containers.set(service.name, list);
             // With the containerd image store `compose ps` can degrade to the
             // bare image ID after a tag moves. The container still carries the
             // reference it was created with, exactly like the stack-scoped
             // update detection recovers it.
-            if (!service.image || isFullImageId(service.image)) recoverable.set(service.name, service.container);
+            if (!service.image || isFullImageId(service.image)) recoverable.push(fact);
         }
-        if (recoverable.size > 0) {
+        if (recoverable.length > 0) {
             // The two project reads may have consumed most of the budget;
             // recovery gets only what remains of the same deadline.
             const recoveryTimeout =
@@ -184,22 +193,24 @@ async function loadRunningFacts(
             const recoveredResult =
                 recoveryTimeout === 0
                     ? null
-                    : await provider.inspectContainers([...recoverable.values()], {
-                          timeoutMs: recoveryTimeout,
-                      });
+                    : await provider.inspectContainers(
+                          recoverable.map((fact) => fact.container),
+                          { timeoutMs: recoveryTimeout },
+                      );
             if (recoveredResult && recoveredResult.code === 0 && !recoveredResult.timedOut && !recoveredResult.truncated) {
                 const recovered = parseContainerImages(recoveredResult.stdout);
-                for (const [service, container] of recoverable) {
-                    const metadata = recovered.get(container);
-                    if (metadata && metadata.detail.id === imageIds.get(service)) references.set(service, metadata.reference);
+                for (const fact of recoverable) {
+                    const metadata = recovered.get(fact.container);
+                    if (metadata && metadata.detail.id === fact.imageId) fact.reference = metadata.reference;
                 }
             } else {
-                for (const service of recoverable.keys()) references.set(service, null);
+                for (const fact of recoverable) fact.reference = null;
             }
         }
-        return { complete: true, imageIds, references };
+        for (const list of containers.values()) list.sort((a, b) => a.container.localeCompare(b.container));
+        return { complete: true, containers };
     } catch {
-        return { complete: false, imageIds: new Map(), references: new Map() };
+        return emptyRunningFacts(false);
     }
 }
 
@@ -229,24 +240,34 @@ function deploymentOf(use: PendingUse, localImageId: string | null): InventorySe
     let deployment: InventoryDeploymentState;
     if (!use.deployedProject) deployment = "not-deployed";
     else if (!use.runningComplete) deployment = "unknown";
-    else if (!use.runningImageId) deployment = "not-running";
+    else if (use.runningContainers.length === 0) deployment = "not-running";
     else if (!localImageId) deployment = "unknown";
-    // A pending configuration edit is not an update of the running service:
-    // the container must be traceable to the same normalized reference before
-    // its image IDs are compared.
-    else if (
-        !use.runningReference ||
-        isFullImageId(use.runningReference) ||
-        normalizeReference(use.runningReference) !== normalizeReference(use.reference)
-    )
-        deployment = "unknown";
-    else deployment = use.runningImageId === localImageId ? "up-to-date" : "update-ready";
+    else {
+        let outdated = false;
+        let unproven = false;
+        for (const container of use.runningContainers) {
+            // A pending configuration edit is not an update of the running service:
+            // every active container must be traceable to the same normalized
+            // reference before its image ID is compared. Replicas may be mixed.
+            if (
+                !container.reference ||
+                isFullImageId(container.reference) ||
+                normalizeReference(container.reference) !== normalizeReference(use.reference)
+            ) {
+                unproven = true;
+                break;
+            }
+            if (container.imageId !== localImageId) outdated = true;
+        }
+        if (unproven) deployment = "unknown";
+        else deployment = outdated ? "update-ready" : "up-to-date";
+    }
     return {
         stack: use.stack,
         service: use.service,
         reference: use.reference,
         project: use.project,
-        runningImageId: use.runningImageId,
+        runningImageIds: use.runningContainers.map((container) => container.imageId),
         deployment,
     };
 }
@@ -344,9 +365,9 @@ export async function discoverUpdatesInventory(
         totalServices += facts.size;
         const running =
             context.kind !== "resolved"
-                ? { complete: true, imageIds: new Map<string, string>(), references: new Map<string, string | null>() }
+                ? emptyRunningFacts(true)
                 : expired()
-                  ? { complete: false, imageIds: new Map<string, string>(), references: new Map<string, string | null>() }
+                  ? emptyRunningFacts(false)
                   : await loadRunningFacts(provider, { ...target, project: context.project, ...budget(), deadlineMs, now });
         for (const [service, fact] of [...facts].sort(([a], [b]) => a.localeCompare(b))) {
             if (acceptedServices >= maxServices) {
@@ -372,8 +393,7 @@ export async function discoverUpdatesInventory(
                 reference,
                 project: context.project,
                 deployedProject: context.kind === "resolved",
-                runningImageId: running.imageIds.get(service) ?? null,
-                runningReference: running.references.get(service) ?? null,
+                runningContainers: running.containers.get(service) ?? [],
                 runningComplete: running.complete,
             });
         }
@@ -424,7 +444,7 @@ export async function discoverUpdatesInventory(
                 service: use.service,
                 reference: use.reference,
                 project: use.project,
-                runningImageId: use.runningImageId,
+                runningImageIds: use.runningImageIds,
                 deployment: use.deployment,
             })),
         })),
