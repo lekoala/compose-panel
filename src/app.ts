@@ -4,6 +4,7 @@ import { createAboutRoutes } from "./features/about/routes.ts";
 import { createNewSiteRoutes } from "./features/new-site/routes.ts";
 import { createAuditRoutes } from "./features/audit/routes.ts";
 import { createAccessRoutes } from "./features/access/routes.ts";
+import { createUpdatesRoutes } from "./features/updates/routes.ts";
 import { otherContainersSection } from "./features/containers/views.ts";
 import {
     createStackPage,
@@ -77,7 +78,14 @@ import { parseContainerInspect, parseContainerLs, type ContainerPort } from "./c
 import { createDiskUsageCache, loadInsights } from "./insights.ts";
 import { StackConflictError, StackPartialError, StackValidationError, readEditableStack, saveEditableStack } from "./editor.ts";
 import { OperationManager, OperationsDisabledError, isOperationAction, type AppActionOutcome, type OperationView } from "./operations.ts";
-import { ImageCheckBusyError, ImageCheckDisabledError, ImageCheckManager, ImageCheckRefusedError, summarizeCheck } from "./image-check.ts";
+import {
+    ImageCheckBusyError,
+    ImageCheckDisabledError,
+    ImageCheckManager,
+    ImageCheckRefusedError,
+    summarizeCheck,
+    summarizeGlobalCheck,
+} from "./image-check.ts";
 import {
     HostMaintenance,
     ImageRemovalSelectionError,
@@ -457,6 +465,28 @@ export function createApp(options: AppOptions): App {
                   ].join(", ");
             void audit.record({ event: "image-check", result: view.discarded ? "discarded" : "success", stack: view.stack, detail });
         },
+        onGlobalFinish: (view) => {
+            const summary = summarizeGlobalCheck(view);
+            const detail = view.discarded
+                ? `discarded: ${view.discardReason ?? "unknown"}`
+                : [
+                      `${summary.compared} compared references`,
+                      `${summary.updates} update-available references`,
+                      `${summary.unknown} unknown references`,
+                      `${summary.unchecked} unchecked references`,
+                      `${summary.untracked} not-tracked services`,
+                      `${summary.skippedStacks} skipped`,
+                      `${summary.omittedStacks} omitted stacks`,
+                      `${summary.omittedServices} omitted services`,
+                      `${summary.omittedReferences} omitted references`,
+                  ].join(", ");
+            void audit.record({
+                event: "image-check",
+                result: view.discarded ? "discarded" : "success",
+                action: "global-inventory",
+                detail,
+            });
+        },
     });
     const operations = new OperationManager(locks, provider, {
         timeoutMs: config.operationTimeoutMs,
@@ -713,6 +743,23 @@ export function createApp(options: AppOptions): App {
         isAllowedOrigin: (request) => isAllowedOrigin(request, config),
         isSessionActive: (id) => sessions.isActive(id),
         pageChrome,
+    });
+
+    const updatesRoutes = createUpdatesRoutes({
+        stacksRoot,
+        provider,
+        imageCheck,
+        access,
+        instanceName: config.instanceName || undefined,
+        timezone: config.timeZone || undefined,
+        nav: () => sidebarNav("updates"),
+        guardedForm,
+        sessionEnded,
+        isSessionActive: (id) => sessions.isActive(id),
+        isShuttingDown: () => shuttingDown,
+        isSelfUpdatePending: () => aboutRoutes.isPending(),
+        actor: (request) => clientKey(request, config),
+        audit: recordAudit,
     });
 
     /**
@@ -1105,6 +1152,9 @@ export function createApp(options: AppOptions): App {
             if (error instanceof MaintenanceBusyError) return await refuse(busy, 409);
             throw error;
         }
+        // Removing an image can move or delete a mutable tag's local resolution,
+        // so an in-flight or completed image comparison no longer describes it.
+        imageCheck.imagesChanged();
         return redirect("/server?estimate=1#maintenance", 303);
     }
 
@@ -5865,10 +5915,19 @@ export function createApp(options: AppOptions): App {
                 return routeError(error, session.csrf);
             }
         }
+        if (url.pathname === "/updates/check") {
+            if (method !== "POST") return methodNotAllowed("POST");
+            try {
+                return await updatesRoutes.check(request, session);
+            } catch (error) {
+                return routeError(error, session.csrf);
+            }
+        }
         if (method !== "GET" && method !== "HEAD") return methodNotAllowed("GET");
 
         try {
             if (url.pathname === "/") return await renderStackList(session.csrf);
+            if (url.pathname === "/updates") return await updatesRoutes.render(session, url.searchParams.get("filter"));
             if (url.pathname === "/about") {
                 // Fixed message only: the query flag is never reflected.
                 const notice =

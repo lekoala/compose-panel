@@ -51,6 +51,8 @@ const PROJECTS = [
     "cp-qa-metadata",
     "cp-qa-recreate",
     "cp-qa-check",
+    "cp-qa-checkshared",
+    "cp-qa-checkinv",
 ];
 // A PID 1 that exits on SIGTERM, so `down` does not wait for the kill timeout.
 const SERVICE = (name: string) => `  ${name}:\n    image: ${IMAGE}\n    command: ["sh", "-c", "trap 'exit 0' TERM; sleep 3600 & wait"]\n`;
@@ -306,6 +308,19 @@ describe.skipIf(!enabled)("Docker lifecycle on a disposable lab daemon", () => {
                 "    build: .",
                 "",
             ].join("\n"),
+            "checkshared/compose.yaml": [
+                "name: cp-qa-checkshared",
+                "services:",
+                `  edge:\n    image: localhost:5030/check-stable:1\n    command: ["sh", "-c", "trap 'exit 0' TERM; sleep 3600 & wait"]`,
+                `  sidecar:\n    image: localhost:5030/check-stable:1\n    command: ["sh", "-c", "trap 'exit 0' TERM; sleep 3600 & wait"]`,
+                "",
+            ].join("\n"),
+            "checkinv/compose.yaml": [
+                "name: cp-qa-checkinv",
+                "services:",
+                `  moved:\n    image: localhost:5030/check-inv-moved:1\n    command: ["sh", "-c", "trap 'exit 0' TERM; sleep 3600 & wait"]`,
+                "",
+            ].join("\n"),
             "check/Dockerfile": `FROM ${IMAGE}\nCMD ["sh", "-c", "trap 'exit 0' TERM; sleep 3600 & wait"]\n`,
         };
         for (const [path, content] of Object.entries(files)) {
@@ -402,6 +417,29 @@ describe.skipIf(!enabled)("Docker lifecycle on a disposable lab daemon", () => {
         );
         await dockerOk(["tag", oldMovedId, moved]);
         await docker(["rmi", movedNext]);
+        // A second moved tag belongs only to the cross-stack inventory test, so
+        // the stack-scoped check above cannot consume its initial state first.
+        const invMoved = await seedCheckImage("check-inv-moved", "old");
+        const oldInvMovedId = (await dockerOk(["image", "inspect", invMoved, "--format", "{{.Id}}"])).trim();
+        const invMovedNext = "localhost:5030/check-inv-moved-v2:1";
+        const invMovedDir = join(lab, "check-seed", "check-inv-moved", "new");
+        await mkdir(invMovedDir, { recursive: true });
+        await writeFile(join(invMovedDir, "marker"), "new\n");
+        await writeFile(join(invMovedDir, "Dockerfile"), `FROM ${IMAGE}\nCOPY marker /built-marker\n`);
+        await dockerOk(["build", "-q", "-t", invMovedNext, invMovedDir], 180_000);
+        await waitFor(
+            async () => (await docker(["push", "-q", invMovedNext])).code === 0,
+            60_000,
+            "the lab registry to accept the inventory image",
+        );
+        await dockerOk(["tag", invMovedNext, invMoved]);
+        await waitFor(
+            async () => (await docker(["push", "-q", invMoved])).code === 0,
+            60_000,
+            "the lab registry to accept the republished inventory tag",
+        );
+        await dockerOk(["tag", oldInvMovedId, invMoved]);
+        await docker(["rmi", invMovedNext]);
         // Delete the registry tag of `check-gone`, keeping the local image: the
         // check must report `unknown` (not found), not an invented verdict.
         const goneDigest = JSON.parse(
@@ -425,6 +463,8 @@ describe.skipIf(!enabled)("Docker lifecycle on a disposable lab daemon", () => {
         // The owner project exists before the panel starts, created by the CLI.
         await dockerOk(["compose", "-f", join(stacks, "owner/compose.yaml"), "up", "-d"]);
         await dockerOk(["compose", "-p", "cp-qa-check", "-f", join(stacks, "check/compose.yaml"), "up", "-d", "--build"], 180_000);
+        await dockerOk(["compose", "-p", "cp-qa-checkshared", "-f", join(stacks, "checkshared/compose.yaml"), "up", "-d"], 180_000);
+        await dockerOk(["compose", "-p", "cp-qa-checkinv", "-f", join(stacks, "checkinv/compose.yaml"), "up", "-d"], 180_000);
 
         const port = await freePort();
         const proc = Bun.spawn([process.execPath, "src/server.ts"], {
@@ -1057,6 +1097,71 @@ describe.skipIf(!enabled)("Docker lifecycle on a disposable lab daemon", () => {
                 .split("\n")
                 .sort(),
         ).toEqual(["cp-qa-check-built-1", "cp-qa-check-gone-1", "cp-qa-check-moved-1", "cp-qa-check-stable-1"]);
+    }, 300_000);
+
+    test("Updates inventories shared references across stacks and keeps update ready distinct (ADR 0070)", async () => {
+        const p = panel!;
+        const html = async (): Promise<string> => (await p.get("/updates")).text();
+        const rowsFor = (text: string, reference: string): string[] =>
+            text.match(/<tr\b[^>]*>.*?<\/tr>/gs)?.filter((row) => row.includes(reference)) ?? [];
+        const rowFor = (text: string, reference: string): string => {
+            const rows = rowsFor(text, reference);
+            expect(rows).toHaveLength(1);
+            return rows[0]!;
+        };
+        const check = async (): Promise<void> => {
+            const page = await p.get("/updates");
+            expect(page.status).toBe(200);
+            const csrf = /name="csrf" value="([^"]+)"/.exec(await page.text())![1]!;
+            expect((await p.post("/updates/check", { csrf })).status).toBe(303);
+        };
+        const waitForStatus = async (reference: string, status: string): Promise<void> => {
+            await waitFor(
+                async () => {
+                    const text = await html();
+                    const rows = rowsFor(text, reference);
+                    return rows.length === 1 && rows[0]!.includes(`data-inventory-status="${status}"`);
+                },
+                120_000,
+                `the global inventory row for ${reference}`,
+            );
+        };
+
+        // Before the explicit action the locally discovered rows exist, but no
+        // remote verdict is presented as current.
+        const initial = await html();
+        expect(rowFor(initial, "localhost:5030/check-stable:1")).toContain('data-inventory-status="unchecked"');
+        expect(rowFor(initial, "localhost:5030/check-inv-moved:1")).toContain('data-inventory-status="unchecked"');
+        await check();
+        await waitForStatus("localhost:5030/check-stable:1", "up-to-date");
+        const first = await html();
+        const stable = rowFor(first, "localhost:5030/check-stable:1");
+        expect(stable).toContain(">check</a>");
+        expect(stable).toContain(">checkshared</a>");
+        expect(rowFor(first, "localhost:5030/check-inv-moved:1")).toContain('data-inventory-status="update-available"');
+        expect(rowFor(first, "localhost:5030/check-gone:1")).toContain('data-inventory-status="unknown"');
+
+        // A detached one-off job starts from the old local tag before the pull.
+        // It is operational output, not a deployed replica of the service.
+        const invCompose = join(stacks, "checkinv/compose.yaml");
+        await dockerOk(["compose", "-p", "cp-qa-checkinv", "-f", invCompose, "run", "-d", "moved"], 120_000);
+        const composePs = async (all: boolean): Promise<string> =>
+            await dockerOk(["compose", "-p", "cp-qa-checkinv", "-f", invCompose, "ps", ...(all ? ["--all"] : [])]);
+        expect(await composePs(true)).toContain("-run-");
+        expect(await composePs(false)).not.toContain("-run-");
+
+        // Pull only outside the panel: local now matches remote while the old
+        // container still runs, which is update-ready rather than up-to-date.
+        await dockerOk(["pull", "-q", "localhost:5030/check-inv-moved:1"], 120_000);
+        await check();
+        await waitForStatus("localhost:5030/check-inv-moved:1", "update-ready");
+
+        // Recreate only the service. The one-off job keeps the old image, but
+        // must not make this current deployment look update-ready forever.
+        expect((await p.action("checkinv", "up", { service: "moved" })).status).toBe(303);
+        expect(await p.operationResult("checkinv", 120_000)).toBe("succeeded");
+        await check();
+        await waitForStatus("localhost:5030/check-inv-moved:1", "up-to-date");
     }, 300_000);
 
     test("pull skips locally built services, including image + build (ADR 0022)", async () => {

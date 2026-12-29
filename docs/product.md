@@ -13,7 +13,7 @@ A trusted technical administrator. No multi-tenancy, no access for untrusted use
 - Read/edit the raw Compose file and `.env`, without automatic rewriting of comments.
 - Validate a change against the effective directory, files and project identity.
 - Save with concurrent-change detection and the ability to return to the previous state.
-- Start, stop, restart, pull images on their own (for the whole stack or one service) or followed by an up (predefined, explicit actions), and see which services have an update ready, from which version to which, before applying it ([ADR 0011](adr/0011-pull-and-update-ready.md), [ADR 0041](adr/0041-targeted-pull-and-remote-image-check.md)). A manual **Check** reads each registry to tell whether a tag moved upstream before anything is downloaded; anything it cannot prove is shown as unknown with a reason, never as a verdict.
+- Start, stop, restart, pull images on their own (for the whole stack or one service) or followed by an up (predefined, explicit actions), and see which services have an update ready, from which version to which, before applying it ([ADR 0011](adr/0011-pull-and-update-ready.md), [ADR 0041](adr/0041-targeted-pull-and-remote-image-check.md)). A manual **Check** reads each registry to tell whether a tag moved upstream before anything is downloaded; anything it cannot prove is shown as unknown with a reason, never as a verdict. A read-only **Updates** page inventories those facts across eligible stacks, deduplicating equivalent image references while keeping every affected service visible ([ADR 0070](adr/0070-cross-stack-image-update-inventory.md)).
 - Follow progress via SSE and review the real state after an interruption.
 - View Compose logs, without an interactive console.
 - Show read-only Docker diagnostics: engine facts, per-container and per-stack CPU/memory, and Docker-managed disk usage, with no history and no host agent ([ADR 0015](adr/0015-readonly-engine-insights.md)).
@@ -39,11 +39,12 @@ ground.
 | --- | --- | --- |
 | Compose applications | Stacks and services, raw configuration, logs and diagnostics, declared application actions, bounded rollout, optional Caddy domain attach | Core |
 | Managed websites | PHP provisioning, Git releases, Composer preparation, deploy and rollback, existing database attachment, offsite backup and verified restore | Optional, opt-in per site (manifest) |
-| Shared maintenance | Image checks, bounded grouped updates, read-only Docker diagnostics | Crosses both layers |
+| Shared maintenance | Image checks and the cross-stack update inventory; bounded grouped updates stay future work; read-only Docker diagnostics | Crosses both layers |
 
 An item belongs to *shared maintenance* when it acts on the same facts for a
-hand-written stack and for a managed site. Grouped updates are the current
-example: they concern any service on any stack, not only a managed site.
+hand-written stack and for a managed site. The cross-stack image inventory is
+the first example: it concerns any eligible service on any stack, not only a
+managed site. Grouped updates remain a separate future change.
 
 ## Accepted scope extensions
 

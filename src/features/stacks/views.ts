@@ -408,7 +408,7 @@ function imageCell(service: ComposeService, update: ServiceUpdate | undefined): 
 }
 
 /** One sentence per unknown reason; raw registry output is never shown. */
-const REMOTE_REASON_TEXT: Record<RemoteCheckReason, string> = {
+export const REMOTE_REASON_TEXT: Record<RemoteCheckReason, string> = {
     "not-found": "the registry has no such tag",
     unauthorized: "the registry refused access; check the Docker client configuration",
     "rate-limited": "the registry is rate limiting requests",
@@ -419,7 +419,7 @@ const REMOTE_REASON_TEXT: Record<RemoteCheckReason, string> = {
     "ambiguous-local-digest": "several local digests are recorded for this repository, so the tag cannot be identified",
 };
 
-const NOT_TRACKED_TEXT: Record<NotTrackedReason, string> = {
+export const NOT_TRACKED_TEXT: Record<NotTrackedReason, string> = {
     build: "built from a Dockerfile; a rebuild, not a pull, updates it",
     "digest-pinned": "pinned by digest, which never moves",
     "image-id": "referenced by image ID, which has no tag to compare",

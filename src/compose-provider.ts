@@ -97,10 +97,27 @@ export interface ComposeProvider {
     capabilities(): ComposeCapabilities;
     /** Probe the provider at startup and record what it can do. */
     detect(): Promise<ComposeCapabilities>;
-    listProjects(): Promise<CommandResult>;
+    listProjects(options?: { timeoutMs?: number }): Promise<CommandResult>;
     /** Resolve only the effective name; never return or publish interpolated config. */
-    projectName(input: { composeFile: string; cwd: string; envFile?: string }): Promise<string | null>;
-    projectServices(input: { project: string; composeFile: string; cwd: string; envFile?: string }): Promise<CommandResult>;
+    projectName(input: {
+        composeFile: string;
+        cwd: string;
+        envFile?: string;
+        timeoutMs?: number;
+        /** Fail closed on remote OCI Compose resources instead of fetching them. */
+        disableOciRemote?: boolean;
+    }): Promise<string | null>;
+    projectServices(input: {
+        project: string;
+        composeFile: string;
+        cwd: string;
+        envFile?: string;
+        timeoutMs?: number;
+        /** Fail closed on remote OCI Compose resources instead of fetching them. */
+        disableOciRemote?: boolean;
+        /** Omit `--all`: only active service containers, and Compose excludes one-off `run` jobs. */
+        activeOnly?: boolean;
+    }): Promise<CommandResult>;
     /**
      * Read-only: IDs of the currently running containers of one service, from
      * `compose ps --status running -q`. `null` when Compose fails, times out or
@@ -148,7 +165,15 @@ export interface ComposeProvider {
      */
     scaleService(target: ComposeTarget & { service: string; replicas: number }): Promise<CommandResult>;
     /** Read-only: which image ID each container of the project runs. */
-    projectImages(input: { project: string; composeFile: string; cwd: string; envFile?: string }): Promise<CommandResult>;
+    projectImages(input: {
+        project: string;
+        composeFile: string;
+        cwd: string;
+        envFile?: string;
+        timeoutMs?: number;
+        /** Fail closed on remote OCI Compose resources instead of fetching them. */
+        disableOciRemote?: boolean;
+    }): Promise<CommandResult>;
     /**
      * Read-only: local details (ID, digests, creation date, labels) of images
      * given by reference or ID. References that do not look like an image
@@ -169,6 +194,8 @@ export interface ComposeProvider {
         cwd: string;
         envFile?: string;
         timeoutMs?: number;
+        /** Fail closed on remote OCI Compose resources instead of fetching them. */
+        disableOciRemote?: boolean;
     }): Promise<Map<string, ServiceImageFact> | null>;
     /**
      * Read-only allow-listed projection for digest deployment (ADR 0065):
@@ -250,7 +277,7 @@ export interface ComposeProvider {
      * OCI labels the container inherited from it (ADR 0023). Names that do not
      * look like container names are dropped, never passed to the CLI.
      */
-    inspectContainers(names: string[]): Promise<CommandResult>;
+    inspectContainers(names: string[], options?: { timeoutMs?: number }): Promise<CommandResult>;
     /**
      * Read-only: the configuration hash of each service as `up` would compute
      * it now (`config --hash "*"`), in the same project context as a mutation
@@ -372,16 +399,30 @@ class DockerComposeProvider implements ComposeProvider {
         return this.caps;
     }
 
-    listProjects(): Promise<CommandResult> {
+    listProjects(options: { timeoutMs?: number } = {}): Promise<CommandResult> {
         if (!this.caps.operations.ls) return Promise.reject(new ComposeUnsupportedError("ls"));
-        return this.runner(["compose", "ls", "--all", "--format", "json"]);
+        return this.runner(
+            ["compose", "ls", "--all", "--format", "json"],
+            options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : undefined,
+        );
     }
 
-    async projectName(input: { composeFile: string; cwd: string; envFile?: string }): Promise<string | null> {
+    async projectName(input: {
+        composeFile: string;
+        cwd: string;
+        envFile?: string;
+        timeoutMs?: number;
+        disableOciRemote?: boolean;
+    }): Promise<string | null> {
         const args = ["compose"];
         if (input.envFile) args.push("--env-file", input.envFile);
         args.push("--project-directory", input.cwd, "-f", input.composeFile, "config", "--format", "json");
-        const result = await this.runner(args, { cwd: input.cwd });
+        const env = input.disableOciRemote ? { ...composeEnvironment(), COMPOSE_EXPERIMENTAL_OCI_REMOTE: "false" } : undefined;
+        const result = await this.runner(args, {
+            cwd: input.cwd,
+            ...(env ? { env } : {}),
+            ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+        });
         if (result.code !== 0 || result.timedOut || result.truncated) return null;
         try {
             const value: unknown = JSON.parse(result.stdout);
@@ -393,18 +434,32 @@ class DockerComposeProvider implements ComposeProvider {
         }
     }
 
-    projectServices(input: { project: string; composeFile: string; cwd: string; envFile?: string }): Promise<CommandResult> {
+    projectServices(input: {
+        project: string;
+        composeFile: string;
+        cwd: string;
+        envFile?: string;
+        timeoutMs?: number;
+        activeOnly?: boolean;
+    }): Promise<CommandResult> {
         if (!this.caps.operations.ps) return Promise.reject(new ComposeUnsupportedError("ps"));
-        return this.readProject(input, ["ps", "--all", "--format", "json"]);
+        const command = input.activeOnly ? ["ps", "--format", "json"] : ["ps", "--all", "--format", "json"];
+        return this.readProject(input, command, input.timeoutMs);
     }
 
-    projectImages(input: { project: string; composeFile: string; cwd: string; envFile?: string }): Promise<CommandResult> {
+    projectImages(input: {
+        project: string;
+        composeFile: string;
+        cwd: string;
+        envFile?: string;
+        timeoutMs?: number;
+    }): Promise<CommandResult> {
         if (!this.caps.operations.ps) return Promise.reject(new ComposeUnsupportedError("images"));
-        return this.readProject(input, ["images", "--format", "json"]);
+        return this.readProject(input, ["images", "--format", "json"], input.timeoutMs);
     }
 
     private readProject(
-        input: { project?: string; composeFile: string; cwd: string; envFile?: string },
+        input: { project?: string; composeFile: string; cwd: string; envFile?: string; disableOciRemote?: boolean },
         command: string[],
         timeoutMs?: number,
     ): Promise<CommandResult> {
@@ -412,11 +467,13 @@ class DockerComposeProvider implements ComposeProvider {
         if (input.project) args.push("-p", input.project);
         if (input.envFile) args.push("--env-file", input.envFile);
         args.push("--project-directory", input.cwd, "-f", input.composeFile, ...command);
+        const env = input.envFile ? composeEnvironment() : { ...composeEnvironment(), COMPOSE_DISABLE_ENV_FILE: "true" };
+        if (input.disableOciRemote) env.COMPOSE_EXPERIMENTAL_OCI_REMOTE = "false";
         const options: { cwd: string; env?: Record<string, string>; timeoutMs?: number } = {
             cwd: input.cwd,
             // An absent verified file must not become an implicit .env read.
             // Explicit operator COMPOSE_ENV_FILES remains supported (ADR 0008).
-            env: input.envFile ? undefined : { ...composeEnvironment(), COMPOSE_DISABLE_ENV_FILE: "true" },
+            env,
         };
         if (timeoutMs !== undefined) options.timeoutMs = timeoutMs;
         return this.runner(args, options);
@@ -494,10 +551,13 @@ class DockerComposeProvider implements ComposeProvider {
         );
     }
 
-    inspectContainers(names: string[]): Promise<CommandResult> {
+    inspectContainers(names: string[], options: { timeoutMs?: number } = {}): Promise<CommandResult> {
         const safe = [...new Set(names)].filter(isContainerName);
         if (safe.length === 0) return Promise.resolve({ code: 0, stdout: "[]", stderr: "", timedOut: false, truncated: false });
-        return this.runner(["container", "inspect", "--", ...safe]);
+        return this.runner(
+            ["container", "inspect", "--", ...safe],
+            options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : undefined,
+        );
     }
 
     async inspectRemoteManifest(ref: string, options: { timeoutMs?: number } = {}): Promise<CommandResult> {
@@ -537,6 +597,7 @@ class DockerComposeProvider implements ComposeProvider {
         cwd: string;
         envFile?: string;
         timeoutMs?: number;
+        disableOciRemote?: boolean;
     }): Promise<Map<string, ServiceImageFact> | null> {
         if (!this.caps.operations.config) return null;
         const result = await this.readProject(input, ["config", "--format", "json"], input.timeoutMs);

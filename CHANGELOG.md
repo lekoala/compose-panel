@@ -12,6 +12,26 @@
   service, environment files and deployment layout, and leaves a documented rollback
   point.
 
+### Cross-stack image update inventory
+
+- Added a read-only **Updates** page listing eligible Compose service images
+  across ordinary stacks and managed websites. Equivalent Docker Hub spellings
+  share one normalized reference and one registry comparison, while every
+  affected stack/service remains visible with its own deployment state
+  ([ADR 0070](docs/adr/0070-cross-stack-image-update-inventory.md)).
+- The page opens without contacting a registry: local image identity and
+  update-ready state are shown first, and one explicit **Check all** action
+  runs the bounded remote comparison. Inventory results distinguish update
+  available, update ready, up to date, unknown, unchecked and not tracked;
+  digest-pinned, locally built and image-ID services are never given a remote
+  verdict.
+- The global check shares the existing single-flight execution and 30-second
+  deadline with stack checks, uses bounded registry concurrency, keeps results
+  only in process memory and discards the whole result when configuration,
+  project identity, local digests or the shared image store cannot be proven
+  unchanged. It never pulls an image, recreates a service, takes a stack
+  mutation lock or schedules work.
+
 ### Panel self-update and official-image migration
 
 - Added a controlled one-way migration from a locally built
