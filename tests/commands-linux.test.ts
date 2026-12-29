@@ -93,18 +93,33 @@ async function login(app: App, passwordHash: string): Promise<string> {
     return cookieValue(setCookies(response), "cp_session")!;
 }
 
-async function pageCsrf(app: App, session: string): Promise<string> {
+async function commandForm(app: App, session: string): Promise<{ csrf: string; container: string }> {
     const page = await app.fetch(new Request(`${ORIGIN}/stacks/demo/commands/app`, { headers: { cookie: `cp_session=${session}` } }));
     expect(page.status).toBe(200);
-    return /name="csrf" value="([^"]+)"/.exec(await page.text())![1]!;
+    const html = await page.text();
+    return {
+        csrf: /name="csrf" value="([^"]+)"/.exec(html)![1]!,
+        container: /name="container" value="([0-9a-f]{64})"/.exec(html)![1]!,
+    };
 }
 
-async function postCommands(app: App, session: string, csrf: string, commands: string, remember: boolean): Promise<Response> {
+async function postCommands(
+    app: App,
+    session: string,
+    form: { csrf: string; container: string },
+    commands: string,
+    remember: boolean,
+): Promise<Response> {
     return app.fetch(
         new Request(`${ORIGIN}/stacks/demo/commands/app/execute`, {
             method: "POST",
             headers: { "content-type": "application/x-www-form-urlencoded", origin: ORIGIN, cookie: `cp_session=${session}` },
-            body: new URLSearchParams({ csrf, commands, ...(remember ? { remember: "1" } : {}) }).toString(),
+            body: new URLSearchParams({
+                csrf: form.csrf,
+                commands,
+                container: form.container,
+                ...(remember ? { remember: "1" } : {}),
+            }).toString(),
         }),
     );
 }
@@ -210,18 +225,20 @@ describe.skipIf(!enabled)("service command execution on a disposable lab daemon"
     test("runs one command and a successful sequence in the verified Compose container", async () => {
         app = await panel();
         const session = await login(app, passwordHash);
-        const csrf = await pageCsrf(app, session);
-        const single = await postCommands(app, session, csrf, "echo single", true);
+        const form = await commandForm(app, session);
+        const single = await postCommands(app, session, form, "echo single", true);
         expect(single.status).toBe(303);
         await settle(app);
         expect(app.operations.forStack("demo")?.status).toBe("succeeded");
 
-        const response = await postCommands(app, session, csrf, "echo first\necho second", true);
+        const response = await postCommands(app, session, form, "echo first\necho second", true);
         expect(response.status).toBe(303);
         await settle(app);
         const operation = app.operations.forStack("demo")!;
         expect(operation.status).toBe("succeeded");
-        expect(operation.output.indexOf("first")).toBeLessThan(operation.output.indexOf("second"));
+        const outputLines = operation.output.split("\n");
+        expect(outputLines.indexOf("first")).toBeGreaterThanOrEqual(0);
+        expect(outputLines.indexOf("first")).toBeLessThan(outputLines.indexOf("second"));
         const expectedId = (await dockerOk(["compose", "-p", PROJECT, "-f", composeFile, "ps", "--status", "running", "-q", "app"])).trim();
         const calls = execCalls.filter((args) => args[0] === "exec");
         expect(calls.every((args) => args[1] === expectedId)).toBe(true);
@@ -232,15 +249,28 @@ describe.skipIf(!enabled)("service command execution on a disposable lab daemon"
             ["echo", "second"],
         ]);
         const history = JSON.parse(await readFile(join(root, ".compose-panel", "commands", "history.json"), "utf8"));
-        expect(history.entries[0].overall).toBe("succeeded");
-        expect(JSON.stringify(history)).not.toContain("first\nsecond");
+        const entry = history.entries[0];
+        expect(entry.overall).toBe("succeeded");
+        expect(Object.keys(entry).sort()).toEqual([
+            "commands",
+            "createdAt",
+            "id",
+            "operationId",
+            "overall",
+            "project",
+            "service",
+            "stack",
+            "steps",
+            "updatedAt",
+        ]);
+        expect(entry.steps.every((step: object) => Object.keys(step).sort().join(",") === "exitCode,state")).toBe(true);
     }, 180_000);
 
     test("stops a real sequence at the first failing command", async () => {
         app = await panel();
         const session = await login(app, passwordHash);
-        const csrf = await pageCsrf(app, session);
-        await postCommands(app, session, csrf, "echo before-failure\nfalse\necho after-failure", true);
+        const form = await commandForm(app, session);
+        await postCommands(app, session, form, "echo before-failure\nfalse\necho after-failure", true);
         await settle(app);
         const operation = app.operations.forStack("demo")!;
         expect(operation.status).toBe("failed");
@@ -252,8 +282,8 @@ describe.skipIf(!enabled)("service command execution on a disposable lab daemon"
     test("recalls persisted history after a panel restart without replaying it", async () => {
         app = await panel();
         const firstSession = await login(app, passwordHash);
-        const csrf = await pageCsrf(app, firstSession);
-        await postCommands(app, firstSession, csrf, "echo restart-proof", true);
+        const form = await commandForm(app, firstSession);
+        await postCommands(app, firstSession, form, "echo restart-proof", true);
         await settle(app);
         const beforeRestart = execCalls.length;
 
