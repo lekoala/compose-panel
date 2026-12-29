@@ -45,6 +45,26 @@
   the deployment's actual Compose file: `--production` only for
   `deploy/compose.prod.yaml`, not merely because the image is official.
 
+### Manual digest deployment for ordinary stacks
+
+- Added an opt-in **Deploy image** operation for one ordinary Compose service:
+  `panel.deploy.*` labels declare the repository and `.env` digest variable,
+  the administrator enters one full immutable digest, and the panel proves the
+  candidate effective configuration changes only that service image before any
+  mutation ([ADR 0065](docs/adr/0065-digest-deploy.md)).
+- The operation pulls the exact `repository@sha256:…`, inspects the resolved
+  local image ID, preserves the previously verified recovery image in a bounded
+  atomic state record, protects it from explicit image reclamation, publishes
+  only the digest value in `.env` with concurrent-change detection, recreates
+  only the selected service with `--no-deps --no-build --pull never`, and
+  verifies the running image ID plus Docker health when present.
+- Malformed declarations are diagnosed without exposing an executable form.
+  Build-based services, mutable tags, several replicas, explicit Compose
+  platforms, ambiguous projects and unrecoverable running images are refused.
+  There is no automatic rollback, zero-downtime mode, deployment strategy
+  selector or machine trigger; rollback is a later explicit deployment of the
+  protected digest.
+
 ### Container tables and technical identifiers
 
 - Container listings use fixed column proportions and wrapping so long image

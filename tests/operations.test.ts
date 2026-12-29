@@ -33,6 +33,8 @@ function fakeProvider(
         inspectContainers: async () => ok,
         serviceImageFacts: async () => null,
         serviceDeployFacts: async () => null,
+        verifyDigestPromotion: async () => null,
+        pullImageExact: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, truncated: false }),
         managedSiteFacts: async () => null,
         inspectRemoteManifest: async () => ok,
         serviceConfigHashes: async () => null,

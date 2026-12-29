@@ -30,6 +30,7 @@ import { MAINTENANCE_PREVIEW_ARGV } from "../src/maintenance.ts";
 import { VOLUME_SELECTION_FORM_BYTES } from "../src/image-storage.ts";
 import { imageCatalogDirectory } from "../src/image-catalog.ts";
 import { MANAGED_SITE_GATEWAY_CONFIG, MANAGED_SITE_OPCACHE_CONFIG, renderManagedSiteArtifacts } from "../src/managed-site-generate.ts";
+import { readDigestDeployState } from "../src/digest-deploy-state.ts";
 import { UPDATER_LABEL, type SelfUpdater } from "../src/self-update.ts";
 import {
     IMAGE_REF,
@@ -175,6 +176,8 @@ function controllableProvider(): { provider: ComposeProvider; calls: FollowCall[
         inspectContainers: async () => empty,
         serviceImageFacts: async () => null,
         serviceDeployFacts: async () => null,
+        verifyDigestPromotion: async () => null,
+        pullImageExact: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, truncated: false }),
         managedSiteFacts: async () => null,
         inspectRemoteManifest: async () => empty,
         serviceConfigHashes: async () => null,
@@ -5309,6 +5312,8 @@ describe("service rollout (ADR 0035)", () => {
             inspectContainers: async () => okResult,
             serviceImageFacts: async () => null,
             serviceDeployFacts: async () => null,
+            verifyDigestPromotion: async () => null,
+            pullImageExact: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, truncated: false }),
             managedSiteFacts: async () => null,
             inspectRemoteManifest: async () => okResult,
             serviceConfigHashes: async () => null,
@@ -5509,6 +5514,216 @@ describe("service rollout (ADR 0035)", () => {
         expect(calls).toEqual([]);
         release({ refused: "released" });
         await waitIdle(app);
+    });
+});
+
+describe("manual digest deployment (ADR 0065)", () => {
+    const DIGEST_A = `sha256:${"a".repeat(64)}`;
+    const DIGEST_B = `sha256:${"b".repeat(64)}`;
+    const IMAGE_A = `sha256:${"1".repeat(64)}`;
+    const IMAGE_B = `sha256:${"2".repeat(64)}`;
+    const CID = "c".repeat(64);
+    const okResult: CommandResult = { code: 0, stdout: "", stderr: "", timedOut: false, truncated: false };
+
+    function containerJson(image: string, imageId: string): string {
+        return JSON.stringify([
+            {
+                Id: CID,
+                Name: "/digest-demo-app-1",
+                Image: imageId,
+                Config: { Image: image },
+                State: { Status: "running", Running: true },
+                HostConfig: {},
+                NetworkSettings: {},
+                Mounts: [],
+            },
+        ]);
+    }
+
+    async function fixture(options: { declare?: boolean } = {}) {
+        const stacks = await resolveRoot(await mkdtemp(join(tmpdir(), "compose-panel-digest-app-")));
+        await mkdir(join(stacks, "demo"));
+        await writeFile(join(stacks, "demo", "compose.yaml"), "services:\n  app:\n    image: example.invalid/repo@${APP_DIGEST}\n");
+        await writeFile(join(stacks, "demo", ".env"), `APP_DIGEST=${DIGEST_A}\n`);
+        const calls: string[] = [];
+        let recreated = false;
+        const declared = options.declare !== false;
+        const caps: ComposeCapabilities = {
+            engine: "fake",
+            available: true,
+            operations: { ls: true, ps: true, config: true, logs: true },
+            configHashes: false,
+        };
+        const provider: ComposeProvider = {
+            engine: "fake",
+            capabilities: () => caps,
+            detect: async () => caps,
+            listProjects: async () => ({
+                ...okResult,
+                stdout: JSON.stringify([{ Name: "digest-demo", Status: "running(1)", ConfigFiles: join(stacks, "demo", "compose.yaml") }]),
+            }),
+            projectName: async () => "digest-demo",
+            projectServices: async () => ({
+                ...okResult,
+                stdout: JSON.stringify([
+                    {
+                        Service: "app",
+                        State: "running",
+                        Health: "",
+                        ExitCode: 0,
+                        Name: "digest-demo-app-1",
+                        Image: `example.invalid/repo@${DIGEST_A}`,
+                    },
+                ]),
+            }),
+            projectImages: async () => okResult,
+            stackMetadata: async () => ({}),
+            inspectImages: async (refs) => {
+                if (refs[0] === `example.invalid/repo@${DIGEST_B}`) {
+                    return {
+                        ...okResult,
+                        stdout: JSON.stringify([{ Id: IMAGE_B, RepoDigests: [`example.invalid/repo@${DIGEST_B}`], RepoTags: [] }]),
+                    };
+                }
+                if (refs[0] === IMAGE_A) return { ...okResult, stdout: JSON.stringify([{ Id: IMAGE_A, RepoDigests: [], RepoTags: [] }]) };
+                return { ...okResult, code: 1, stderr: "no such image" };
+            },
+            inspectContainers: async () => okResult,
+            serviceImageFacts: async () => null,
+            serviceDeployFacts: async () =>
+                new Map([
+                    [
+                        "app",
+                        {
+                            image: `example.invalid/repo@${DIGEST_A}`,
+                            build: false,
+                            labels: declared ? { enabled: "true", repository: "example.invalid/repo", digestEnv: "APP_DIGEST" } : {},
+                        },
+                    ],
+                ]),
+            verifyDigestPromotion: async () => ({ ok: true }),
+            pullImageExact: async (input) => {
+                calls.push(`pull:${input.reference}`);
+                return okResult;
+            },
+            managedSiteFacts: async () => null,
+            inspectRemoteManifest: async () => okResult,
+            serviceConfigHashes: async () => null,
+            validateConfig: async () => okResult,
+            listServices: async () => ["app"],
+            runningContainerIds: async () => [CID],
+            serviceContainerIds: async () => [CID],
+            serviceRolloutFacts: async () => null,
+            readLogs: async () => okResult,
+            pull: async () => okResult,
+            pullService: async () => okResult,
+            up: async () => okResult,
+            scaleService: async () => okResult,
+            stop: async () => okResult,
+            start: async () => okResult,
+            restart: async () => okResult,
+            down: async () => okResult,
+            serviceImage: async () => `example.invalid/repo@${DIGEST_A}`,
+            serviceImageDetails: async () => ({ image: `example.invalid/repo@${DIGEST_A}`, build: false }),
+            recreateService: async (input) => {
+                calls.push(`recreate:${input.service}`);
+                recreated = true;
+                return okResult;
+            },
+            stopService: async () => okResult,
+            startService: async () => okResult,
+            followLogs: async () => ({ code: 0, timedOut: false }),
+        };
+        const inspector: ContainerInspector = {
+            engine: "fake",
+            list: async () => okResult,
+            inspect: async () => ({
+                ...okResult,
+                stdout: recreated
+                    ? containerJson(`example.invalid/repo@${DIGEST_B}`, IMAGE_B)
+                    : containerJson(`example.invalid/repo@${DIGEST_A}`, IMAGE_A),
+            }),
+            logs: async () => okResult,
+            info: async () => okResult,
+            stats: async () => okResult,
+            diskUsage: async () => okResult,
+        };
+        return { stacks, provider, inspector, calls };
+    }
+
+    async function waitIdle(app: App): Promise<void> {
+        for (let i = 0; i < 300 && app.operations.activeCount() > 0; i += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 2));
+        }
+    }
+
+    async function csrfOf(app: App, session: string): Promise<string> {
+        const html = await (await authed(app, "/", session)).text();
+        return /name="csrf" value="([^"]+)"/.exec(html)![1]!;
+    }
+
+    function postDeploy(app: App, session: string, body: Record<string, string>, origin = ORIGIN) {
+        return authed(app, "/stacks/demo/deploy-image", session, {
+            method: "POST",
+            headers: { origin, "content-type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams(body).toString(),
+        });
+    }
+
+    test("shows the action, starts the deployment and records a verified outcome", async () => {
+        const { stacks, provider, inspector, calls } = await fixture();
+        const auditDir = await mkdtemp(join(tmpdir(), "compose-panel-digest-audit-"));
+        try {
+            const audit = new AuditLog({ dir: auditDir });
+            const app = makeApp({}, undefined, provider, audit, stacks, inspector);
+            const session = await login(app);
+            const stackPage = await (await authed(app, "/stacks/demo", session)).text();
+            expect(stackPage).toContain("/stacks/demo/deploy-image?service=app");
+
+            const preview = await authed(app, "/stacks/demo/deploy-image?service=app", session);
+            expect(preview.status).toBe(200);
+            const html = await preview.text();
+            expect(html).toContain('action="/stacks/demo/deploy-image"');
+            expect(html).toContain('name="digest"');
+            const csrf = /name="csrf" value="([^"]+)"/.exec(html)![1]!;
+
+            const invalid = await postDeploy(app, session, { csrf, service: "app", digest: "latest" });
+            expect(invalid.status).toBe(400);
+            expect(calls).toEqual([]);
+
+            const response = await postDeploy(app, session, { csrf, service: "app", digest: DIGEST_B });
+            expect(response.status).toBe(303);
+            await waitIdle(app);
+            expect(calls).toEqual([`pull:example.invalid/repo@${DIGEST_B}`, "recreate:app"]);
+            expect(app.operations.forStack("demo")?.status).toBe("succeeded");
+            expect(await readFile(join(stacks, "demo", ".env"), "utf8")).toBe(`APP_DIGEST=${DIGEST_B}\n`);
+            const state = await readDigestDeployState(stacks, "demo", "app");
+            expect(state.kind).toBe("ok");
+            if (state.kind === "ok") expect(state.state.outcome).toBe("deployed");
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            const raw = (await Promise.all((await readdir(auditDir)).map((name) => readFile(join(auditDir, name), "utf8")))).join("");
+            expect(raw).toContain('"event":"deploy"');
+            expect(raw).toContain('"action":"digest-deploy"');
+            expect(raw).toContain(`example.invalid/repo@${DIGEST_B}`);
+        } finally {
+            await rm(stacks, { recursive: true, force: true });
+            await rm(auditDir, { recursive: true, force: true });
+        }
+    });
+
+    test("refuses an undeclared service and a foreign origin without touching Docker", async () => {
+        const { stacks, provider, inspector, calls } = await fixture({ declare: false });
+        try {
+            const app = makeApp({}, undefined, provider, undefined, stacks, inspector);
+            const session = await login(app);
+            const csrf = await csrfOf(app, session);
+            expect((await postDeploy(app, session, { csrf, service: "app", digest: DIGEST_B })).status).toBe(409);
+            expect((await postDeploy(app, session, { csrf: "wrong", service: "app", digest: DIGEST_B })).status).toBe(403);
+            expect((await postDeploy(app, session, { csrf, service: "app", digest: DIGEST_B }, "http://evil.example")).status).toBe(403);
+            expect(calls).toEqual([]);
+        } finally {
+            await rm(stacks, { recursive: true, force: true });
+        }
     });
 });
 

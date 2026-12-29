@@ -7,6 +7,7 @@ import { parseHumanBytes } from "./insights.ts";
 import { MAINTENANCE_MIN_AGE_HOURS, MAINTENANCE_PREVIEW_ARGV, parseDockerTime, type ScopeEstimate } from "./maintenance.ts";
 import { ROLLBACK_TAG } from "./self-update.ts";
 import { COMPOSE_ANY_FILES, ENV_FILENAME, isStackName, locateComposeFile } from "./stacks.ts";
+import { readDigestDeployProtectedImageIds } from "./digest-deploy-state.ts";
 
 /**
  * Local image classification and safe reclamation (ADR 0064).
@@ -518,31 +519,45 @@ export async function readDesiredImageIds(
 async function readProtectedImageIds(
     provider: ComposeProvider,
     budget: ResolutionBudget,
+    stacksRoot: string,
 ): Promise<{ ids: Set<string>; complete: boolean }> {
     const ids = new Set<string>();
     if (expired(budget)) return { ids, complete: false };
+    let rollbackComplete = false;
     try {
         const result = await provider.inspectImages([ROLLBACK_TAG], { timeoutMs: callTimeout(budget) });
-        if (result.timedOut || result.truncated) return { ids, complete: false };
-        if (result.code !== 0) {
-            if (/no such image/i.test(result.stderr)) return { ids, complete: true };
-            return { ids, complete: false };
+        if (!result.timedOut && !result.truncated) {
+            if (result.code !== 0) {
+                rollbackComplete = /no such image/i.test(result.stderr);
+            } else {
+                try {
+                    const parsed: unknown = JSON.parse(result.stdout);
+                    if (Array.isArray(parsed) && parsed.length === 1) {
+                        const entry = parsed[0];
+                        if (typeof entry === "object" && entry !== null) {
+                            const value = canonicalImageId((entry as Record<string, unknown>).Id);
+                            if (value !== null) {
+                                ids.add(value);
+                                rollbackComplete = true;
+                            }
+                        }
+                    }
+                } catch {
+                    rollbackComplete = false;
+                }
+            }
         }
-        let parsed: unknown;
-        try {
-            parsed = JSON.parse(result.stdout);
-        } catch {
-            return { ids, complete: false };
-        }
-        if (!Array.isArray(parsed) || parsed.length !== 1) return { ids, complete: false };
-        const entry = parsed[0];
-        if (typeof entry !== "object" || entry === null) return { ids, complete: false };
-        const value = canonicalImageId((entry as Record<string, unknown>).Id);
-        if (value !== null) {
-            ids.add(value);
-            return { ids, complete: true };
-        }
-        return { ids, complete: false };
+    } catch {
+        rollbackComplete = false;
+    }
+    if (!rollbackComplete) return { ids, complete: false };
+    // Digest deployment records are the second protection source (ADR 0065).
+    // A malformed state area must make the whole protected set incomplete:
+    // otherwise a recovery image could look reclaimable.
+    try {
+        const digestProtection = await readDigestDeployProtectedImageIds(stacksRoot);
+        for (const id of digestProtection.ids) ids.add(id);
+        return { ids, complete: digestProtection.complete };
     } catch {
         return { ids, complete: false };
     }
@@ -639,7 +654,7 @@ export async function loadImageStorage(deps: ImageStorageDependencies, now: numb
     let protectedIds = new Set<string>();
     let protectedComplete: boolean;
     try {
-        const protectedRead = await readProtectedImageIds(deps.provider, budget);
+        const protectedRead = await readProtectedImageIds(deps.provider, budget, deps.stacksRoot);
         protectedIds = protectedRead.ids;
         protectedComplete = protectedRead.complete;
     } catch {

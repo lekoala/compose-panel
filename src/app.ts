@@ -23,6 +23,7 @@ import {
 } from "./features/stacks/views.ts";
 import { toolboxPage, type ToolboxSourceView } from "./features/toolbox/views.ts";
 import { rolloutPage, type RolloutReadinessView } from "./features/rollout/views.ts";
+import { digestDeployPage, type DigestDeployEntry } from "./features/digest-deploy/views.ts";
 import { serverLiveView, serverPage, type ServerImageReview, type ServerVolumeReview } from "./features/server/views.ts";
 import type { NavSection, NavigationOptions, NoteKind } from "./html.ts";
 import { EMPTY, h, type SafeHtml } from "./framework/html.ts";
@@ -47,6 +48,9 @@ import { createContainerMutator, type ContainerMutator } from "./container-mutat
 import { createActionRunner, type ActionRunner } from "./action-runner.ts";
 import { checkRolloutEligibility, parseRolloutDeclaration, parseRolloutInspect, type RolloutInspect } from "./rollout.ts";
 import { runRollout, type RolloutDependencies, type RolloutPreparation } from "./rollout-run.ts";
+import { runDigestDeploy } from "./digest-deploy-run.ts";
+import { canonicalImageId, isImageDigest, readEnvValue, resolveDigestDeployTarget } from "./digest-deploy.ts";
+import { readDigestDeployState } from "./digest-deploy-state.ts";
 import { parseImageInspect, parseComposePs, summarizeServices } from "./compose-state.ts";
 import { actionArgv, buildCatalog, isActionName, parseToolboxSources, type ToolboxAction, type ToolboxSource } from "./toolbox.ts";
 import { buildExplorerUrl, parseDatabaseExplorer, type DatabaseExplorer } from "./database.ts";
@@ -475,6 +479,7 @@ export function createApp(options: AppOptions): App {
                 const drift = await managedSiteDriftReason(stackDir);
                 if (drift) return drift;
                 if (action === "down") return await managedDownDomainAdmission(stack);
+                if (action === "digest-deploy") return "Managed website runtimes are not eligible for manual digest deployment.";
                 if (action === "rollout") return await managedDatabaseAdmission(stack, action);
                 if (["up", "pull-up", "start", "restart"].includes(action)) {
                     const baseline = await managedBaselineAdmission(stack);
@@ -494,7 +499,7 @@ export function createApp(options: AppOptions): App {
                     ? "toolbox"
                     : operation.action === "rollout"
                       ? "rollout"
-                      : operation.action === "deploy" || operation.action === "baseline"
+                      : operation.action === "deploy" || operation.action === "digest-deploy" || operation.action === "baseline"
                         ? "deploy"
                         : operation.action === "backup" || operation.action === "restore"
                           ? "backup"
@@ -1396,7 +1401,7 @@ export function createApp(options: AppOptions): App {
         const stack = await readStackCompose(stacksRoot, name);
         let status: StackDetailStatus;
         try {
-            status = await loadStackDetail(stacksRoot, name, provider, { rollout: config.rolloutEnabled });
+            status = await loadStackDetail(stacksRoot, name, provider, { rollout: config.rolloutEnabled, digestDeploy: true });
         } catch (error) {
             if (error instanceof StackError) throw error;
             status = { project: null, state: "unknown", note: "The status could not be read.", services: [] };
@@ -1436,6 +1441,9 @@ export function createApp(options: AppOptions): App {
                 enabled: status.project !== null && (status.state === "running" || status.state === "stopped"),
                 mutationRunning: operation?.status === "running",
             },
+            // A valid managed-site manifest keeps its own runtime lifecycle:
+            // never offer the ordinary digest-deployment action there.
+            siteCard?.manifest ? {} : status.digestDeploy,
         )}${databaseExplorerSection(
             stack.source,
             // Only a generated site reads the link from its manifest; an
@@ -5126,6 +5134,358 @@ export function createApp(options: AppOptions): App {
         }
     }
 
+    type DigestReadinessResult = { ok: true; entries: DigestDeployEntry[] } | { ok: false; reason: string };
+
+    /**
+     * Read-only display validation for digest deployment. It intentionally
+     * exposes malformed opt-in labels while keeping disabled services absent.
+     */
+    async function collectDigestReadiness(context: ProjectContext, requested: string | null, name: string): Promise<DigestReadinessResult> {
+        if (!context.project) return { ok: false, reason: "The Compose project identity is not established." };
+        const target = {
+            project: context.project ?? undefined,
+            composeFile: context.composeFile,
+            cwd: context.cwd,
+            envFile: context.envFile ?? undefined,
+        };
+        const factsMap = await provider.serviceDeployFacts(target).catch(() => null);
+        if (factsMap === null) {
+            return { ok: false, reason: "Docker did not respond, so the digest deployment declaration could not be checked." };
+        }
+        const entries: DigestDeployEntry[] = [];
+        const missingRequested = (reason: string): DigestDeployEntry => ({
+            service: requested ?? "",
+            invalid: false,
+            ready: false,
+            reason,
+            repository: null,
+            digestEnv: null,
+            currentDigest: null,
+            runningImage: null,
+            runningImageId: null,
+            recoveryDigest: null,
+            recoveryImageId: null,
+        });
+        for (const [service, facts] of [...factsMap].sort(([a], [b]) => a.localeCompare(b))) {
+            if (requested !== null && service !== requested) continue;
+            const resolved = resolveDigestDeployTarget(service, facts);
+            if (resolved.kind === "disabled") {
+                if (requested !== null) entries.push(missingRequested("This service does not opt in to digest deployment."));
+                continue;
+            }
+            if (resolved.kind === "invalid") {
+                entries.push({
+                    service,
+                    invalid: true,
+                    ready: false,
+                    reason: resolved.reason,
+                    repository: null,
+                    digestEnv: null,
+                    currentDigest: null,
+                    runningImage: facts.image,
+                    runningImageId: null,
+                    recoveryDigest: null,
+                    recoveryImageId: null,
+                });
+                continue;
+            }
+            const declaration = resolved.declaration;
+            let ready = true;
+            let reason: string | null = null;
+            let runningImage: string | null = null;
+            let runningImageId: string | null = null;
+            if (!context.envFile) {
+                ready = false;
+                reason = "This service needs a safe .env file holding its digest variable.";
+            } else {
+                const env = await readFileSafe(context.envFile, config.maxEditBytes).catch(() => null);
+                const envValue = env ? readEnvValue(env.source, declaration.digestEnv) : null;
+                if (!env || !envValue?.ok || envValue.value !== declaration.currentDigest) {
+                    ready = false;
+                    reason = "The digest variable in .env does not control the currently resolved service image.";
+                }
+            }
+            const ids = await provider.runningContainerIds({ ...target, project: context.project ?? undefined, service }).catch(() => null);
+            if (ids === null) {
+                ready = false;
+                reason = "Docker did not respond, so this service's container could not be read.";
+            } else if (ids.length !== 1) {
+                ready = false;
+                reason = "Digest deployment currently requires exactly one running container for the selected service.";
+            } else {
+                try {
+                    const inspected = await inspector.inspect(ids[0]!);
+                    const details =
+                        inspected.code === 0 && !inspected.timedOut && !inspected.truncated
+                            ? parseContainerInspect(inspected.stdout)
+                            : null;
+                    if (!details?.running) {
+                        ready = false;
+                        reason = "The running container cannot be inspected reliably.";
+                    } else {
+                        runningImage = details.image;
+                        runningImageId = canonicalImageId(details.imageId);
+                        if (!runningImageId) {
+                            ready = false;
+                            reason = "The running container image ID cannot be identified.";
+                        }
+                    }
+                } catch {
+                    ready = false;
+                    reason = "The running container cannot be inspected reliably.";
+                }
+            }
+            let recoveryDigest: string | null = null;
+            let recoveryImageId: string | null = null;
+            let lastRequestedDigest: string | null = null;
+            let lastPhase: string | null = null;
+            let lastOutcome: string | null = null;
+            let lastUpdatedAt: string | null = null;
+            const stateRead = await readDigestDeployState(stacksRoot, name, service).catch(() => ({ kind: "unreadable" as const }));
+            if (stateRead.kind === "unreadable") {
+                ready = false;
+                reason = "The digest deployment recovery record cannot be read, so deployment is refused conservatively.";
+            } else if (stateRead.kind === "ok") {
+                if (stateRead.state.project !== context.project || stateRead.state.repository !== declaration.repository) {
+                    ready = false;
+                    reason = "The existing recovery record does not match this project and repository.";
+                } else if (!stateRead.state.recoveryDigest || !stateRead.state.recoveryImageId) {
+                    ready = false;
+                    reason = "The existing recovery record is incomplete, so deployment is refused conservatively.";
+                } else {
+                    recoveryDigest = stateRead.state.recoveryDigest;
+                    recoveryImageId = stateRead.state.recoveryImageId;
+                    lastRequestedDigest = stateRead.state.requestedDigest;
+                    lastPhase = stateRead.state.phase;
+                    lastOutcome = stateRead.state.outcome;
+                    lastUpdatedAt = stateRead.state.updatedAt;
+                    const prefix = `${declaration.repository}@`;
+                    const runningDigest =
+                        runningImage?.startsWith(prefix) && isImageDigest(runningImage.slice(prefix.length))
+                            ? runningImage.slice(prefix.length)
+                            : null;
+                    if (
+                        (stateRead.state.outcome === "deployed" || stateRead.state.outcome === "healthy") &&
+                        stateRead.state.targetImageId !== null &&
+                        runningDigest === stateRead.state.requestedDigest &&
+                        runningImageId === stateRead.state.targetImageId
+                    ) {
+                        recoveryDigest = stateRead.state.requestedDigest;
+                        recoveryImageId = stateRead.state.targetImageId;
+                    }
+                }
+            } else {
+                const prefix = `${declaration.repository}@`;
+                recoveryDigest =
+                    runningImage?.startsWith(prefix) && isImageDigest(runningImage.slice(prefix.length))
+                        ? runningImage.slice(prefix.length)
+                        : null;
+                recoveryImageId = recoveryDigest ? runningImageId : null;
+                if (!recoveryDigest || !recoveryImageId) {
+                    ready = false;
+                    reason =
+                        "The running image is not identified as an immutable digest of the declared repository, so no recovery point can be established.";
+                }
+            }
+            if (recoveryImageId) {
+                try {
+                    const inspected = await provider.inspectImages([recoveryImageId]);
+                    const images =
+                        inspected.code === 0 && !inspected.timedOut && !inspected.truncated ? parseImageInspect(inspected.stdout) : [];
+                    if (images.length !== 1 || canonicalImageId(images[0]!.id) !== recoveryImageId) {
+                        ready = false;
+                        reason = "The protected recovery image cannot be inspected locally, so deployment is refused.";
+                    }
+                } catch {
+                    ready = false;
+                    reason = "The protected recovery image cannot be inspected locally, so deployment is refused.";
+                }
+            }
+            entries.push({
+                service,
+                invalid: false,
+                ready,
+                reason,
+                repository: declaration.repository,
+                digestEnv: declaration.digestEnv,
+                currentDigest: declaration.currentDigest,
+                runningImage,
+                runningImageId,
+                recoveryDigest,
+                recoveryImageId,
+                lastRequestedDigest,
+                lastPhase,
+                lastOutcome,
+                lastUpdatedAt,
+            });
+        }
+        if (requested !== null && entries.length === 0)
+            entries.push(missingRequested("This service is not in the resolved Compose configuration."));
+        return { ok: true, entries };
+    }
+
+    async function digestManagedSiteReason(context: ProjectContext): Promise<string | null> {
+        const gate = await readManagedSiteManifestGate(context.cwd);
+        return gate.kind === "valid" ? "Managed website runtimes are not eligible for manual digest deployment." : null;
+    }
+
+    async function renderDigestDeploy(
+        name: string,
+        csrf: string,
+        service: string | null,
+        options: { notice?: { kind: NoteKind; text: string }; error?: { title: string; message: string }; status?: number } = {},
+    ): Promise<Response> {
+        const context = await resolveProjectContext(stacksRoot, name, provider);
+        if (context.kind === "invalid") throw new StackError(ENV_NOT_REGULAR, 409);
+        if (context.kind === "ambiguous") {
+            throw new StackError("The panel cannot tell which Docker Compose project belongs to this stack.", 409);
+        }
+        if (context.kind === "unavailable") {
+            throw new StackError("Docker did not respond, so digest deployment readiness could not be checked.", 503);
+        }
+        if (context.kind === "absent") {
+            throw new StackError("This stack is not deployed yet. Initial digest deployment is not supported.", 409);
+        }
+        const managedReason = await digestManagedSiteReason(context);
+        if (managedReason) throw new StackError(managedReason, 409);
+        const readiness = await collectDigestReadiness(context, service, name);
+        if (!readiness.ok) throw new StackError(readiness.reason, 503);
+        return htmlResponse(
+            digestDeployPage({
+                stack: name,
+                csrf,
+                service,
+                entries: readiness.entries,
+                busy: operations.forStack(name)?.status === "running",
+                notice: options.notice,
+                error: options.error,
+                access,
+                instanceName: config.instanceName || undefined,
+                timezone: config.timeZone || undefined,
+                nav: await sidebarNav("stacks", name),
+            }),
+            options.status ?? 200,
+        );
+    }
+
+    async function handleDigestDeployStart(request: Request, name: string, session: Session): Promise<Response> {
+        const csrf = session.csrf;
+        const back = `/stacks/${encodeURIComponent(name)}/deploy-image`;
+        const guard = await guardedForm(request, session, { back });
+        if (!guard.ok) return guard.response;
+        const form = guard.form;
+        const service = (form.get("service") ?? "").trim();
+        const digest = (form.get("digest") ?? "").trim();
+        if (!isComposeServiceName(service)) {
+            return renderDigestDeploy(name, csrf, null, {
+                error: { title: "Nothing was run.", message: "This service name is not valid." },
+                status: 400,
+            });
+        }
+        if (!isImageDigest(digest)) {
+            return renderDigestDeploy(name, csrf, service, {
+                error: { title: "Nothing was run.", message: "The requested digest must be one full lowercase sha256 digest." },
+                status: 400,
+            });
+        }
+        const context = await resolveProjectContext(stacksRoot, name, provider);
+        if (context.kind === "invalid") throw new StackError(ENV_NOT_REGULAR, 409);
+        if (context.kind === "ambiguous") {
+            throw new StackError("The panel cannot tell which Docker Compose project belongs to this stack. Nothing was run.", 409);
+        }
+        if (context.kind === "unavailable") {
+            throw new StackError("Docker did not respond, so the panel could not check this stack. Nothing was run.", 503);
+        }
+        if (context.kind === "absent") {
+            throw new StackError("This stack is not deployed yet. Initial digest deployment is not supported.", 409);
+        }
+        const managedReason = await digestManagedSiteReason(context);
+        if (managedReason) throw new StackError(`${managedReason} Nothing was run.`, 409);
+        const readiness = await collectDigestReadiness(context, service, name);
+        const entry = readiness.ok ? readiness.entries.find((item) => item.service === service) : undefined;
+        if (!readiness.ok || !entry?.ready) {
+            const reason = readiness.ok ? (entry?.reason ?? "This service is not ready for digest deployment.") : readiness.reason;
+            await recordAudit({
+                event: "deploy",
+                result: "refused",
+                actor: clientKey(request, config),
+                stack: name,
+                action: "digest-deploy",
+                service,
+                detail: reason,
+            });
+            return renderDigestDeploy(name, csrf, service, {
+                error: { title: "Nothing was run.", message: reason },
+                status: readiness.ok ? 409 : 503,
+            });
+        }
+        if (!sessions.isActive(session.id)) {
+            await recordAudit({
+                event: "deploy",
+                result: "refused",
+                actor: clientKey(request, config),
+                stack: name,
+                action: "digest-deploy",
+                service,
+                detail: "session ended",
+            });
+            return sessionEnded();
+        }
+        try {
+            if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+            operations.startDigestDeploy({
+                stack: name,
+                service,
+                project: context.project ?? undefined,
+                run: async ({ onOutput, record }) => {
+                    if (aboutRoutes.isPending()) throw new OperationsDisabledError(SELF_UPDATE_RUNNING);
+                    return runDigestDeploy({
+                        root: stacksRoot,
+                        stack: name,
+                        service,
+                        digest,
+                        maxBytes: config.maxEditBytes,
+                        commandTimeoutMs: config.operationTimeoutMs,
+                        resolveContext: () => resolveProjectContext(stacksRoot, name, provider),
+                        provider,
+                        inspector,
+                        onOutput,
+                        record,
+                        isShuttingDown: () => shuttingDown || operations.isShuttingDown(),
+                        isSessionActive: () => sessions.isActive(session.id),
+                    });
+                },
+            });
+            await recordAudit({
+                event: "deploy",
+                result: "started",
+                actor: clientKey(request, config),
+                stack: name,
+                action: "digest-deploy",
+                service,
+                detail: `${entry.repository}@${digest}`,
+            });
+            return redirect(`/stacks/${encodeURIComponent(name)}`, 303);
+        } catch (error) {
+            if (error instanceof StackBusyError || error instanceof OperationsDisabledError) {
+                await recordAudit({
+                    event: "deploy",
+                    result: "refused",
+                    actor: clientKey(request, config),
+                    stack: name,
+                    action: "digest-deploy",
+                    service,
+                    detail: error.message,
+                });
+                return renderDigestDeploy(name, csrf, service, {
+                    error: { title: "Nothing was run.", message: `${error.message} Nothing was run.` },
+                    status: 409,
+                });
+            }
+            throw error;
+        }
+    }
+
     function sseError(error: unknown): Response {
         if (error instanceof StackError) return plain(error.message, error.status);
         console.error("Internal error", error);
@@ -5354,6 +5714,15 @@ export function createApp(options: AppOptions): App {
                 return routeError(error, session.csrf, safeName(deployMatch[1]!));
             }
         }
+        const digestDeployMatch = /^\/stacks\/([^/]+)\/deploy-image$/.exec(url.pathname);
+        if (digestDeployMatch && method !== "GET" && method !== "HEAD") {
+            if (method !== "POST") return methodNotAllowed("GET, POST");
+            try {
+                return await handleDigestDeployStart(request, decodeName(digestDeployMatch[1]!), session);
+            } catch (error) {
+                return routeError(error, session.csrf, safeName(digestDeployMatch[1]!));
+            }
+        }
         const operationsMatch = /^\/stacks\/([^/]+)\/operations$/.exec(url.pathname);
         if (operationsMatch) {
             if (method !== "POST") return methodNotAllowed("POST");
@@ -5501,6 +5870,16 @@ export function createApp(options: AppOptions): App {
                 return method === "HEAD" ? withoutBody(response) : response;
             }
             if (toolboxMatch) return await renderToolbox(decodeName(toolboxMatch[1]!), session.csrf);
+            if (digestDeployMatch) {
+                const serviceParam = url.searchParams.get("service");
+                if (serviceParam !== null && !isComposeServiceName(serviceParam)) {
+                    return await renderDigestDeploy(decodeName(digestDeployMatch[1]!), session.csrf, null, {
+                        error: { title: "Not found.", message: "This service name is not valid." },
+                        status: 400,
+                    });
+                }
+                return await renderDigestDeploy(decodeName(digestDeployMatch[1]!), session.csrf, serviceParam || null);
+            }
             if (rolloutMatch) {
                 const serviceParam = url.searchParams.get("service");
                 if (serviceParam !== null && !isComposeServiceName(serviceParam)) {

@@ -19,6 +19,7 @@ A trusted technical administrator. No multi-tenancy, no access for untrusted use
 - Show read-only Docker diagnostics: engine facts, per-container and per-stack CPU/memory, and Docker-managed disk usage, with no history and no host agent ([ADR 0015](adr/0015-readonly-engine-insights.md)).
 - Run a stack's declared, non-interactive application actions (Composer, npm or Bun scripts, or fixed commands) from a dedicated page, one at a time under the per-stack lock, with live bounded output and no arbitrary command ([ADR 0026](adr/0026-application-toolbox.md)).
 - Run an opt-in rollout of one explicitly declared service: start a second instance, wait for it to become healthy, optionally drain the old one, then stop and remove only the old container, with conditional cleanup before drainage and an intervention after it ([ADR 0035](adr/0035-optional-service-rollout.md)).
+- Manually deploy one exact immutable image digest to one explicitly declared ordinary Compose service, with complete effective-configuration proof, a protected recovery image, byte-preserving `.env` promotion, single-service recreation and deployed/healthy verification; no zero-downtime or machine trigger is claimed ([ADR 0065](adr/0065-digest-deploy.md)).
 - Show non-loopback server interface addresses with copyable fields, and list host-maintained local image build recipes as copyable operator scripts without executing them ([ADR 0068](adr/0068-server-resources-and-image-build-recipes.md)).
 - Maintain Docker storage from the Server page, manual only: a fixed build-cache prune with a one-week floor, and local images classified as Used, Desired, Protected or Reclaimable — explicit removal of selected immutable IDs after review, revalidated per image, no `--force`, one run at a time under the global engine lock, authenticated and CSRF-protected, never containers or networks, and no scheduler ([ADR 0040](adr/0040-docker-storage-maintenance.md), [ADR 0064](adr/0064-explicit-image-reclamation.md)). Exact unused local volumes may also be selected, reviewed by name and creation timestamp, and removed one at a time after fresh identity revalidation, with no bulk prune and no `--force` ([ADR 0068](adr/0068-server-resources-and-image-build-recipes.md)).
 - Link a stack to an external database explorer (LibreDB Studio, Adminer, pgAdmin…) through a declarative `x-compose-panel.database` extension, without the panel contacting the explorer, holding a credential or opening a database ([ADR 0027](adr/0027-external-database-explorer-links.md)).
@@ -52,6 +53,9 @@ scheduler.
 
 - A bounded, opt-in rollout of one declared service, which is not a general
   orchestrator ([ADR 0035](adr/0035-optional-service-rollout.md)).
+- Manual digest-pinned deployment of one declared ordinary Compose service,
+  with `.env` remaining the durable desired state and rollback remaining an
+  explicit later deployment ([ADR 0065](adr/0065-digest-deploy.md)).
 - A declared, non-interactive application action toolbox built from each
   project's own Composer/npm/Bun scripts, not a terminal and not generic
   command execution ([ADR 0026](adr/0026-application-toolbox.md)).
@@ -170,10 +174,11 @@ These are current gaps in implemented features, not product refusals.
   pilot record stays the historical partial result.
 - Service rollout refuses published ports; the Caddy loopback-port integration is
   therefore incompatible. There is no official discovery-proxy recipe yet.
-- Ordinary Compose stacks have no digest deployment operation yet: [ADR 0065](adr/0065-digest-deploy.md)'s
-  declaration parsing, `.env` promotion and scope primitive exist without a
-  route, UI or rollback point. The previous image is not yet recorded as a
-  protected rollback point for ordinary stacks.
+- Digest deployment for ordinary Compose stacks is manual and single-instance:
+  it does not create an initial deployment, support several replicas or an
+  explicit Compose `platform`, provide zero-downtime, roll back automatically,
+  or accept a CI/machine trigger yet. Rollback is a later explicit deployment
+  of the protected verified digest ([ADR 0065](adr/0065-digest-deploy.md)).
 - Docker image reclamation protects `compose-panel:rollback` and declared images
   and removes only explicitly selected Reclaimable IDs. The build-cache prune
   keeps Docker's one-week age floor, and there is no automatic retention or

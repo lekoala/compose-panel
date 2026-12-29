@@ -220,7 +220,7 @@ export function createManagedSiteMachineRoutes({
                     const decided = (outcome: AppActionOutcome): "refused" | "failed" | "succeeded" =>
                         "refused" in outcome
                             ? "refused"
-                            : "intervention" in outcome
+                            : "intervention" in outcome || "unknown" in outcome
                               ? "failed"
                               : outcome.code === 0
                                 ? "succeeded"
@@ -422,7 +422,7 @@ export function createManagedSiteMachineRoutes({
                     const result: ManagedSiteBackupTriggerResult =
                         "refused" in outcome
                             ? "refused"
-                            : "intervention" in outcome
+                            : "intervention" in outcome || "unknown" in outcome
                               ? "failed"
                               : outcome.code === 0
                                 ? "succeeded"

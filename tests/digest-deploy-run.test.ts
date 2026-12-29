@@ -1,0 +1,315 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runDigestDeploy, publishDigestEnvFile, type DigestDeployRunDependencies } from "../src/digest-deploy-run.ts";
+import { readDigestDeployState } from "../src/digest-deploy-state.ts";
+import type { CommandResult } from "../src/docker.ts";
+import type { ProjectContext } from "../src/status.ts";
+
+const DIGEST_A = `sha256:${"a".repeat(64)}`;
+const DIGEST_B = `sha256:${"b".repeat(64)}`;
+const IMAGE_A = `sha256:${"1".repeat(64)}`;
+const IMAGE_B = `sha256:${"2".repeat(64)}`;
+const DIGEST_C = `sha256:${"c".repeat(64)}`;
+const IMAGE_C = `sha256:${"3".repeat(64)}`;
+const CONTAINER = "c".repeat(64);
+const REPO = "ghcr.io/acme/app";
+
+function ok(stdout = ""): CommandResult {
+    return { code: 0, stdout, stderr: "", timedOut: false, truncated: false };
+}
+
+function imageInspect(id: string, reference?: string): CommandResult {
+    return ok(JSON.stringify([{ Id: id, RepoTags: [], RepoDigests: reference ? [reference] : [] }]));
+}
+
+function containerInspect(image: string, imageId: string, health: string | null = null): CommandResult {
+    return ok(
+        JSON.stringify([
+            {
+                Id: CONTAINER,
+                Name: "/demo-app-1",
+                Image: imageId,
+                Config: { Image: image },
+                State: { Status: "running", Running: true, ...(health ? { Health: { Status: health } } : {}) },
+                HostConfig: {},
+                NetworkSettings: {},
+            },
+        ]),
+    );
+}
+
+interface Harness {
+    deps: DigestDeployRunDependencies;
+    dir: string;
+    envPath: string;
+    calls: {
+        pull: string[];
+        recreate: number;
+        verifiedCandidate: string | null;
+    };
+    setTarget(digest: string, imageId: string): void;
+}
+
+async function harness(
+    options: {
+        mutateEnvDuringPull?: boolean;
+        mutateComposeDuringPull?: boolean;
+        pullFails?: boolean;
+        health?: string | null;
+        postPublishEdit?: boolean;
+    } = {},
+): Promise<Harness> {
+    const dir = await mkdtemp(join(tmpdir(), "cp-digest-run-"));
+    const composePath = join(dir, "compose.yaml");
+    const envPath = join(dir, ".env");
+    await writeFile(composePath, "services:\n  app:\n    image: ghcr.io/acme/app@${APP_DIGEST}\n", "utf8");
+    await writeFile(envPath, `# keep me\nAPP_DIGEST=${DIGEST_A} # current\nUNRELATED='do not touch'\n`, "utf8");
+    const context: ProjectContext = {
+        kind: "resolved",
+        project: "demo",
+        composeFile: composePath,
+        filename: "compose.yaml",
+        cwd: dir,
+        envFile: envPath,
+    };
+    const calls = { pull: [] as string[], recreate: 0, verifiedCandidate: null as string | null };
+    let targetDigest = DIGEST_B;
+    let targetImageId = IMAGE_B;
+    let desiredDigest = DIGEST_A;
+    let runningImage = `${REPO}@${DIGEST_A}`;
+    let runningImageId = IMAGE_A;
+    const deps: DigestDeployRunDependencies = {
+        root: dir,
+        stack: "demo",
+        service: "app",
+        digest: DIGEST_B,
+        maxBytes: 1024 * 1024,
+        commandTimeoutMs: 1000,
+        resolveContext: async () => context,
+        provider: {
+            serviceDeployFacts: async () =>
+                new Map([
+                    [
+                        "app",
+                        {
+                            image: `${REPO}@${desiredDigest}`,
+                            build: false,
+                            labels: { enabled: "true", repository: REPO, digestEnv: "APP_DIGEST" },
+                        },
+                    ],
+                ]),
+            verifyDigestPromotion: async (input) => {
+                calls.verifiedCandidate = await readFile(input.candidateEnvFile, "utf8");
+                return { ok: true };
+            },
+            pullImageExact: async (input) => {
+                calls.pull.push(input.reference);
+                if (options.mutateEnvDuringPull) await writeFile(envPath, "APP_DIGEST=sha256:external\n", "utf8");
+                if (options.mutateComposeDuringPull) await writeFile(composePath, "# external operator edit\n", "utf8");
+                if (options.pullFails) return { ...ok(), code: 1, stderr: "pull failed" };
+                return ok();
+            },
+            inspectImages: async (refs) => {
+                const requested = `${REPO}@${targetDigest}`;
+                if (refs[0] === requested) return imageInspect(targetImageId, requested);
+                if (refs[0] === runningImageId) return imageInspect(runningImageId);
+                if (refs[0] === IMAGE_A) return imageInspect(IMAGE_A);
+                return { code: 1, stdout: "", stderr: "no such image", timedOut: false, truncated: false };
+            },
+            runningContainerIds: async () => [CONTAINER],
+            recreateService: async () => {
+                calls.recreate += 1;
+                desiredDigest = targetDigest;
+                runningImage = `${REPO}@${targetDigest}`;
+                runningImageId = targetImageId;
+                return ok();
+            },
+        },
+        inspector: {
+            inspect: async () => containerInspect(runningImage, runningImageId, options.health ?? null),
+        },
+        onOutput: () => {},
+    };
+    if (options.postPublishEdit) {
+        deps.publishEnv = async (input) => {
+            const result = await publishDigestEnvFile(input);
+            await writeFile(envPath, "APP_DIGEST=sha256:external\n", "utf8");
+            return result;
+        };
+    }
+    return {
+        deps,
+        dir,
+        envPath,
+        calls,
+        setTarget: (digest, imageId) => {
+            targetDigest = digest;
+            targetImageId = imageId;
+        },
+    };
+}
+
+describe("manual digest deployment phase machine", () => {
+    test("publishes only the digest line, recreates one service and records the new recovery point", async () => {
+        const h = await harness();
+        try {
+            const outcome = await runDigestDeploy(h.deps);
+            expect("code" in outcome && outcome.code).toBe(0);
+            expect(h.calls.pull).toEqual([`${REPO}@${DIGEST_B}`]);
+            expect(h.calls.recreate).toBe(1);
+            expect(h.calls.verifiedCandidate).toContain(`APP_DIGEST=${DIGEST_B} # current`);
+            expect(await readFile(h.envPath, "utf8")).toBe(`# keep me\nAPP_DIGEST=${DIGEST_B} # current\nUNRELATED='do not touch'\n`);
+            const state = await readDigestDeployState(h.dir, "demo", "app");
+            expect(state.kind).toBe("ok");
+            if (state.kind === "ok") {
+                expect(state.state.outcome).toBe("deployed");
+                expect(state.state.recoveryDigest).toBe(DIGEST_A);
+                expect(state.state.recoveryImageId).toBe(IMAGE_A);
+                expect(state.state.targetImageId).toBe(IMAGE_B);
+                expect(state.state.previousDesiredDigest).toBe(DIGEST_A);
+            }
+        } finally {
+            await rm(h.dir, { recursive: true, force: true });
+        }
+    });
+
+    test("a later verified runtime becomes recovery while a first success preserves its predecessor", async () => {
+        const h = await harness();
+        try {
+            const first = await runDigestDeploy(h.deps);
+            expect("code" in first && first.code).toBe(0);
+            let state = await readDigestDeployState(h.dir, "demo", "app");
+            expect(state.kind).toBe("ok");
+            if (state.kind === "ok") {
+                expect(state.state.recoveryDigest).toBe(DIGEST_A);
+                expect(state.state.recoveryImageId).toBe(IMAGE_A);
+            }
+
+            h.setTarget(DIGEST_C, IMAGE_C);
+            h.deps.digest = DIGEST_C;
+            const second = await runDigestDeploy(h.deps);
+            expect("code" in second && second.code).toBe(0);
+            state = await readDigestDeployState(h.dir, "demo", "app");
+            expect(state.kind).toBe("ok");
+            if (state.kind === "ok") {
+                expect(state.state.requestedDigest).toBe(DIGEST_C);
+                expect(state.state.previousDesiredDigest).toBe(DIGEST_B);
+                expect(state.state.recoveryDigest).toBe(DIGEST_B);
+                expect(state.state.recoveryImageId).toBe(IMAGE_B);
+            }
+        } finally {
+            await rm(h.dir, { recursive: true, force: true });
+        }
+    });
+
+    test("redeploying the same verified digest keeps the previous recovery point", async () => {
+        const h = await harness();
+        try {
+            const first = await runDigestDeploy(h.deps);
+            expect("code" in first && first.code).toBe(0);
+            const second = await runDigestDeploy(h.deps);
+            expect("code" in second && second.code).toBe(0);
+            const state = await readDigestDeployState(h.dir, "demo", "app");
+            expect(state.kind).toBe("ok");
+            if (state.kind === "ok") {
+                expect(state.state.requestedDigest).toBe(DIGEST_B);
+                expect(state.state.recoveryDigest).toBe(DIGEST_A);
+                expect(state.state.recoveryImageId).toBe(IMAGE_A);
+            }
+        } finally {
+            await rm(h.dir, { recursive: true, force: true });
+        }
+    });
+
+    test("a pull failure leaves desired state unchanged and starts no activation record", async () => {
+        const h = await harness({ pullFails: true });
+        try {
+            const outcome = await runDigestDeploy(h.deps);
+            expect("code" in outcome && outcome.code).not.toBe(0);
+            expect(h.calls.recreate).toBe(0);
+            expect(await readFile(h.envPath, "utf8")).toContain(`APP_DIGEST=${DIGEST_A}`);
+            expect((await readDigestDeployState(h.dir, "demo", "app")).kind).toBe("none");
+        } finally {
+            await rm(h.dir, { recursive: true, force: true });
+        }
+    });
+
+    test("an external Compose edit during the pull is never overwritten", async () => {
+        const h = await harness({ mutateComposeDuringPull: true });
+        try {
+            const outcome = await runDigestDeploy(h.deps);
+            expect("code" in outcome && outcome.code).not.toBe(0);
+            expect(h.calls.recreate).toBe(0);
+            expect(await readFile(join(h.dir, "compose.yaml"), "utf8")).toBe("# external operator edit\n");
+            expect(await readFile(h.envPath, "utf8")).toContain(`APP_DIGEST=${DIGEST_A}`);
+        } finally {
+            await rm(h.dir, { recursive: true, force: true });
+        }
+    });
+
+    test("failed recovery protection leaves .env unchanged and recreates nothing", async () => {
+        const h = await harness();
+        h.deps.writeState = async () => {
+            throw new Error("state write failed");
+        };
+        try {
+            const outcome = await runDigestDeploy(h.deps);
+            expect("code" in outcome && outcome.code).not.toBe(0);
+            expect(h.calls.recreate).toBe(0);
+            expect(await readFile(h.envPath, "utf8")).toContain(`APP_DIGEST=${DIGEST_A}`);
+        } finally {
+            await rm(h.dir, { recursive: true, force: true });
+        }
+    });
+
+    test("an external .env edit during the pull is never overwritten", async () => {
+        const h = await harness({ mutateEnvDuringPull: true });
+        try {
+            const outcome = await runDigestDeploy(h.deps);
+            expect("code" in outcome && outcome.code).not.toBe(0);
+            expect(h.calls.recreate).toBe(0);
+            expect(await readFile(h.envPath, "utf8")).toBe("APP_DIGEST=sha256:external\n");
+            const state = await readDigestDeployState(h.dir, "demo", "app");
+            expect(state.kind).toBe("ok");
+            if (state.kind === "ok") {
+                expect(state.state.outcome).toBe("failed");
+                expect(state.state.recoveryDigest).toBe(DIGEST_A);
+                expect(state.state.recoveryImageId).toBe(IMAGE_A);
+            }
+        } finally {
+            await rm(h.dir, { recursive: true, force: true });
+        }
+    });
+
+    test("an external edit after publication stops before recreation as intervention", async () => {
+        const h = await harness({ postPublishEdit: true });
+        try {
+            const outcome = await runDigestDeploy(h.deps);
+            expect("intervention" in outcome).toBe(true);
+            expect(h.calls.recreate).toBe(0);
+            const state = await readDigestDeployState(h.dir, "demo", "app");
+            expect(state.kind).toBe("ok");
+            if (state.kind === "ok") {
+                expect(state.state.outcome).toBe("intervention");
+                expect(state.state.recoveryDigest).toBe(DIGEST_A);
+            }
+        } finally {
+            await rm(h.dir, { recursive: true, force: true });
+        }
+    });
+
+    test("a passed Docker healthcheck records the healthy outcome", async () => {
+        const h = await harness({ health: "healthy" });
+        try {
+            const outcome = await runDigestDeploy(h.deps);
+            expect("code" in outcome && outcome.code).toBe(0);
+            const state = await readDigestDeployState(h.dir, "demo", "app");
+            expect(state.kind).toBe("ok");
+            if (state.kind === "ok") expect(state.state.outcome).toBe("healthy");
+        } finally {
+            await rm(h.dir, { recursive: true, force: true });
+        }
+    });
+});

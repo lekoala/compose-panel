@@ -61,22 +61,21 @@ and [product.md](product.md#assumed-non-goals).
   [validation/rollout-proxy-exploration-2026-12-15.md](validation/rollout-proxy-exploration-2026-12-15.md).
   No runtime change before that result.
 - **Digest-pinned deployment for ordinary stacks.** [ADR 0065](adr/0065-digest-deploy.md)
-  is accepted and its first slice (declaration parsing, `.env` promotion and
-  provider projection) is implemented. Remaining vertical changes:
-  1. **Manual deploy:** pull the exact digest, prove that promotion changes only
-     the target service's effective image - including inline configs and
-     secrets, not only Compose service hashes - promote `.env`, recreate that
-     service and verify the deployed image identity and health when declared.
-  2. **Recovery point and explicit rollback:** keep a minimal disposable panel
-     record and protect the previous image before activation. Distinguish the
-     previous desired digest from the last known good deployment so successive
-     failed deployments cannot lose the recovery point. Rollback is an explicit
-     deployment of that digest, not an automatic reverse.
-  3. **Stack-scoped CI trigger:** authenticated digest-only trigger with nonce
+  manual deployment is implemented: exact pull, complete promotion proof,
+  recovery-image protection, `.env` publication, single-service recreation and
+  image/health verification. Remaining vertical changes:
+  1. **Initial deployment and wider service shapes.** The first slice requires
+     one already running container and refuses several replicas and an explicit
+     Compose `platform`; supporting those cases needs explicit proof, not a
+     relaxed default.
+  2. **Stack-scoped CI trigger:** authenticated digest-only trigger with nonce
      replay protection, bounded status and no duplicate deployment after a lost
      response or timeout. A crash leaves a documented intermediate state
      reconciled through **recreate pending**, with no durable queue or automatic
      recovery.
+  3. **Zero-downtime composition.** Digest deployment currently recreates the
+     service with downtime. Combining it with the rollout contract and a
+     compatible proxy recipe remains separate work.
 - **Compose override files.** Stacks with `compose.override.yaml`, or several
   primary files, are refused today. Supporting them means editing and
   validating several files as one project (see ADR 0004).

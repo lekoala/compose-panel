@@ -25,6 +25,73 @@ or correct the mount permissions; there is no unsafe overwrite fallback.
 Project collision checks cover deployed Docker projects. Two undeployed folders
 may still declare the same `name:`; Up checks ownership again before deployment.
 
+## Manual digest deployment
+
+An ordinary Compose service can opt in to exact-image deployment with three
+labels and a digest variable in `.env`:
+
+```yaml
+services:
+  app:
+    image: ghcr.io/acme/app@${APP_DIGEST}
+    labels:
+      panel.deploy.enabled: "true"
+      panel.deploy.repository: "ghcr.io/acme/app"
+      panel.deploy.digest-env: "APP_DIGEST"
+```
+
+`.env` contains one full lowercase digest, for example
+`APP_DIGEST=sha256:<64 lowercase hex characters>`. The declared repository has
+no tag or digest. The service must already run as exactly one container, must
+not build locally, use several replicas or declare an explicit Compose
+`platform`, and its current `.env` value must be the one Compose resolves in
+its image. Managed website runtimes are not eligible.
+
+On the stack page, use **Deploy image…**, review the service identity, current
+desired digest, running image and known recovery point, enter the full
+requested `sha256:…` digest and confirm. There is no strategy selector and no
+automatic-rollback option. The operation then:
+
+1. revalidates the declaration under the per-stack lock;
+2. builds a candidate `.env` in memory and proves with `docker compose config`
+   that the promotion changes only the selected service image — no service or
+   top-level resource, config, secret or unrelated service field;
+3. pulls exactly `repository@sha256:…` with the Docker CLI and inspects the
+   local image ID resolved for that immutable reference;
+4. writes one bounded attempt record below
+   `<stacksRoot>/.compose-panel/digest-deploy/<stack>/<service>.json`, keeping
+   the previously verified recovery digest and image ID. That image is
+   classified as Protected and is not offered for explicit image reclamation.
+   When a later attempt starts, the current artifact becomes the recovery point
+   only if its earlier verification and still-running image identity both match
+   the record;
+5. backs up `.env` and atomically replaces only the digest value, preserving
+   unrelated bytes, comments, quoting, ownership and mode. An external edit is
+   a conflict and is never overwritten;
+6. recreates only the selected service with
+   `docker compose up -d --no-deps --no-build --pull never <service>`;
+7. verifies that the single running container uses the resolved local image ID,
+   then waits for Docker health when the container has a healthcheck.
+
+The outcome is deliberately limited to **Deployed**, **Healthy**, **Unhealthy**
+or **Unknown/intervention**. Deployed proves only the running artifact; it does
+not prove that an application endpoint serves traffic. Healthy means Docker's
+own healthcheck passed. A failure after `.env` publication does not restore the
+file silently: the new digest remains desired state, the service can show
+**Recreate pending**, and the operator reconciles with the normal Docker CLI.
+Nothing is replayed, resumed or rolled back automatically after a crash.
+
+Rollback is not a separate reverse operation: open **Deploy image…** for the
+service, copy the protected recovery digest shown there into the requested
+digest field, and confirm. That both restores the digest as desired state in
+`.env` and recreates the service. If you only want to repair desired state
+without recreating, edit `.env` deliberately in the stack editor instead; the
+service then remains **Recreate pending** until an explicit Up or a later digest
+deployment. Failed attempts do not replace the last verified recovery point.
+The panel-owned record is only evidence and protection metadata; hosted
+applications do not depend on it. CI-triggered digest deployment,
+zero-downtime rollout and multi-service promotion are not implemented.
+
 The panel runs real Docker commands for state, validation, operations and log follows. On Windows, developing HTML and pure logic is possible without Docker. Process, signal and Docker tests must pass on Linux (CI).
 
 ## Safety of future commands

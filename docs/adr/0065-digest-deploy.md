@@ -1,15 +1,16 @@
 # ADR 0065 - Digest-pinned deployment for ordinary Compose stacks
 
-Status: accepted (2026-12-15). First slice implemented: declaration parsing and
-`.env` digest promotion. The operation, state file and CI route follow as
-separate vertical changes on the same contract.
+Status: accepted (2026-12-15). Manual single-service deployment implemented:
+declaration parsing, complete candidate-scope proof, exact pull, recovery
+protection, `.env` promotion, targeted recreation and image/health verification.
+The CI route remains a separate future vertical change on the same contract.
 
 ## Context
 
 - The managed-site CI trigger promotes an exact Git commit into an immutable
   release ([ADR 0050](0050-ci-triggered-deploy.md)). Ordinary Compose stacks
-  have no equivalent path: CI builds an image, but asking the panel to deploy
-  one exact digest is not accepted yet.
+  need the equivalent artifact path in two steps: a manual verified digest
+  deployment first, then a machine-triggered form of the same operation.
 - Reproducible deployment and zero-downtime are separate concerns. A digest
   deployment can recreate a service with brief downtime first; the rollout
   ([ADR 0035](0035-optional-service-rollout.md)) and its proxy recipe come
@@ -19,8 +20,8 @@ separate vertical changes on the same contract.
   that.
 - `docker compose` already reads `.env`; promoting the digest there keeps
   `docker compose up` reproducible and avoids a silent revert to an older image.
-- `compose-panel:rollback` and future previous digests must be protected from
-  image reclamation ([ADR 0064](0064-explicit-image-reclamation.md)).
+- `compose-panel:rollback` and digest-deployment recovery images must be
+  protected from image reclamation ([ADR 0064](0064-explicit-image-reclamation.md)).
 
 ## Decision
 
@@ -46,8 +47,9 @@ services:
   build-based service is refused.
 - The effective service image resolved by Compose must be exactly
   `${repository}@${currentDigest}` with one full lowercase sha256 digest.
-- A request carries only a digest and the replay fields. A tag, short digest or
-  another repository is refused before any lock or Docker work.
+- The browser request carries only the service selection and one full lowercase
+  sha256 digest. A tag, short digest or another repository is refused before any
+  lock or Docker work. Replay fields belong only to the future CI trigger.
 
 ### Desired state is `.env`
 
@@ -65,8 +67,7 @@ services:
 - Before the write becomes durable, the promoted value must be validated with
   `docker compose config` and the effective service image must be verified as
   exactly `${repository}@${digest}`. Declaring `digest-env` in a label while
-  `image:` uses another variable is therefore refused at the next slice; it is
-  not proven by the declaration parsing alone. The write uses the existing
+  `image:` uses another variable is therefore refused. The write uses the existing
   backup, concurrent-change detection and atomic write rules of the editor.
 
 ### Promotion scope
@@ -80,15 +81,13 @@ interpolated into a label, an environment entry or a command. Promoting it for
 `app` would then change the desired state of `worker` without it being
 selected.
 
-- Candidate validation therefore compares the effective configuration of every
-  service before and after the `.env` change (the `config --hash` service hashes
-  when the Compose capability is available), not only the target image. Any
-  difference outside the target service, including an added or removed service,
-  refuses the promotion. When the effective hashes cannot be obtained, the
+- Candidate validation compares the complete effective `docker compose config
+  --format json` tree before and after the `.env` change. No service may be
+  added or removed, every unselected service must be structurally unchanged,
+  every top-level resource (including inline configs and secrets) must be
+  unchanged, and the selected service may differ only in its effective image.
+  That image must resolve exactly to `${repository}@${digest}`; otherwise the
   promotion is refused rather than assumed safe.
-- This first slice provides the pure scope check
-  (`verifyPromotionScope(before, after, targetService)`); the deployment
-  operation must call it before the durable write.
 - A future increment may accept an explicit selection of several services
   sharing the same artifact (for example an application and its workers); it
   must name them explicitly and verify every unselected service is unchanged.
@@ -100,16 +99,28 @@ selected.
 
 ### Deployment sequence and crash windows
 
-1. Resolve the declaration and validate the requested digest.
-2. Pull the exact digest and record the local image ID Docker resolved for it.
-3. Protect the currently running image as the rollback point before any file
-   mutation.
-4. Record the attempt (requested digest, previous digest, resolved image ID,
-   phase) in a small panel-owned file under `<stacksRoot>/.compose-panel/`.
-5. Promote the digest in `.env`.
+1. Resolve the declaration, project, effective image, exactly one running
+   inspectable container and the protected recovery point. The first slice
+   refuses an initial deployment, several replicas and an explicit Compose
+   `platform`.
+2. Build the candidate `.env` in memory and prove the complete
+   effective-configuration scope before any mutation.
+3. Pull the exact immutable reference with a fixed digest-only command and
+   inspect the local image ID Docker resolved for it. Manifest digest, platform
+   manifest digest and local image ID are not treated as interchangeable. When
+   a prior record exists, the currently running artifact becomes the new
+   recovery point only if the record proves its verification and Docker still
+   runs that exact image; otherwise the older recovery point is preserved.
+4. Re-read the files and context after the slow pull, confirm the recovery
+   image still exists, and record the bounded attempt (target identity,
+   requested and previous desired digests, recovery identity, target image ID,
+   phase and outcome) under `<stacksRoot>/.compose-panel/digest-deploy/`.
+5. Promote the digest in `.env` with backup, ownership/mode preservation,
+   concurrent-change detection and atomic publication. The Compose file is
+   never written.
 6. Recreate only the declared service from the local image
-   (`--no-deps --no-build --pull never`), then verify the container image ID is
-   the resolved ID.
+   (`--no-deps --no-build --pull never`), then verify the single running
+   container's image ID is the resolved ID.
 
 A crash between step 5 and step 6 is a legitimate intermediate state, not an
 error to reconcile by a new mechanism: `.env` carries the desired digest, the
@@ -124,18 +135,20 @@ automatically; the operator reconciles with Docker.
   digest pull. Container inspection proves this level only. The OCI manifest
   digest is not interchangeable with a local image ID, especially for
   multi-architecture images.
-- **Healthy**: when the service declares a healthcheck, Docker reports healthy.
+- **Healthy**: when the running container has a Docker healthcheck (declared in
+  Compose or inherited from the image), Docker reports healthy within the
+  operation budget.
 - **Serving**: an application endpoint actually receives the new traffic. It
   is not imposed on every stack (some services are not web servers); a stack
   may declare it later, and the rollout proxy recipe covers it for HTTP.
 
 ### Rollback
 
-A rollback is a new deployment of the previous digest through the same path.
-It is not an automatic reverse. The previous digest remains available because
-the rollback point is protected before activation; the operator can redeploy it
-from the recorded state or the CI. No automatic rollback on a failed healthcheck
-is added in this slice.
+A rollback is a new explicit deployment of the previous verified digest through
+the same browser path. It is not an automatic reverse and is not exposed as a
+checkbox. That digest remains available because the previous verified image is
+protected before activation; failed or unverified attempts do not replace that
+recovery point. No automatic rollback on a failed healthcheck is added.
 
 ### CI trigger
 
@@ -153,23 +166,25 @@ is added in this slice.
 ### Storage and scope
 
 - No new database, queue or scheduler. The panel-owned state is bounded to the
-  last attempt, the rollback point and the replay nonces; hosted applications
-  keep running and are recoverable without it.
+  current attempt and the verified recovery point; CI replay nonces arrive only
+  with the future machine route. Hosted applications keep running and are
+  recoverable without the panel-owned record.
 - Volumes, networks, other services and the Compose file itself are never
   modified. Only `.env` and the declared service's container are touched.
 
 ## Consequences
 
-- First vertical slice in this branch: pure declaration/validation and `.env`
-  promotion helpers with tests, plus the provider projection
-  (`src/digest-deploy.ts`, `serviceDeployFacts`). No route, pull, container
-  change or UI yet, so nothing incomplete is advertised in the panel.
+- The manual browser slice is implemented end to end with unit, HTTP and
+  isolated Docker lab coverage. It remains deliberately narrow: one already
+  running container, no replicas or explicit platform, no machine route, no
+  automatic rollback and no zero-downtime claim.
 - The rollout remains independent: digest deployment first recreates the
   service with brief downtime; zero-downtime is claimed only with a compatible
   proxy recipe.
-- The image classifier ([ADR 0064](0064-explicit-image-reclamation.md)) gets
-  the previous digest as an additional Protected source when the operation is
-  wired.
+- The image classifier ([ADR 0064](0064-explicit-image-reclamation.md)) reads
+  the verified recovery image IDs from the strict bounded state scan as an
+  additional Protected source. Malformed records make protection incomplete
+  rather than silently exposing the image.
 
 ## Alternatives rejected
 

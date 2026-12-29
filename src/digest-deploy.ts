@@ -1,11 +1,11 @@
 /**
  * Digest-pinned deployment contract for ordinary Compose stacks (ADR 0065).
  *
- * The first slice is deliberately pure: it validates one service declaration
- * read from the effective Compose configuration and promotes the requested
- * immutable digest in `.env` with comments and formatting preserved. It runs
- * no request, pull, container or state file; the deployment operation and the
- * CI trigger build on these primitives.
+ * This module is deliberately pure: it validates one service declaration read
+ * from the effective Compose configuration, proves promotion scope and promotes
+ * the requested immutable digest in `.env` with comments and formatting
+ * preserved. It runs no request, pull, container or state file; the deployment
+ * operation builds on these primitives.
  *
  * A service opts in with three labels:
  *   panel.deploy.enabled: "true"
@@ -25,6 +25,12 @@ export interface ServiceDeployFact {
     image: string | null;
     build: boolean;
     labels: DigestDeployLabels;
+    /** Explicit Compose platform, when one is declared. Unsupported by the first deployment slice. */
+    platform?: string | null;
+    /** Whether the effective configuration declares an enabled Docker healthcheck. */
+    healthcheck?: boolean;
+    /** Declared replica counts (`deploy.replicas`, `scale`); malformed values are NaN. */
+    replicas?: number[];
 }
 
 export interface DigestDeployDeclaration {
@@ -102,6 +108,13 @@ export function verifyResolvedDigestImage(image: string | null, repository: stri
     return image === `${repository}@${digest}`;
 }
 
+/** One immutable `repository@sha256:<64 lowercase hex>` reference, never a tag. */
+export function isDigestPinnedReference(value: string): boolean {
+    const parts = value.split("@");
+    if (parts.length !== 2) return false;
+    return isImageRepository(parts[0]!) && isImageDigest(parts[1]!);
+}
+
 export type PromotionScopeCheck = { ok: true } | { ok: false; reason: string };
 
 /**
@@ -137,6 +150,110 @@ export function verifyPromotionScope(
     return { ok: true };
 }
 
+/** Canonical immutable Docker image ID, or null for a short/malformed one. */
+export function canonicalImageId(value: string | null | undefined): string | null {
+    if (!value) return null;
+    const match = /^(?:sha256:)?([0-9a-f]{64})$/.exec(value);
+    return match ? `sha256:${match[1]!}` : null;
+}
+
+function objectValue(value: unknown): Record<string, unknown> | null {
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+/** JSON structural equality: object key order is insignificant, array order is not. */
+function jsonEqual(a: unknown, b: unknown): boolean {
+    if (Object.is(a, b)) return true;
+    if (Array.isArray(a) || Array.isArray(b)) {
+        if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+        return a.every((entry, index) => jsonEqual(entry, b[index]));
+    }
+    const left = objectValue(a);
+    const right = objectValue(b);
+    if (left || right) {
+        if (!left || !right) return false;
+        const leftKeys = Object.keys(left);
+        const rightKeys = Object.keys(right);
+        if (leftKeys.length !== rightKeys.length) return false;
+        return leftKeys.every((key) => Object.prototype.hasOwnProperty.call(right, key) && jsonEqual(left[key], right[key]));
+    }
+    return false;
+}
+
+function withoutImage(service: Record<string, unknown>): Record<string, unknown> {
+    const copy = { ...service };
+    delete copy.image;
+    return copy;
+}
+
+/**
+ * Prove the complete effective-configuration scope of one digest promotion.
+ * Unlike service hashes, this comparison also covers top-level networks,
+ * volumes, configs, secrets and every service field besides the selected
+ * image. It returns only a safe verdict: no interpolated value leaves the
+ * provider boundary in either direction.
+ */
+export function verifyEffectivePromotion(
+    before: unknown,
+    after: unknown,
+    targetService: string,
+    repository: string,
+    digest: string,
+): PromotionScopeCheck {
+    const beforeRoot = objectValue(before);
+    const afterRoot = objectValue(after);
+    const beforeServices = objectValue(beforeRoot?.services);
+    const afterServices = objectValue(afterRoot?.services);
+    if (!beforeRoot || !afterRoot || !beforeServices || !afterServices) {
+        return { ok: false, reason: "Docker Compose did not return a complete effective configuration." };
+    }
+
+    const beforeNames = Object.keys(beforeServices);
+    const afterNames = Object.keys(afterServices);
+    if (
+        beforeNames.length !== afterNames.length ||
+        !beforeNames.every((name) => Object.prototype.hasOwnProperty.call(afterServices, name))
+    ) {
+        return { ok: false, reason: "The candidate configuration adds or removes a service. A single-service promotion is refused." };
+    }
+    const beforeTarget = objectValue(beforeServices[targetService]);
+    const afterTarget = objectValue(afterServices[targetService]);
+    if (!beforeTarget || !afterTarget) {
+        return { ok: false, reason: `The target service "${targetService}" is missing from the effective configuration.` };
+    }
+    if (!verifyResolvedDigestImage(typeof afterTarget.image === "string" ? afterTarget.image : null, repository, digest)) {
+        return {
+            ok: false,
+            reason: "The digest variable does not resolve the selected service image to the requested immutable reference.",
+        };
+    }
+
+    const changed: string[] = [];
+    for (const name of beforeNames) {
+        if (name === targetService) continue;
+        if (!jsonEqual(beforeServices[name], afterServices[name])) changed.push(name);
+    }
+    if (changed.length > 0) {
+        changed.sort();
+        return {
+            ok: false,
+            reason: `Changing this variable also changes the effective configuration of: ${changed.join(", ")}. A single-service promotion must not affect another service.`,
+        };
+    }
+    if (!jsonEqual(withoutImage(beforeTarget), withoutImage(afterTarget))) {
+        return { ok: false, reason: "Changing this variable changes more than the selected service image." };
+    }
+
+    const topLevel = new Set([...Object.keys(beforeRoot), ...Object.keys(afterRoot)]);
+    topLevel.delete("services");
+    for (const key of topLevel) {
+        if (!jsonEqual(beforeRoot[key], afterRoot[key])) {
+            return { ok: false, reason: "Changing this variable changes top-level Compose resources or project metadata." };
+        }
+    }
+    return { ok: true };
+}
+
 /**
  * Resolve one service declaration. Absent `panel.deploy.enabled` means the
  * service is not opted in; any other value than exactly "true" is an invalid
@@ -150,6 +267,12 @@ export function resolveDigestDeployTarget(service: string, fact: ServiceDeployFa
         return { kind: "invalid", reason: 'panel.deploy.enabled must be exactly "true" when present.' };
     }
     if (fact.build) return { kind: "invalid", reason: "A build-based service cannot be deployed by digest." };
+    if (fact.replicas?.some((value) => value !== 1)) {
+        return { kind: "invalid", reason: "A service with several replicas is not supported by digest deployment yet." };
+    }
+    if (typeof fact.platform === "string" && fact.platform.length > 0) {
+        return { kind: "invalid", reason: "A service with an explicit platform is not supported by digest deployment yet." };
+    }
     const repository = fact.labels.repository;
     if (repository === undefined || !isImageRepository(repository)) {
         return { kind: "invalid", reason: "panel.deploy.repository must be a repository without a tag or digest." };
