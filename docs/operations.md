@@ -78,7 +78,8 @@ automatic-rollback option. The operation then:
 The outcome is deliberately limited to **Deployed**, **Healthy**, **Unhealthy**
 or **Unknown/intervention**. Deployed proves only the running artifact; it does
 not prove that an application endpoint serves traffic. Healthy means Docker's
-own healthcheck passed. A failure after `.env` publication does not restore the
+own healthcheck passed; a healthcheck still starting at the bounded deadline is
+Unknown, not Unhealthy. A failure after `.env` publication does not restore the
 file silently: the new digest remains desired state, the service can show
 **Recreate pending**, and the operator reconciles with the normal Docker CLI.
 Nothing is replayed, resumed or rolled back automatically after a crash.

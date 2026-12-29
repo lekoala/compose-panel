@@ -345,6 +345,24 @@ describe("manual digest deployment phase machine", () => {
         }
     });
 
+    test("a healthcheck still starting at the verification deadline is unknown, not unhealthy", async () => {
+        const h = await harness({ health: "starting" });
+        try {
+            let clock = 0;
+            h.deps.now = () => clock;
+            h.deps.sleep = async (ms) => {
+                clock += ms;
+            };
+            const outcome = await runDigestDeploy(h.deps);
+            expect("unknown" in outcome).toBe(true);
+            const state = await readDigestDeployState(h.dir, "demo", "app");
+            expect(state.kind).toBe("ok");
+            if (state.kind === "ok") expect(state.state.outcome).toBe("unknown");
+        } finally {
+            await rm(h.dir, { recursive: true, force: true });
+        }
+    });
+
     test("a passed Docker healthcheck records the healthy outcome", async () => {
         const h = await harness({ health: "healthy" });
         try {

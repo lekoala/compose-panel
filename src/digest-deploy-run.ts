@@ -684,14 +684,10 @@ export async function runDigestDeploy(deps: DigestDeployRunDependencies): Promis
             );
         }
         if (now() - started >= HEALTH_VERIFY_DEADLINE_MS) {
-            return finishWithState(
-                "verify",
-                "unhealthy",
-                reportedFailure(
-                    deps,
-                    "Unhealthy: the artifact is deployed, but the Docker healthcheck did not pass within the bounded verification time.",
-                ),
-            );
+            const message =
+                "The artifact is deployed, but Docker still reports the healthcheck as starting after the bounded verification time. The outcome is unknown.";
+            deps.onOutput(`${message}\n`);
+            return finishWithState("verify", "unknown", { unknown: message });
         }
         await sleep(HEALTH_POLL_MS);
     }
