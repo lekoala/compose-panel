@@ -5550,6 +5550,7 @@ describe("manual digest deployment (ADR 0065)", () => {
         await writeFile(join(stacks, "demo", ".env"), `APP_DIGEST=${DIGEST_A}\n`);
         const calls: string[] = [];
         let recreated = false;
+        let targetPulled = false;
         const declared = options.declare !== false;
         const caps: ComposeCapabilities = {
             engine: "fake",
@@ -5582,7 +5583,7 @@ describe("manual digest deployment (ADR 0065)", () => {
             projectImages: async () => okResult,
             stackMetadata: async () => ({}),
             inspectImages: async (refs) => {
-                if (refs[0] === `example.invalid/repo@${DIGEST_B}`) {
+                if (refs[0] === `example.invalid/repo@${DIGEST_B}` && targetPulled) {
                     return {
                         ...okResult,
                         stdout: JSON.stringify([{ Id: IMAGE_B, RepoDigests: [`example.invalid/repo@${DIGEST_B}`], RepoTags: [] }]),
@@ -5608,6 +5609,7 @@ describe("manual digest deployment (ADR 0065)", () => {
             digestPromotionFingerprint: async () => "proof",
             pullImageExact: async (input) => {
                 calls.push(`pull:${input.reference}`);
+                targetPulled = true;
                 return okResult;
             },
             managedSiteFacts: async () => null,
