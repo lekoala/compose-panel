@@ -62,6 +62,7 @@ async function harness(
         health?: string | null;
         postPublishEdit?: boolean;
         mutateConfigDuringPull?: boolean;
+        preloadTarget?: boolean;
     } = {},
 ): Promise<Harness> {
     const dir = await mkdtemp(join(tmpdir(), "cp-digest-run-"));
@@ -87,6 +88,7 @@ async function harness(
     let runningImage = `${REPO}@${DIGEST_A}`;
     let runningImageId = IMAGE_A;
     const localImages = new Map([[DIGEST_A, IMAGE_A]]);
+    if (options.preloadTarget) localImages.set(DIGEST_B, IMAGE_B);
     const deps: DigestDeployRunDependencies = {
         root: dir,
         stack: "demo",
@@ -218,6 +220,17 @@ describe("manual digest deployment phase machine", () => {
                 expect(state.state.recoveryDigest).toBe(DIGEST_B);
                 expect(state.state.recoveryImageId).toBe(IMAGE_B);
             }
+        } finally {
+            await rm(h.dir, { recursive: true, force: true });
+        }
+    });
+
+    test("a locally cached non-recovery artifact still requires the exact pull", async () => {
+        const h = await harness({ preloadTarget: true });
+        try {
+            const outcome = await runDigestDeploy(h.deps);
+            expect("code" in outcome && outcome.code).toBe(0);
+            expect(h.calls.pull).toEqual([`${REPO}@${DIGEST_B}`]);
         } finally {
             await rm(h.dir, { recursive: true, force: true });
         }

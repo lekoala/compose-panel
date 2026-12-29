@@ -493,13 +493,17 @@ export async function runDigestDeploy(deps: DigestDeployRunDependencies): Promis
 
     if (shuttingDown()) return { refused: "The panel is shutting down; the image was not pulled and nothing was deployed." };
 
-    // An immutable reference needs no registry round trip when Docker can
-    // already resolve that exact reference locally. This is also what lets a
-    // protected rollback artifact survive registry retirement. If local
-    // inspection is absent or ambiguous, pull the exact digest instead; never
-    // substitute a mutable tag or a bare image ID.
+    // Inspect the immutable reference locally before pulling. Only the
+    // protected recovery artifact may skip the registry round trip: it was
+    // verified on this host when it became the recovery point. Merely finding
+    // another local image for the digest does not prove that its cached
+    // platform is the one Compose would select, because image inspection does
+    // not apply Docker's default platform. Never substitute a mutable tag or a
+    // bare image ID.
+    const localRecoveryDigest = target.existingState?.recoveryDigest ?? target.recoveryDigest;
+    const localRecoveryImageId = target.existingState?.recoveryImageId ?? target.recoveryImageId;
     let pulledImage = await inspectedImageId(deps.provider, requestedReference);
-    if (pulledImage?.matchesReference) {
+    if (pulledImage?.matchesReference && deps.digest === localRecoveryDigest && pulledImage.id === localRecoveryImageId) {
         deps.onOutput(`Using locally available exact artifact ${requestedReference}\n`);
     } else {
         deps.onOutput(`Pulling ${requestedReference}\n`);
@@ -520,8 +524,6 @@ export async function runDigestDeploy(deps: DigestDeployRunDependencies): Promis
         // image only after proving that the immutable reference resolves to the
         // recorded recovery image ID; never turn a partial or unconfirmed pull
         // into success.
-        const localRecoveryDigest = target.existingState?.recoveryDigest ?? target.recoveryDigest;
-        const localRecoveryImageId = target.existingState?.recoveryImageId ?? target.recoveryImageId;
         const mayUseLocalRecovery = cleanPullFailure && deps.digest === localRecoveryDigest;
         if (pulled.code !== 0 && !mayUseLocalRecovery) return pulled;
 
