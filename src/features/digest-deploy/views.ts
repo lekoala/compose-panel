@@ -11,6 +11,7 @@ export interface DigestDeployEntry {
     currentDigest: string | null;
     runningImage: string | null;
     runningImageId: string | null;
+    runningDigest?: string | null;
     recoveryDigest: string | null;
     recoveryImageId: string | null;
     /** True when redeploying the current digest cannot use the recorded recovery image locally. */

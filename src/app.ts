@@ -5252,6 +5252,11 @@ export function createApp(options: AppOptions): App {
                     reason = "The running container cannot be inspected reliably.";
                 }
             }
+            const repositoryPrefix = `${declaration.repository}@`;
+            const runningDigest =
+                runningImage?.startsWith(repositoryPrefix) && isImageDigest(runningImage.slice(repositoryPrefix.length))
+                    ? runningImage.slice(repositoryPrefix.length)
+                    : null;
             let recoveryDigest: string | null = null;
             let recoveryImageId: string | null = null;
             let protectedRecoveryImageId: string | null = null;
@@ -5275,11 +5280,6 @@ export function createApp(options: AppOptions): App {
                     recoveryDigest = stateRead.state.recoveryDigest;
                     recoveryImageId = stateRead.state.recoveryImageId;
                     protectedRecoveryImageId = recoveryImageId;
-                    const prefix = `${declaration.repository}@`;
-                    const runningDigest =
-                        runningImage?.startsWith(prefix) && isImageDigest(runningImage.slice(prefix.length))
-                            ? runningImage.slice(prefix.length)
-                            : null;
                     // A missing predecessor must not block a different deployment
                     // when the verified artifact still running can become the
                     // recovery point. Display keeps the recorded predecessor;
@@ -5299,11 +5299,7 @@ export function createApp(options: AppOptions): App {
                     lastUpdatedAt = stateRead.state.updatedAt;
                 }
             } else {
-                const prefix = `${declaration.repository}@`;
-                recoveryDigest =
-                    runningImage?.startsWith(prefix) && isImageDigest(runningImage.slice(prefix.length))
-                        ? runningImage.slice(prefix.length)
-                        : null;
+                recoveryDigest = runningDigest;
                 recoveryImageId = recoveryDigest ? runningImageId : null;
                 protectedRecoveryImageId = recoveryImageId;
                 if (!recoveryDigest || !recoveryImageId) {
@@ -5345,6 +5341,7 @@ export function createApp(options: AppOptions): App {
                 currentDigest: declaration.currentDigest,
                 runningImage,
                 runningImageId,
+                runningDigest,
                 recoveryDigest,
                 recoveryImageId,
                 sameDigestRecoveryMissing,
@@ -5438,7 +5435,7 @@ export function createApp(options: AppOptions): App {
         if (managedReason) throw new StackError(`${managedReason} Nothing was run.`, 409);
         const readiness = await collectDigestReadiness(context, service, name);
         const entry = readiness.ok ? readiness.entries.find((item) => item.service === service) : undefined;
-        const sameDigestNeedsMissingPredecessor = entry?.ready && entry.sameDigestRecoveryMissing && digest === entry.currentDigest;
+        const sameDigestNeedsMissingPredecessor = entry?.ready && entry.sameDigestRecoveryMissing && digest === entry.runningDigest;
         if (!readiness.ok || !entry?.ready || sameDigestNeedsMissingPredecessor) {
             const reason = sameDigestNeedsMissingPredecessor
                 ? "Redeploying the current digest cannot establish recovery while its recorded recovery image is missing; deploy a different digest or restore that image first."

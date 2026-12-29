@@ -5794,6 +5794,49 @@ describe("manual digest deployment (ADR 0065)", () => {
         }
     });
 
+    test("a staged digest can activate while the verified running image becomes recovery", async () => {
+        const { stacks, provider, inspector, calls } = await fixture();
+        try {
+            await writeFile(join(stacks, "demo", ".env"), `APP_DIGEST=${DIGEST_B}\n`);
+            provider.serviceDeployFacts = async () =>
+                new Map([
+                    [
+                        "app",
+                        {
+                            image: `example.invalid/repo@${DIGEST_B}`,
+                            build: false,
+                            labels: { enabled: "true", repository: "example.invalid/repo", digestEnv: "APP_DIGEST" },
+                        },
+                    ],
+                ]);
+            await writeDigestDeployState(stacks, {
+                version: 1,
+                stack: "demo",
+                service: "app",
+                project: "digest-demo",
+                repository: "example.invalid/repo",
+                requestedDigest: DIGEST_A,
+                previousDesiredDigest: DIGEST_C,
+                recoveryDigest: DIGEST_C,
+                recoveryImageId: IMAGE_C,
+                targetImageId: IMAGE_A,
+                phase: "verify",
+                outcome: "deployed",
+                updatedAt: "2026-01-01T00:00:00.000Z",
+            });
+            const app = makeApp({}, undefined, provider, undefined, stacks, inspector);
+            const session = await login(app);
+            const csrf = await csrfOf(app, session);
+            const response = await postDeploy(app, session, { csrf, service: "app", digest: DIGEST_B });
+            expect(response.status).toBe(303);
+            await waitIdle(app);
+            expect(calls).toEqual([`pull:example.invalid/repo@${DIGEST_B}`, "recreate:app"]);
+            expect(app.operations.forStack("demo")?.status).toBe("succeeded");
+        } finally {
+            await rm(stacks, { recursive: true, force: true });
+        }
+    });
+
     test("refuses an undeclared service and a foreign origin without touching Docker", async () => {
         const { stacks, provider, inspector, calls } = await fixture({ declare: false });
         try {
