@@ -156,6 +156,7 @@ describe("cross-stack update inventory discovery", () => {
                     return base.serviceImageFacts(input);
                 },
                 projectServices: async (input: Parameters<ComposeProvider["projectServices"]>[0]) => {
+                    expect(input.activeOnly).toBe(true);
                     if (input.disableOciRemote) disabled.push("ps");
                     return base.projectServices(input);
                 },

@@ -104,6 +104,8 @@ export interface ComposeProvider {
         timeoutMs?: number;
         /** Fail closed on remote OCI Compose resources instead of fetching them. */
         disableOciRemote?: boolean;
+        /** Omit `--all`: only active service containers, and Compose excludes one-off `run` jobs. */
+        activeOnly?: boolean;
     }): Promise<CommandResult>;
     /**
      * Read-only: IDs of the currently running containers of one service, from
@@ -389,9 +391,11 @@ class DockerComposeProvider implements ComposeProvider {
         cwd: string;
         envFile?: string;
         timeoutMs?: number;
+        activeOnly?: boolean;
     }): Promise<CommandResult> {
         if (!this.caps.operations.ps) return Promise.reject(new ComposeUnsupportedError("ps"));
-        return this.readProject(input, ["ps", "--all", "--format", "json"], input.timeoutMs);
+        const command = input.activeOnly ? ["ps", "--format", "json"] : ["ps", "--all", "--format", "json"];
+        return this.readProject(input, command, input.timeoutMs);
     }
 
     projectImages(input: {

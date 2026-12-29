@@ -45,6 +45,22 @@ describe("createComposeProvider", () => {
             expect(calls[index]!.args).not.toContain("--env-file");
         }
     });
+    test("active-only project service reads omit --all so Compose excludes one-off jobs", async () => {
+        const calls: { args: string[] }[] = [];
+        const provider = createComposeProvider({
+            runner: async (args) => {
+                calls.push({ args });
+                return ok;
+            },
+        });
+        const base = { project: "demo", composeFile: "/opt/demo/compose.yaml", cwd: "/opt/demo" };
+        await provider.projectServices({ ...base, activeOnly: true });
+        await provider.projectServices(base);
+        expect(calls[0]!.args).toContain("ps");
+        expect(calls[0]!.args).not.toContain("--all");
+        expect(calls[1]!.args).toContain("--all");
+    });
+
     test("read-only callers can disable remote OCI Compose resources", async () => {
         const calls: { args: string[]; options?: Parameters<DockerRunner>[1] }[] = [];
         const provider = createComposeProvider({

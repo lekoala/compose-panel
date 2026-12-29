@@ -152,7 +152,10 @@ async function loadRunningFacts(
     },
 ): Promise<RunningFacts> {
     try {
-        const [servicesResult, imagesResult] = await Promise.all([provider.projectServices(target), provider.projectImages(target)]);
+        const [servicesResult, imagesResult] = await Promise.all([
+            provider.projectServices({ ...target, activeOnly: true }),
+            provider.projectImages(target),
+        ]);
         if (
             servicesResult.code !== 0 ||
             servicesResult.timedOut ||

@@ -88,8 +88,10 @@ directly from Compose or from the container creation reference recovered for
 the containerd bare-image-ID case, and at least one runs an older image ID.
 Mixed replicas therefore remain individually meaningful: one outdated replica
 makes the service update-ready, while any replica whose reference cannot be
-proven makes the service unknown. A pending edit to a different image is never
-falsely reported as a downloaded update.
+proven makes the service unknown. Inventory reads active service containers
+without `--all`, so a one-off `compose run` job is never mistaken for a
+deployed replica. A pending edit to a different image is never falsely reported
+as a downloaded update.
 
 No semantic version, security impact or application compatibility is inferred
 from a digest change.
