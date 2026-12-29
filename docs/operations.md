@@ -93,8 +93,9 @@ service then remains **Recreate pending** until an explicit Up or a later digest
 deployment. If the registry no longer serves that digest, the operation may
 still use the exact protected image already present locally; it never falls
 back to another artifact. Failed attempts do not replace the last verified
-recovery point. The panel-owned record is only evidence and protection metadata; hosted
-applications do not depend on it. CI-triggered digest deployment,
+recovery point. The panel-owned record is only evidence and protection
+metadata; hosted applications do not depend on it. CI-triggered digest
+deployment,
 zero-downtime rollout and multi-service promotion are not implemented.
 
 The panel runs real Docker commands for state, validation, operations and log follows. On Windows, developing HTML and pure logic is possible without Docker. Process, signal and Docker tests must pass on Linux (CI).

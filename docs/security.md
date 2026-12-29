@@ -130,12 +130,15 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
   comparison uses complete `docker compose config --format json` trees so
   inline configs, secrets, top-level resources and every unselected service
   must be structurally unchanged; only the selected service `image` may change
-  and it must become exactly `repository@digest`. Raw interpolated configuration
-  and stderr are never logged, audited or rendered.
-- `.env` publication uses the existing no-follow/bounded byte reader, refuses
+  and it must become exactly `repository@digest`. A Compose `env_file` key or an
+  environment-backed config/secret using the digest variable is refused because
+  the effective tree cannot prove its future mounted contents. Raw interpolated
+  configuration and stderr are never logged, audited or rendered.
+- `.env` publication uses the existing no-follow/bounded byte reader anchored
+  to opened Compose/.env directories, refuses
   symlinks and duplicate or unsafe multiline assignments, preserves unrelated
   bytes, comments, quoting, ownership and mode, writes through the owner-only
-  atomic publication path and keeps a backup. The Compose file is never
+  atomic publication path and keeps a backup under the configured retention. The Compose file is never
   written. Files and project context are re-read after the slow pull and again
   before recreation; external edits stop without overwriting them.
 - Docker commands are fixed argument vectors: `docker image pull --quiet` for
@@ -155,7 +158,9 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
 - Post-publication failure never restores `.env` silently and never replays or
   rolls back. Unconfirmed termination keeps the existing in-memory lock until
   restart. The outcome records only what Docker proves: deployed, healthy,
-  unhealthy, intervention or unknown.
+  unhealthy, intervention or unknown. When a rollback digest has disappeared
+  from its registry, activation may use only the exact protected local recovery
+  image after reference and image-ID correspondence is proven.
 
 ## Managed-site creation (ADR 0042)
 - `/new-site` and `/new-site/preview` are registered on every panel; a valid
