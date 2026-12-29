@@ -507,6 +507,15 @@ export async function runDigestDeploy(deps: DigestDeployRunDependencies): Promis
             reportedFailure(deps, "The Compose project or stack identity changed during preparation; .env was left unchanged."),
         );
     }
+    // Activation starts here: re-check the administrator's session immediately
+    // before desired state is published, after every slow preparation read.
+    if (!sessionActive()) {
+        return finishWithState(
+            "publish",
+            "failed",
+            reportedFailure(deps, "The administrator session ended before activation; .env was left unchanged."),
+        );
+    }
     try {
         await (deps.publishEnv ?? publishDigestEnvFile)({
             composePath: target.composeFile,
