@@ -7,6 +7,7 @@ import { projectMetadata, type DeclaredMetadata } from "./deployment.ts";
 import { projectRolloutLabels, type ServiceRolloutFacts } from "./rollout.ts";
 import {
     isDigestPinnedReference,
+    isDigestEnvKey,
     isImageDigest,
     isImageRepository,
     projectDigestDeployLabels,
@@ -195,6 +196,7 @@ export interface ComposeProvider {
         service: string;
         repository: string;
         digest: string;
+        digestEnv: string;
         timeoutMs?: number;
     }): Promise<PromotionScopeCheck | null>;
     /**
@@ -550,10 +552,16 @@ class DockerComposeProvider implements ComposeProvider {
         service: string;
         repository: string;
         digest: string;
+        digestEnv: string;
         timeoutMs?: number;
     }): Promise<PromotionScopeCheck | null> {
         if (!this.caps.operations.config) return null;
-        if (!isComposeServiceName(input.service) || !isImageRepository(input.repository) || !isImageDigest(input.digest)) {
+        if (
+            !isComposeServiceName(input.service) ||
+            !isImageRepository(input.repository) ||
+            !isImageDigest(input.digest) ||
+            !isDigestEnvKey(input.digestEnv)
+        ) {
             return { ok: false, reason: "The digest deployment target is not valid." };
         }
         const read = async (envFile: string | undefined, project: string | undefined) => {
@@ -568,7 +576,7 @@ class DockerComposeProvider implements ComposeProvider {
         };
         const [before, after] = [await read(input.envFile, input.project), await read(input.candidateEnvFile, input.project)];
         if (before === null || after === null) return null;
-        const scoped = verifyEffectivePromotion(before, after, input.service, input.repository, input.digest);
+        const scoped = verifyEffectivePromotion(before, after, input.service, input.repository, input.digest, input.digestEnv);
         if (!scoped.ok) return scoped;
         const beforePinnedName = (before as { name?: unknown }).name;
         const afterPinnedName = (after as { name?: unknown }).name;

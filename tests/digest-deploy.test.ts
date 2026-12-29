@@ -349,7 +349,7 @@ describe("effective promotion verification", () => {
         },
         networks: { default: { name: "demo_default" } },
     };
-    const promote = (value: unknown) => verifyEffectivePromotion(before, value, "app", "ghcr.io/acme/app", DIGEST_B);
+    const promote = (value: unknown) => verifyEffectivePromotion(before, value, "app", "ghcr.io/acme/app", DIGEST_B, "APP_DIGEST");
 
     test("accepts a candidate that changes only the selected image", () => {
         const after = JSON.parse(JSON.stringify(before));
@@ -377,6 +377,16 @@ describe("effective promotion verification", () => {
         top.services.app.image = `ghcr.io/acme/app@${DIGEST_B}`;
         top.networks.default.name = "changed";
         expect(promote(top).ok).toBe(false);
+    });
+
+    test("refuses an environment-backed config or secret using the digest variable", () => {
+        for (const section of ["configs", "secrets"] as const) {
+            const fixture = JSON.parse(JSON.stringify(before));
+            fixture[section] = { mounted: { environment: "APP_DIGEST" } };
+            const after = JSON.parse(JSON.stringify(fixture));
+            after.services.app.image = `ghcr.io/acme/app@${DIGEST_B}`;
+            expect(promote(after).ok).toBe(false);
+        }
     });
 
     test("refuses when the variable does not resolve the target image exactly", () => {

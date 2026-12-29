@@ -50,6 +50,7 @@ export interface DigestDeployProvider {
         service: string;
         repository: string;
         digest: string;
+        digestEnv: string;
         timeoutMs?: number;
     }): Promise<{ ok: true } | { ok: false; reason: string } | null>;
     pullImageExact(input: { reference: string; timeoutMs?: number; onOutput?: (chunk: string) => void }): Promise<CommandResult>;
@@ -434,6 +435,7 @@ export async function runDigestDeploy(deps: DigestDeployRunDependencies): Promis
                 service: deps.service,
                 repository: declaration.repository,
                 digest: deps.digest,
+                digestEnv: declaration.digestEnv,
                 timeoutMs: deps.commandTimeoutMs,
             })
             .catch(() => null);

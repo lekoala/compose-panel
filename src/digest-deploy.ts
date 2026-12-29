@@ -213,6 +213,7 @@ export function verifyEffectivePromotion(
     targetService: string,
     repository: string,
     digest: string,
+    digestEnv: string,
 ): PromotionScopeCheck {
     const beforeRoot = objectValue(before);
     const afterRoot = objectValue(after);
@@ -230,6 +231,22 @@ export function verifyEffectivePromotion(
     ) {
         return { ok: false, reason: "The candidate configuration adds or removes a service. A single-service promotion is refused." };
     }
+    // Environment-backed configs and secrets keep only the variable name in
+    // the effective model. Their mounted content would still change when the
+    // variable is published, so this promotion cannot be proven image-only.
+    for (const section of ["configs", "secrets"] as const) {
+        const resources = objectValue(beforeRoot[section]);
+        if (!resources) continue;
+        for (const resource of Object.values(resources)) {
+            if (objectValue(resource)?.environment === digestEnv) {
+                return {
+                    ok: false,
+                    reason: `The digest variable backs a Compose ${section.slice(0, -1)}; promoting it would change mounted configuration.`,
+                };
+            }
+        }
+    }
+
     const beforeTarget = objectValue(beforeServices[targetService]);
     const afterTarget = objectValue(afterServices[targetService]);
     if (!beforeTarget || !afterTarget) {
