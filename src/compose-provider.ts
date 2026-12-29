@@ -779,7 +779,12 @@ class DockerComposeProvider implements ComposeProvider {
         const args = [...this.projectArgs(input), "up", "-d", "--no-deps", "--no-build", "--pull", "never"];
         if (input.force === true) args.push("--force-recreate");
         args.push("--", input.service);
-        return this.runner(args, { cwd: input.cwd, timeoutMs: input.timeoutMs, onChunk: input.onOutput });
+        // The bounded recreation contract never removes orphans. Compose also
+        // reads COMPOSE_REMOVE_ORPHANS from the inherited operator environment,
+        // so this scoped command explicitly neutralizes that external switch.
+        const env = composeEnvironment();
+        delete env.COMPOSE_REMOVE_ORPHANS;
+        return this.runner(args, { cwd: input.cwd, timeoutMs: input.timeoutMs, onChunk: input.onOutput, env });
     }
 
     stopService(

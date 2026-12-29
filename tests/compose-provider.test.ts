@@ -574,6 +574,23 @@ describe("recreateService", () => {
         ]);
     });
 
+    test("neutralizes inherited orphan removal for the bounded recreation", async () => {
+        const calls: { options?: Parameters<DockerRunner>[1] }[] = [];
+        const runner: DockerRunner = async (_args, options) => {
+            calls.push({ options });
+            return ok;
+        };
+        const previous = process.env.COMPOSE_REMOVE_ORPHANS;
+        process.env.COMPOSE_REMOVE_ORPHANS = "true";
+        try {
+            await createComposeProvider({ runner }).recreateService({ ...base, service: "php" });
+        } finally {
+            if (previous === undefined) delete process.env.COMPOSE_REMOVE_ORPHANS;
+            else process.env.COMPOSE_REMOVE_ORPHANS = previous;
+        }
+        expect(calls[0]!.options?.env?.COMPOSE_REMOVE_ORPHANS).toBeUndefined();
+    });
+
     test("forces the recreation before the service argument", async () => {
         const { runner, calls } = recording();
         await createComposeProvider({ runner }).recreateService({ ...base, service: "php", force: true });
