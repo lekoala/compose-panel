@@ -130,20 +130,22 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
   comparison uses complete `docker compose config --format json` trees so
   inline configs, secrets, top-level resources and every unselected service
   must be structurally unchanged; only the selected service `image` may change
-  and it must become exactly `repository@digest`. A Compose `env_file` key or an
-  environment-backed config/secret using the digest variable is refused because
-  the effective tree cannot prove its future mounted contents. Raw interpolated
+  and it must become exactly `repository@digest`. Compose `env_file`,
+  `include` or `extends` keys, file-backed/external configs or secrets, and an
+  environment-backed config/secret using the digest variable are refused
+  because the effective tree cannot prove their future mounted contents. Raw interpolated
   configuration and stderr are never logged, audited or rendered.
 - `.env` publication uses the existing no-follow/bounded byte reader anchored
-  to opened Compose/.env directories, refuses
-  symlinks and duplicate or unsafe multiline assignments, preserves unrelated
-  bytes, comments, quoting, ownership and mode, writes through the owner-only
-  atomic publication path and keeps a backup under the configured retention. The Compose file is never
+  to opened Compose/.env directories, refuses symlinks and duplicate or unsafe
+  multiline assignments, preserves unrelated bytes, comments, quoting,
+  ownership and mode, writes through the owner-only atomic publication path and
+  keeps a backup under the configured retention. The Compose file is never
   written. Files and project context are re-read after the slow pull and again
   before recreation; external edits stop without overwriting them.
-- Docker commands are fixed argument vectors: `docker image pull --quiet` for
-  the exact immutable reference and the existing bounded
-  `compose up -d --no-deps --no-build --pull never` for recreation. There is no
+- Docker commands are fixed argument vectors: `docker image inspect` may prove
+  an exact immutable reference already local, `docker image pull --quiet` is
+  used otherwise for that reference. Recreation uses the existing bounded
+  `compose up -d --no-deps --no-build --pull never`. There is no
   second pull, build, scale, dependency restart, shell or new registry
   credential path. Existing Docker CLI credentials remain the only registry
   authentication mechanism.

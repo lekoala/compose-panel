@@ -102,13 +102,19 @@ selected.
 1. Resolve the declaration, project, effective image, exactly one running
    inspectable container and the protected recovery point. The first slice
    refuses an initial deployment, several replicas, an explicit Compose
-   `platform` and any `env_file` declaration (whose future contents are not
-   proven by the candidate `.env` comparison).
+   `platform`, any `env_file` declaration (whose future contents are not proven
+   by the candidate `.env` comparison), external service composition through
+   `include`/`extends`, and file-backed or external configs/secrets whose
+   contents do not appear in the effective-configuration fingerprint.
 2. Build the candidate `.env` in memory and prove the complete
    effective-configuration scope before any mutation.
-3. Pull the exact immutable reference with a fixed digest-only command and
-   inspect the local image ID Docker resolved for it. Manifest digest, platform
-   manifest digest and local image ID are not treated as interchangeable. When
+3. Use the exact immutable reference locally when Docker already resolves
+   and verifies it, otherwise pull it with a fixed digest-only command; inspect
+   the local image ID Docker resolved for it either way. Manifest digest,
+   platform manifest digest and local image ID are not treated as
+   interchangeable. The effective-configuration fingerprint captured by the
+   proof is revalidated after artifact resolution, immediately before `.env`
+   publication and again before recreation. When
    a prior record exists, the currently running artifact becomes the new
    recovery point only if the record proves its verification and Docker still
    runs that exact image; otherwise the older recovery point is preserved.
@@ -133,7 +139,7 @@ automatically; the operator reconciles with Docker.
 ### Verification levels
 
 - **Deployed**: the container runs the local image ID resolved from the exact
-  digest pull. Container inspection proves this level only. The OCI manifest
+  digest reference. Container inspection proves this level only. The OCI manifest
   digest is not interchangeable with a local image ID, especially for
   multi-architecture images.
 - **Healthy**: when the running container has a Docker healthcheck (declared in
@@ -179,7 +185,8 @@ rollback on a failed healthcheck is added.
 
 - The manual browser slice is implemented end to end with unit, HTTP and
   isolated Docker lab coverage. It remains deliberately narrow: one already
-  running container, no replicas, explicit platform or `env_file`, no machine
+  running container, no replicas, explicit platform, `env_file`,
+  `include`/`extends` or file-backed/external configs and secrets, no machine
   route, no automatic rollback and no zero-downtime claim.
 - The rollout remains independent: digest deployment first recreates the
   service with brief downtime; zero-downtime is claimed only with a compatible
