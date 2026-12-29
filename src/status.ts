@@ -15,6 +15,7 @@ import type { ComposeProvider } from "./compose-provider.ts";
 import { loadImageUpdates, type ServiceUpdate } from "./updates.ts";
 import { loadRecreatePending } from "./recreate-pending.ts";
 import { parseRolloutDeclaration } from "./rollout.ts";
+import { composeDeclaresEnvFile, composeDeclaresExternalComposition, resolveDigestDeployTarget } from "./digest-deploy.ts";
 import type { DeclaredMetadata, DeployedImage } from "./deployment.ts";
 
 export const DOCKER_UNAVAILABLE =
@@ -39,6 +40,11 @@ export interface StackListStatus {
     dockerNote: string | null;
 }
 
+export interface DigestDeployServiceSummary {
+    valid: boolean;
+    reason: string | null;
+}
+
 export interface StackDetailStatus {
     project: string | null;
     state: StackState;
@@ -52,6 +58,8 @@ export interface StackDetailStatus {
     declared?: DeclaredMetadata | null;
     /** Services that declare a valid `panel.rollout.*` opt-in (ADR 0035). */
     rolloutDeclared?: string[];
+    /** Opted-in digest deployment declarations, including malformed ones for diagnostics (ADR 0065). */
+    digestDeploy?: Record<string, DigestDeployServiceSummary>;
 }
 
 export interface ProjectDiscovery {
@@ -237,7 +245,7 @@ export async function loadStackDetail(
     root: string,
     name: string,
     provider: ComposeProvider,
-    options: { rollout?: boolean } = {},
+    options: { rollout?: boolean; digestDeploy?: boolean } = {},
 ): Promise<StackDetailStatus> {
     const location = await locateComposeFile(root, name);
     const { projects, note } = await loadProjects(provider);
@@ -290,10 +298,11 @@ export async function loadStackDetail(
             const services = parseComposePs(result.stdout);
             const deployed: DeployedImage[] = [];
             const target = { project: project.name, composeFile: location.path, cwd, envFile };
-            const [updates, recreatePending, facts] = await Promise.all([
+            const [updates, recreatePending, facts, deployFacts] = await Promise.all([
                 loadImageUpdates(provider, target, services, deployed),
                 loadRecreatePending(provider, target, services),
                 options.rollout ? provider.serviceRolloutFacts(target).catch(() => null) : Promise.resolve(null),
+                options.digestDeploy ? provider.serviceDeployFacts(target).catch(() => null) : Promise.resolve(null),
             ]);
             const rolloutDeclared = facts
                 ? [...facts]
@@ -301,6 +310,29 @@ export async function loadStackDetail(
                       .map(([service]) => service)
                       .sort()
                 : [];
+            const compose = await readFileSafe(location.path, MAX_ENV_BYTES).catch(() => null);
+            const envFileUnsupported = !compose || composeDeclaresEnvFile(compose.source);
+            const externalCompositionUnsupported = compose !== null && composeDeclaresExternalComposition(compose.source);
+            const digestDeploy: Record<string, DigestDeployServiceSummary> = {};
+            if (deployFacts) {
+                for (const [service, serviceFacts] of deployFacts) {
+                    const targetDeclaration = resolveDigestDeployTarget(service, serviceFacts);
+                    if (targetDeclaration.kind === "disabled") continue;
+                    digestDeploy[service] =
+                        targetDeclaration.kind === "ok"
+                            ? envFileUnsupported || externalCompositionUnsupported
+                                ? {
+                                      valid: false,
+                                      reason: !compose
+                                          ? "The Compose file cannot be read safely for digest deployment validation."
+                                          : envFileUnsupported
+                                            ? "Compose env_file declarations cannot be proven safely by digest deployment."
+                                            : "Compose include or extends declarations cannot be proven safely by digest deployment.",
+                                  }
+                                : { valid: true, reason: null }
+                            : { valid: false, reason: targetDeclaration.reason };
+                }
+            }
             return {
                 project: project.name,
                 state: summarizeServices(services),
@@ -310,6 +342,7 @@ export async function loadStackDetail(
                 recreatePending,
                 deployed,
                 rolloutDeclared,
+                digestDeploy,
             };
         } catch {
             return { project: project.name, state: "unknown", note: DOCKER_UNAVAILABLE, services: [] };

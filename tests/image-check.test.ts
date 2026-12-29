@@ -16,6 +16,7 @@ import type { ComposeProvider, ServiceImageFact } from "../src/compose-provider.
 import type { InventoryReferenceGroup, UpdatesInventoryDiscovery } from "../src/features/updates/inventory.ts";
 import type { CommandResult } from "../src/docker.ts";
 import type { ImageDetails } from "../src/compose-state.ts";
+import { digestReferenceMatches } from "../src/image-reference.ts";
 
 const target: ImageCheckTarget = { project: "demo", composeFile: "/srv/demo/compose.yaml", cwd: "/srv/demo" };
 const ok = (stdout = ""): CommandResult => ({ code: 0, stdout, stderr: "", timedOut: false, truncated: false });
@@ -118,6 +119,13 @@ describe("classifyRemoteResult", () => {
         expect(classifyRemoteResult(failure("docker: unknown command: docker buildx"))).toBe("unsupported");
         expect(classifyRemoteResult(failure("something odd"))).toBe("invalid-output");
     });
+});
+
+test("digestReferenceMatches accepts Docker Hub canonicalization and rejects another digest", () => {
+    const digest = `sha256:${"a".repeat(64)}`;
+    expect(digestReferenceMatches(`nginx@${digest}`, `docker.io/library/nginx@${digest}`)).toBe(true);
+    expect(digestReferenceMatches(`nginx@${digest}`, `docker.io/library/nginx@sha256:${"b".repeat(64)}`)).toBe(false);
+    expect(digestReferenceMatches(`other@${digest}`, `docker.io/library/nginx@${digest}`)).toBe(false);
 });
 
 describe("normalizeRepository", () => {

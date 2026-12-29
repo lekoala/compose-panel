@@ -5,7 +5,16 @@ import { compactComposeProgress } from "./compose-progress.ts";
 import { composeEnvironment, runCommand, type CommandResult, type DockerRunner } from "./docker.ts";
 import { projectMetadata, type DeclaredMetadata } from "./deployment.ts";
 import { projectRolloutLabels, type ServiceRolloutFacts } from "./rollout.ts";
-import { projectDigestDeployLabels, type ServiceDeployFact } from "./digest-deploy.ts";
+import {
+    isDigestPinnedReference,
+    isDigestEnvKey,
+    isImageDigest,
+    isImageRepository,
+    projectDigestDeployLabels,
+    promotionConfigurationFingerprint,
+    verifyEffectivePromotion,
+    type ServiceDeployFact,
+} from "./digest-deploy.ts";
 import { parseManagedSiteComposeFacts, type ManagedSiteComposeFacts } from "./managed-site-profile.ts";
 
 export class ComposeUnsupportedError extends Error {
@@ -69,6 +78,8 @@ export interface ComposeProjectFiles {
  * image reference and whether the service is built. The interpolated
  * configuration never leaves the provider.
  */
+export type DigestPromotionCheck = { ok: true; fingerprint: string } | { ok: false; reason: string };
+
 export interface ServiceImageFact {
     image: string | null;
     build: boolean;
@@ -198,6 +209,44 @@ export interface ComposeProvider {
         cwd: string;
         envFile?: string;
     }): Promise<Map<string, ServiceDeployFact> | null>;
+    /**
+     * Compare the complete effective configuration before and after replacing
+     * the verified `.env` by `candidateEnvFile`. Only a safe verdict leaves
+     * the provider: no interpolated service, resource or secret value. `null`
+     * means Compose could not prove the comparison; `ok: false` means it proved
+     * a forbidden difference.
+     */
+    verifyDigestPromotion(input: {
+        project?: string;
+        composeFile: string;
+        cwd: string;
+        envFile?: string;
+        candidateEnvFile: string;
+        service: string;
+        repository: string;
+        digest: string;
+        digestEnv: string;
+        timeoutMs?: number;
+    }): Promise<DigestPromotionCheck | null>;
+    /**
+     * Opaque fingerprint of the current effective configuration with only the
+     * selected service image excluded. Used to re-prove external Compose
+     * dependencies immediately before recreation; it is never logged.
+     */
+    digestPromotionFingerprint(input: {
+        project?: string;
+        composeFile: string;
+        cwd: string;
+        envFile?: string;
+        service: string;
+        timeoutMs?: number;
+    }): Promise<string | null>;
+    /**
+     * Pull one exact immutable `repository@sha256:...` reference. This is not
+     * the mutable-tag Compose pull path: the argument is validated as a digest
+     * reference before reaching the fixed Docker command.
+     */
+    pullImageExact(input: { reference: string; timeoutMs?: number; onOutput?: (chunk: string) => void }): Promise<CommandResult>;
     /**
      * Read-only: the managed-site profile projection of `config --format json`
      * (ADR 0042, ADR 0043): effective project name, services, ports, mounts,
@@ -493,7 +542,7 @@ class DockerComposeProvider implements ComposeProvider {
     }
 
     inspectImages(refs: string[], options: { timeoutMs?: number } = {}): Promise<CommandResult> {
-        const safe = [...new Set(refs)].filter(isImageReference);
+        const safe = [...new Set(refs)].filter((ref) => isImageReference(ref) || isDigestPinnedReference(ref));
         if (safe.length === 0) return Promise.resolve({ code: 0, stdout: "[]", stderr: "", timedOut: false, truncated: false });
         // `--` ends option parsing: a reference can never be read as a flag.
         return this.runner(
@@ -568,6 +617,89 @@ class DockerComposeProvider implements ComposeProvider {
         // stderr may echo interpolated values: it is never read.
         if (result.code !== 0 || result.timedOut || result.truncated) return null;
         return parseServiceDeployFacts(result.stdout);
+    }
+
+    async verifyDigestPromotion(input: {
+        project?: string;
+        composeFile: string;
+        cwd: string;
+        envFile?: string;
+        candidateEnvFile: string;
+        service: string;
+        repository: string;
+        digest: string;
+        digestEnv: string;
+        timeoutMs?: number;
+    }): Promise<DigestPromotionCheck | null> {
+        if (!this.caps.operations.config) return null;
+        if (
+            !isComposeServiceName(input.service) ||
+            !isImageRepository(input.repository) ||
+            !isImageDigest(input.digest) ||
+            !isDigestEnvKey(input.digestEnv)
+        ) {
+            return { ok: false, reason: "The digest deployment target is not valid." };
+        }
+        const read = async (envFile: string | undefined, project: string | undefined) => {
+            const result = await this.readProject({ ...input, project, envFile }, ["config", "--format", "json"], input.timeoutMs);
+            // stderr may echo interpolated values: it is never read.
+            if (result.code !== 0 || result.timedOut || result.truncated) return null;
+            try {
+                return JSON.parse(result.stdout) as unknown;
+            } catch {
+                return null;
+            }
+        };
+        const [before, after] = [await read(input.envFile, input.project), await read(input.candidateEnvFile, input.project)];
+        if (before === null || after === null) return null;
+        const scoped = verifyEffectivePromotion(before, after, input.service, input.repository, input.digest, input.digestEnv);
+        if (!scoped.ok) return scoped;
+        const beforePinnedName = (before as { name?: unknown }).name;
+        const afterPinnedName = (after as { name?: unknown }).name;
+        if (input.project !== undefined && (beforePinnedName !== input.project || afterPinnedName !== input.project)) {
+            return { ok: false, reason: "Docker Compose did not preserve the verified project identity." };
+        }
+
+        // `-p` intentionally pins the execution identity. Compare the identity
+        // the files would resolve without it too: a digest variable interpolated
+        // into `name:` must not make the standalone Compose CLI point at another
+        // project after publication.
+        const [beforeOpen, afterOpen] = [await read(input.envFile, undefined), await read(input.candidateEnvFile, undefined)];
+        if (beforeOpen === null || afterOpen === null) return null;
+        const beforeName = (beforeOpen as { name?: unknown }).name;
+        const afterName = (afterOpen as { name?: unknown }).name;
+        if (typeof beforeName !== "string" || typeof afterName !== "string" || beforeName !== afterName) {
+            return { ok: false, reason: "Changing this variable changes the Compose project identity." };
+        }
+        const fingerprint = promotionConfigurationFingerprint(before, input.service);
+        return fingerprint ? { ok: true, fingerprint } : null;
+    }
+
+    async digestPromotionFingerprint(input: {
+        project?: string;
+        composeFile: string;
+        cwd: string;
+        envFile?: string;
+        service: string;
+        timeoutMs?: number;
+    }): Promise<string | null> {
+        if (!this.caps.operations.config || !isComposeServiceName(input.service)) return null;
+        const result = await this.readProject(input, ["config", "--format", "json"], input.timeoutMs);
+        // stderr may echo interpolated values: it is never read.
+        if (result.code !== 0 || result.timedOut || result.truncated) return null;
+        try {
+            return promotionConfigurationFingerprint(JSON.parse(result.stdout), input.service);
+        } catch {
+            return null;
+        }
+    }
+
+    pullImageExact(input: { reference: string; timeoutMs?: number; onOutput?: (chunk: string) => void }): Promise<CommandResult> {
+        if (!isDigestPinnedReference(input.reference)) return Promise.reject(new Error("Invalid immutable image reference."));
+        return this.runner(["image", "pull", "--quiet", input.reference], {
+            timeoutMs: input.timeoutMs,
+            onChunk: input.onOutput,
+        });
     }
 
     async managedSiteFacts(input: {
@@ -751,7 +883,12 @@ class DockerComposeProvider implements ComposeProvider {
         const args = [...this.projectArgs(input), "up", "-d", "--no-deps", "--no-build", "--pull", "never"];
         if (input.force === true) args.push("--force-recreate");
         args.push("--", input.service);
-        return this.runner(args, { cwd: input.cwd, timeoutMs: input.timeoutMs, onChunk: input.onOutput });
+        // The bounded recreation contract never removes orphans. Compose also
+        // reads COMPOSE_REMOVE_ORPHANS from the inherited operator environment,
+        // so this scoped command explicitly neutralizes that external switch.
+        const env = composeEnvironment();
+        delete env.COMPOSE_REMOVE_ORPHANS;
+        return this.runner(args, { cwd: input.cwd, timeoutMs: input.timeoutMs, onChunk: input.onOutput, env });
     }
 
     stopService(
@@ -969,10 +1106,28 @@ export function parseServiceDeployFacts(stdout: string): Map<string, ServiceDepl
         if (!service) return null;
         const image = service.image;
         if (image !== undefined && image !== null && typeof image !== "string") return null;
+        const platform = service.platform;
+        if (platform !== undefined && platform !== null && typeof platform !== "string") return null;
+        const healthcheck = record(service.healthcheck);
+        const healthTest = healthcheck?.test;
+        const deploy = record(service.deploy);
+        const replicas: number[] = [];
+        for (const candidate of [deploy?.replicas, service.scale]) {
+            if (candidate === undefined || candidate === null) continue;
+            replicas.push(typeof candidate === "number" && Number.isInteger(candidate) ? candidate : Number.NaN);
+        }
         facts.set(name, {
             image: typeof image === "string" && image.length > 0 ? image : null,
             build: service.build !== undefined && service.build !== null,
             labels: projectDigestDeployLabels(service.labels),
+            platform: typeof platform === "string" && platform.length > 0 ? platform : null,
+            healthcheck:
+                healthcheck !== null &&
+                healthcheck.disable !== true &&
+                Array.isArray(healthTest) &&
+                healthTest.length > 0 &&
+                healthTest[0] !== "NONE",
+            replicas,
         });
     }
     return facts;

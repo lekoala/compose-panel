@@ -25,6 +25,119 @@ or correct the mount permissions; there is no unsafe overwrite fallback.
 Project collision checks cover deployed Docker projects. Two undeployed folders
 may still declare the same `name:`; Up checks ownership again before deployment.
 
+## Manual digest deployment
+
+An ordinary Compose service can opt in to exact-image deployment with three
+labels and a digest variable in `.env`:
+
+```yaml
+services:
+  app:
+    image: ghcr.io/acme/app@${APP_DIGEST}
+    labels:
+      panel.deploy.enabled: "true"
+      panel.deploy.repository: "ghcr.io/acme/app"
+      panel.deploy.digest-env: "APP_DIGEST"
+```
+
+`.env` contains one full lowercase digest, for example
+`APP_DIGEST=sha256:<64 lowercase hex characters>`. The declared repository has
+no tag or digest. The service must already run as exactly one container, must
+not build locally, use several replicas or declare an explicit Compose
+`platform`, and its current `.env` value must be the one Compose resolves in
+its image. Compose `env_file`, `include` and `extends` declarations are refused
+in this first slice: merged sources can hide an `env_file`, whose future
+contents cannot be proven from a candidate `.env` comparison. File-backed or
+external Compose configs and secrets are also refused because their contents do
+not appear in the effective-configuration fingerprint. Managed website runtimes
+are not eligible.
+
+On the stack page, use **Deploy image…**, review the service identity, current
+desired digest, running image and known recovery point, enter the full
+requested `sha256:…` digest and confirm. There is no strategy selector and no
+automatic-rollback option. The operation then:
+
+1. revalidates the declaration under the per-stack lock;
+2. builds a candidate `.env` in memory and proves with `docker compose config`
+   that the promotion changes only the selected service image — no service or
+   top-level resource, config, secret or unrelated service field;
+3. inspects `repository@sha256:…` locally first, but only an exact protected
+   recovery image whose reference and image ID both match may skip the pull;
+   otherwise the operation pulls exactly that reference with the Docker CLI
+   because local inspection does not apply Docker's default platform. Mutable
+   tags and bare image IDs are never substitutes;
+4. writes one bounded attempt record below
+   `<stacksRoot>/.compose-panel/digest-deploy/<stack>/<service>.json`, keeping
+   the previously verified recovery digest and image ID. That image is
+   classified as Protected and is not offered for explicit image reclamation.
+   When a later attempt starts, the current artifact becomes the recovery point
+   only if its earlier verification and still-running image identity both match
+   the record;
+5. backs up `.env` and atomically replaces only the digest value, preserving
+   unrelated bytes, comments, quoting, ownership and mode. A detected external
+   edit is a conflict and is not overwritten; the file is revalidated again
+   immediately before the rename. POSIX has no atomic compare-and-rename
+   against an uncooperative writer, so a write landing in the final machine
+   instruction window cannot be excluded; any mismatch proven afterwards is an
+   intervention, never a silent repair;
+6. recreates only the selected service with
+   `docker compose up -d --no-deps --no-build --pull never <service>`;
+7. verifies that the single running container uses the resolved local image ID,
+   then waits for Docker health when the container has a healthcheck.
+
+The successful promotion proof also yields an opaque fingerprint of the
+complete effective configuration with only the selected service image excluded.
+That fingerprint is rechecked after artifact resolution, immediately before
+`.env` publication and again before recreation. A changed indirect Compose
+input therefore stops the operation instead of silently invalidating the
+original proof. Inputs whose contents cannot be fingerprinted (`env_file`,
+`include`, `extends`, file-backed/external configs and secrets) remain refused
+entirely in this slice. The panel
+cannot lock Docker Compose itself: an operator can still run Compose or edit an
+input concurrently. Detection refuses before activation or stops before
+recreation after publication, but the final uncooperative write/rename window
+described above cannot be atomic and no automatic repair is attempted.
+
+The outcome is deliberately limited to **Deployed**, **Healthy**, **Unhealthy**
+or **Unknown/intervention**. Deployed proves only the running artifact; it does
+not prove that an application endpoint serves traffic. Healthy means Docker's
+own healthcheck passed; a healthcheck still starting at the bounded deadline is
+Unknown, not Unhealthy. Longer healthcheck intervals or start periods are not
+waited out beyond that bounded budget and likewise produce Unknown. A failure
+after `.env` publication does not restore the file silently: the new digest
+remains desired state, the service can show
+**Recreate pending**, and the operator reconciles with the normal Docker CLI.
+Nothing is replayed, resumed or rolled back automatically after a crash.
+
+Rollback is not a separate reverse operation: while the service still has its
+one running container, open **Deploy image…**, copy the protected recovery
+digest shown there into the requested digest field, and confirm. That both
+restores the digest as desired state in `.env` and recreates the service. If
+the registry no longer serves that digest, the operation may still use the
+exact protected image already present locally; it never falls back to another
+artifact, a mutable tag or an unverified image ID.
+
+If that container has already exited, the browser operation is deliberately
+unavailable. Recover it explicitly from the Compose CLI instead: read
+`recoveryDigest` in
+`<stacksRoot>/.compose-panel/digest-deploy/<stack>/<service>.json`, restore the
+declared digest variable to that value in `.env` (without letting an editor
+rewrite unrelated bytes), verify the Compose project name and file context,
+then recreate only that service, for example:
+
+```sh
+docker compose -p <project> --env-file .env -f compose.yaml \
+  up -d --no-deps --no-build --pull never <service>
+```
+
+If you only want to repair desired state without recreating, edit `.env`
+deliberately in the stack editor instead; the service then remains **Recreate
+pending** until an explicit Up or a later digest deployment. Failed attempts
+do not replace the last verified recovery point. The panel-owned record is
+only evidence and protection metadata; hosted applications do not depend on
+it. CI-triggered digest deployment, zero-downtime rollout and multi-service
+promotion are not implemented.
+
 The panel runs real Docker commands for state, validation, operations and log follows. On Windows, developing HTML and pure logic is possible without Docker. Process, signal and Docker tests must pass on Linux (CI).
 
 ## Safety of future commands

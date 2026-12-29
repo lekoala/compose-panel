@@ -528,6 +528,7 @@ export function servicesSection(
     recreatePending: string[] = [],
     rolloutServices: string[] = [],
     remoteCheck?: RemoteCheckOptions,
+    digestDeployServices: Record<string, { valid: boolean; reason: string | null }> = {},
 ): SafeHtml {
     const check = actions && remoteCheck ? remoteCheckCard(actions, remoteCheck) : "";
     let content: SafeHtml;
@@ -538,7 +539,8 @@ export function servicesSection(
         const scoped = actions !== undefined && (state === "running" || state === "stopped");
         const rows = h`${services.map((service) => {
             const rollout = rolloutServices.includes(service.name) && service.state.toLowerCase() === "running";
-            const cell = scoped ? h`<td>${serviceActions(actions, service, rollout)}</td>` : "";
+            const deploy = digestDeployServices[service.name];
+            const cell = scoped ? h`<td>${serviceActions(actions, service, rollout, deploy)}</td>` : "";
             const pending =
                 scoped && recreatePending.includes(service.name)
                     ? h`<div class="update" data-recreate-pending><span class="state state-update">Recreate pending</span>${infoTip("Up recreates this service with the current Compose file and .env. Restart keeps the existing container as it is.")}</div>`
@@ -557,7 +559,12 @@ export function servicesSection(
 }
 
 /** Per-service Pull, Restart, Up and opt-in Rollout for one table row (ADR 0021, ADR 0035, ADR 0041). */
-function serviceActions(actions: { name: string; csrf: string; busy: boolean }, service: ComposeService, rollout: boolean): SafeHtml {
+function serviceActions(
+    actions: { name: string; csrf: string; busy: boolean },
+    service: ComposeService,
+    rollout: boolean,
+    deploy?: { valid: boolean; reason: string | null },
+): SafeHtml {
     const buttons = h`${(["pull", "restart", "up"] as const).map((action) => {
         const label = action === "pull" ? "Pull" : action === "restart" ? "Restart" : "Up";
         const disabled = actions.busy ? h` disabled` : "";
@@ -567,7 +574,11 @@ function serviceActions(actions: { name: string; csrf: string; busy: boolean }, 
         rollout && !actions.busy
             ? h`<a class="btn btn-quiet" href="/stacks/${encodeURIComponent(actions.name)}/rollout?service=${encodeURIComponent(service.name)}" title="Start a second instance, wait for it to become healthy, then remove the old one">Rollout…</a>`
             : "";
-    return h`<div class="row-actions">${buttons}${rolloutLink}</div>`;
+    const deployLink =
+        deploy && (service.state.toLowerCase() === "running" || !deploy.valid) && !actions.busy
+            ? h`<a class="btn btn-quiet" href="/stacks/${encodeURIComponent(actions.name)}/deploy-image?service=${encodeURIComponent(service.name)}"${deploy.valid ? "" : h` title="${deploy.reason ?? "The digest deployment declaration is invalid."}"`}>Deploy image…</a>`
+            : "";
+    return h`<div class="row-actions">${buttons}${rolloutLink}${deployLink}</div>`;
 }
 
 const OPERATIONS: { action: OperationAction; label: string; help: string; style: string; needsDeployment: boolean }[] = [

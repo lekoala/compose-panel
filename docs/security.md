@@ -106,6 +106,65 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
 - Integration tests run on a disposable lab daemon, never on a host or in
   unattended CI.
 
+## Manual digest deployment (ADR 0065)
+
+- `GET` and `POST /stacks/<name>/deploy-image` are ordinary browser routes:
+  active session, strict Origin, CSRF token, bounded form body, per-stack lock,
+  shutdown/self-update admission and audit. Session liveness is checked after
+  the asynchronous admission reads and again before the post-pull activation;
+  closing the browser does not cancel an admitted operation. The only free-form request value is
+  the full lowercase `sha256:<64 hex>` digest. Service, repository and digest
+  variable names come only from the Compose declaration on disk; no repository,
+  image reference, Docker option, path or project identity is accepted from the
+  request.
+- A valid managed-site manifest refuses this ordinary-stack operation even when
+  its Compose labels opt in. An invalid manifest is conservatively refused as
+  unavailable. Ordinary creation remains the only route that may create a
+  project.
+- The backend revalidates the declaration under the lock. The service must be
+  exactly one running inspectable container, have no build, several replicas or
+  explicit platform, and use an immutable `repository@sha256` reference driven
+  by one `.env` variable. A malformed opt-in shows a diagnostic but no
+  executable deployment form.
+- The candidate configuration is read only inside `ComposeProvider`. The
+  comparison uses complete `docker compose config --format json` trees so
+  inline configs, secrets, top-level resources and every unselected service
+  must be structurally unchanged; only the selected service `image` may change
+  and it must become exactly `repository@digest`. Compose `env_file`,
+  `include` or `extends` keys, file-backed/external configs or secrets, and an
+  environment-backed config/secret using the digest variable are refused
+  because the effective tree cannot prove their future mounted contents. Raw interpolated
+  configuration and stderr are never logged, audited or rendered.
+- `.env` publication uses the existing no-follow/bounded byte reader anchored
+  to opened Compose/.env directories, refuses symlinks and duplicate or unsafe
+  multiline assignments, preserves unrelated bytes, comments, quoting,
+  ownership and mode, writes through the owner-only atomic publication path and
+  keeps a backup under the configured retention. The Compose file is never
+  written. Files and project context are re-read after the slow pull and again
+  before recreation; external edits stop without overwriting them.
+- Docker commands are fixed argument vectors: `docker image inspect` first
+  proves whether the exact immutable reference is the protected local recovery
+  image; `docker image pull --quiet` is used for every other artifact because
+  inspection does not apply Docker's default platform. Recreation uses the
+  existing bounded `compose up -d --no-deps --no-build --pull never`. There is no
+  second pull, build, scale, dependency restart, shell or new registry
+  credential path. Existing Docker CLI credentials remain the only registry
+  authentication mechanism.
+- The bounded attempt record is a fixed-schema `0600` JSON file below
+  `<stacksRoot>/.compose-panel/digest-deploy/`, atomically replaced and scanned
+  with strict parsing and an inventory cap. It stores project, service,
+  repository, digest and image identities, phase, outcome and timestamp only —
+  no `.env` content, secret, command output or unbounded history. Image
+  reclamation treats the recorded verified recovery image ID as Protected;
+  malformed inventory makes protection incomplete rather than exposing the
+  image silently.
+- Post-publication failure never restores `.env` silently and never replays or
+  rolls back. Unconfirmed termination keeps the existing in-memory lock until
+  restart. The outcome records only what Docker proves: deployed, healthy,
+  unhealthy, intervention or unknown. When a rollback digest has disappeared
+  from its registry, activation may use only the exact protected local recovery
+  image after reference and image-ID correspondence is proven.
+
 ## Managed-site creation (ADR 0042)
 - `/new-site` and `/new-site/preview` are registered on every panel; a valid
   per-stack manifest is the opt-in for an existing stack (ADR 0063).

@@ -13,7 +13,7 @@ export function isOperationAction(value: string): value is OperationAction {
 export type OperationStatus = "running" | "succeeded" | "failed" | "unknown" | "refused" | "intervention";
 
 /** A declared app action either produces a command result or is refused before running. */
-export type AppActionOutcome = CommandResult | { refused: string } | { intervention: string };
+export type AppActionOutcome = CommandResult | { refused: string } | { intervention: string } | { unknown: string };
 
 export interface OperationView {
     id: string;
@@ -324,6 +324,33 @@ export class OperationManager {
     }
 
     /**
+     * Run one manual digest deployment to a single Compose service (ADR 0065).
+     * The lock, project reservation, streaming and finalize semantics are the
+     * same as any other operation; the closure owns the locked phase machine.
+     */
+    startDigestDeploy(input: {
+        stack: string;
+        service: string;
+        project?: string;
+        run: (context: {
+            onOutput: (chunk: string) => void;
+            record: (detail: { containerId?: string; imageId?: string; revision?: string }) => void;
+        }) => Promise<AppActionOutcome>;
+    }): OperationView {
+        const { operation, release } = this.begin({
+            stack: input.stack,
+            action: "digest-deploy",
+            label: "Deploy image",
+            service: input.service,
+            project: input.project,
+        });
+        const task = this.executeApp(operation, input.run, release, input.project);
+        this.tasks.add(task);
+        void task.finally(() => this.tasks.delete(task));
+        return operation;
+    }
+
+    /**
      * Run one managed-site deploy (ADR 0043). The lock, project reservation,
      * streaming and finalize semantics are the same as any other operation; the
      * `run` closure performs the locked revalidation, the fetch/publish and the
@@ -569,8 +596,17 @@ export class OperationManager {
             if ("intervention" in outcome) {
                 // The rollout reached an irreversible phase and refused to remove
                 // anything automatically. The operator must inspect Docker.
-                if (!live) this.appendText(operation, outcome.intervention);
+                this.appendTerminalText(operation, outcome.intervention);
                 operation.status = "intervention";
+                operation.endedAt = Date.now();
+                this.emit(operation);
+                return;
+            }
+            if ("unknown" in outcome) {
+                // A deployment may have changed desired state or containers while
+                // its outcome cannot be proven. Never turn that into success.
+                this.appendTerminalText(operation, outcome.unknown);
+                operation.status = "unknown";
                 operation.endedAt = Date.now();
                 this.emit(operation);
                 return;
@@ -625,6 +661,10 @@ export class OperationManager {
         const chunk = [result.stdout, result.stderr].filter((text) => text.length > 0).join("\n");
         this.appendText(operation, chunk);
         operation.truncated ||= result.truncated;
+    }
+
+    private appendTerminalText(operation: OperationView, message: string): void {
+        if (!operation.output.includes(message)) this.appendText(operation, message);
     }
 
     private appendText(operation: OperationView, chunk: string): void {

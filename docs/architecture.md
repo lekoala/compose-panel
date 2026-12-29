@@ -304,6 +304,32 @@ instances and stops routing to unhealthy ones is an operational prerequisite;
 the existing Caddy site integration targets a published loopback port and is not
 compatible with this rollout.
 
+## Manual digest deployment (opt-in)
+`src/digest-deploy.ts` holds the pure declaration parser, strict digest/repository
+validators, byte-preserving `.env` promotion and structural candidate-scope
+proof. `src/digest-deploy-run.ts` holds the phase machine and bounded file
+publication; `src/digest-deploy-state.ts` owns the fixed-schema attempt record.
+The route is `GET/POST /stacks/<name>/deploy-image` for ordinary stacks only
+([ADR 0065](adr/0065-digest-deploy.md)).
+
+The provider gains `serviceDeployFacts`, `verifyDigestPromotion` and
+`pullImageExact`. Raw interpolated `config --format json` trees remain inside
+that boundary for the promotion comparison; only a verdict crosses it. The
+exact pull is a fixed `docker image pull --quiet repository@sha256:…` command,
+separate from mutable-tag Compose pulls. Recreation reuses the existing
+`recreateService()` contract (`up -d --no-deps --no-build --pull never`), and
+runtime verification reuses `ContainerInspector` against the exact project,
+service, container identity and running local image ID.
+
+The operation reuses the per-stack lock, operation output/SSE and audit finish
+path. Before activation it writes one atomically replaced fixed-size record
+below `<stacksRoot>/.compose-panel/digest-deploy/`. The record is disposable
+evidence, not a queue, journal or application dependency: it distinguishes the
+previously verified recovery digest/image from the requested digest and protects
+that image in the existing image-reclamation classification. Failed or
+unverified attempts never replace that recovery point. There is no replay, automatic
+rollback, durable queue or zero-downtime guarantee.
+
 ## Managed-site creation and generation (opt-in)
 `src/managed-site-generate.ts` renders the manifest, `compose.yaml`,
 `generated/nginx-site.conf` and `generated/opcache.ini` from bounded form

@@ -9,6 +9,7 @@ import {
     servicesSection,
 } from "../src/features/stacks/views.ts";
 import { rolloutPage } from "../src/features/rollout/views.ts";
+import { digestDeployPage } from "../src/features/digest-deploy/views.ts";
 import { newSitePage } from "../src/features/new-site/views.ts";
 import { usageBar } from "../src/features/server/views.ts";
 import { containersPage } from "../src/features/containers/views.ts";
@@ -448,6 +449,118 @@ test("servicesSection adds no Rollout link when the service is not declared", ()
     ];
     const html = servicesSection(services, "running", {}, { name: "demo", csrf: "csrf-token", busy: false }, [], []).markup;
     expect(html).not.toContain("/stacks/demo/rollout");
+});
+
+test("servicesSection offers a digest deployment link only for a declared running service", () => {
+    const services: ComposeService[] = [
+        { name: "web", state: "running", health: null, exitCode: null, container: "demo-web-1", image: "repo@sha256:" + "a".repeat(64) },
+        { name: "worker", state: "stopped", health: null, exitCode: 0, container: "demo-worker-1", image: "repo@sha256:" + "a".repeat(64) },
+    ];
+    const actions = { name: "demo", csrf: "csrf-token", busy: false };
+    const html = servicesSection(services, "running", {}, actions, [], [], undefined, {
+        web: { valid: true, reason: null },
+        worker: { valid: true, reason: null },
+    }).markup;
+    expect(html).toContain("/stacks/demo/deploy-image?service=web");
+    expect(html).not.toContain("/stacks/demo/deploy-image?service=worker");
+});
+
+test("servicesSection keeps a malformed declaration reachable for diagnosis without a running-service action", () => {
+    const services: ComposeService[] = [
+        { name: "worker", state: "stopped", health: null, exitCode: 0, container: "demo-worker-1", image: "repo@sha256:" + "a".repeat(64) },
+    ];
+    const html = servicesSection(services, "running", {}, { name: "demo", csrf: "csrf-token", busy: false }, [], [], undefined, {
+        worker: { valid: false, reason: "declaration malformed" },
+    }).markup;
+    expect(html).toContain("/stacks/demo/deploy-image?service=worker");
+    expect(html).toContain("declaration malformed");
+});
+
+test("digestDeployPage renders no executable form for an invalid or ineligible service", () => {
+    const html = digestDeployPage({
+        stack: "demo",
+        csrf: "csrf-token",
+        service: "web",
+        entries: [
+            {
+                service: "web",
+                invalid: true,
+                ready: false,
+                reason: "declaration malformed",
+                repository: null,
+                digestEnv: null,
+                currentDigest: null,
+                runningImage: null,
+                runningImageId: null,
+                recoveryDigest: null,
+                recoveryImageId: null,
+            },
+        ],
+    }).markup;
+    expect(html).not.toContain('action="/stacks/demo/deploy-image"');
+    expect(html).not.toContain('name="digest"');
+});
+
+test("digestDeployPage keeps recovery identity visible for an ineligible service without a form", () => {
+    const recovery = `sha256:${"a".repeat(64)}`;
+    const html = digestDeployPage({
+        stack: "demo",
+        csrf: "csrf-token",
+        service: "web",
+        entries: [
+            {
+                service: "web",
+                invalid: false,
+                ready: false,
+                reason: "exactly one running container is required",
+                repository: "ghcr.io/acme/app",
+                digestEnv: "APP_DIGEST",
+                currentDigest: recovery,
+                runningImage: null,
+                runningImageId: null,
+                recoveryDigest: recovery,
+                recoveryImageId: `sha256:${"1".repeat(64)}`,
+                lastRequestedDigest: recovery,
+                lastPhase: "verify",
+                lastOutcome: "unhealthy",
+                lastUpdatedAt: "2026-01-01T00:00:00.000Z",
+            },
+        ],
+    }).markup;
+    expect(html).toContain(recovery);
+    expect(html).toContain("unhealthy");
+    expect(html).not.toContain('action="/stacks/demo/deploy-image"');
+});
+
+test("digestDeployPage renders the requested digest in the plain POST form", () => {
+    const digest = `sha256:${"a".repeat(64)}`;
+    const html = digestDeployPage({
+        stack: "demo",
+        csrf: "csrf-token",
+        service: "web",
+        entries: [
+            {
+                service: "web",
+                invalid: false,
+                ready: true,
+                reason: null,
+                repository: "ghcr.io/acme/app",
+                digestEnv: "APP_DIGEST",
+                currentDigest: digest,
+                runningImage: `ghcr.io/acme/app@${digest}`,
+                runningImageId: `sha256:${"1".repeat(64)}`,
+                recoveryDigest: digest,
+                recoveryImageId: `sha256:${"1".repeat(64)}`,
+            },
+        ],
+    }).markup;
+    expect(html).toContain('action="/stacks/demo/deploy-image"');
+    expect(html).toContain('name="csrf" value="csrf-token"');
+    expect(html).toContain('name="service" value="web"');
+    expect(html).toContain('name="digest"');
+    expect(html).toContain('pattern="sha256:[0-9a-f]{64}"');
+    expect(html).not.toContain('name="rollback"');
+    expect(html).not.toContain('name="strategy"');
 });
 
 test("rolloutPage renders a plain confirmation form with the declared parameters", () => {

@@ -20,6 +20,7 @@ import {
 } from "../src/image-storage.ts";
 import { MAINTENANCE_PREVIEW_ARGV } from "../src/maintenance.ts";
 import { ROLLBACK_TAG } from "../src/self-update.ts";
+import { writeDigestDeployState } from "../src/digest-deploy-state.ts";
 
 const NOW = Date.parse("2026-12-11T12:00:00Z");
 const OLD = "2026-11-01 10:00:00 +0100 CET";
@@ -374,6 +375,42 @@ describe("declared image resolution", () => {
                 expect(refs).toEqual([ROLLBACK_TAG]);
                 return ok(JSON.stringify([{ Id: rollbackId }]));
             },
+        });
+        try {
+            const result = await loadImageStorage({ runner, provider, stacksRoot: root, timeoutMs: 1000, maxBytes: 1024 }, NOW);
+            expect(result.failure).toBeNull();
+            expect(result.images.images[0]!.state).toBe("protected");
+            expect(result.images.reclaimableIds).toEqual([]);
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    test("loads digest deployment recovery protection without requiring a rollback tag", async () => {
+        const root = await mkdtemp(join(tmpdir(), "compose-panel-storage-"));
+        const recoveryId = ID("2");
+        await writeDigestDeployState(root, {
+            version: 1,
+            stack: "demo",
+            service: "app",
+            project: "demo-proj",
+            repository: "example.invalid/app",
+            requestedDigest: `sha256:${"b".repeat(64)}`,
+            previousDesiredDigest: `sha256:${"a".repeat(64)}`,
+            recoveryDigest: `sha256:${"a".repeat(64)}`,
+            recoveryImageId: recoveryId,
+            targetImageId: null,
+            phase: "verify",
+            outcome: "deployed",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+        });
+        const runner = async (): Promise<CommandResult> => ok(listing([image({ ID: recoveryId, Repository: "app", Tag: "v1" })]));
+        const provider = fakeProvider({
+            serviceImageFacts: async () => new Map(),
+            inspectImages: async (refs) =>
+                refs.length === 1 && refs[0] === ROLLBACK_TAG
+                    ? { code: 1, stdout: "", stderr: "Error: No such image", timedOut: false, truncated: false }
+                    : ok("[]"),
         });
         try {
             const result = await loadImageStorage({ runner, provider, stacksRoot: root, timeoutMs: 1000, maxBytes: 1024 }, NOW);

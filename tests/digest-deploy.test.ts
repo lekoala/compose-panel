@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { parseServiceDeployFacts } from "../src/compose-provider.ts";
 import {
+    composeDeclaresEnvFile,
+    composeDeclaresExternalComposition,
     isDigestEnvKey,
     isImageDigest,
     isImageRepository,
@@ -8,6 +10,8 @@ import {
     promoteEnvDigest,
     readEnvValue,
     resolveDigestDeployTarget,
+    promotionConfigurationFingerprint,
+    verifyEffectivePromotion,
     verifyPromotionScope,
     verifyResolvedDigestImage,
     type ServiceDeployFact,
@@ -24,6 +28,18 @@ function fact(overrides: Partial<ServiceDeployFact> = {}): ServiceDeployFact {
         ...overrides,
     };
 }
+
+test("composeDeclaresEnvFile detects a declaration without matching comments", () => {
+    expect(composeDeclaresEnvFile("services:\n  app:\n    env_file: .env\n")).toBe(true);
+    expect(composeDeclaresEnvFile("services:\n  app: { env_file: .env, image: app }\n")).toBe(true);
+    expect(composeDeclaresEnvFile("services:\n  app:\n    # env_file: .env\n    image: app\n")).toBe(false);
+});
+
+test("composeDeclaresExternalComposition detects include and extends without matching comments", () => {
+    expect(composeDeclaresExternalComposition("include:\n  - base.yaml\nservices: {}\n")).toBe(true);
+    expect(composeDeclaresExternalComposition("services:\n  app:\n    extends: base\n")).toBe(true);
+    expect(composeDeclaresExternalComposition("services:\n  app:\n    # extends: base\n    image: app\n")).toBe(false);
+});
 
 describe("digest deployment declaration", () => {
     test("projects only the three panel.deploy labels", () => {
@@ -316,6 +332,89 @@ describe("digest promotion in .env", () => {
         const commented = promoteEnvDigest(`APP_DIGEST=${DIGEST_A} \t # keep  \n`, "APP_DIGEST", DIGEST_B);
         expect(commented.ok && commented.source).toBe(`APP_DIGEST=${DIGEST_B} \t # keep  \n`);
     });
+    test("an explicit platform is refused by the first deployment slice", () => {
+        expect(resolveDigestDeployTarget("app", fact({ platform: "linux/arm64" }))).toEqual({
+            kind: "invalid",
+            reason: "A service with an explicit platform is not supported by digest deployment yet.",
+        });
+    });
+
+    test("several declared replicas are refused by the first deployment slice", () => {
+        expect(resolveDigestDeployTarget("app", fact({ replicas: [2] }))).toEqual({
+            kind: "invalid",
+            reason: "A service with several replicas is not supported by digest deployment yet.",
+        });
+        expect(resolveDigestDeployTarget("app", fact({ replicas: [Number.NaN] })).kind).toBe("invalid");
+        expect(resolveDigestDeployTarget("app", fact({ replicas: [1] })).kind).toBe("ok");
+    });
+});
+
+describe("effective promotion verification", () => {
+    const before = {
+        name: "demo",
+        services: {
+            app: { image: `ghcr.io/acme/app@${DIGEST_A}`, environment: { A: "1" } },
+            db: { image: "postgres:16", environment: { B: "2" } },
+        },
+        networks: { default: { name: "demo_default" } },
+    };
+    const promote = (value: unknown) => verifyEffectivePromotion(before, value, "app", "ghcr.io/acme/app", DIGEST_B, "APP_DIGEST");
+
+    test("accepts a candidate that changes only the selected image", () => {
+        const after = JSON.parse(JSON.stringify(before));
+        after.services.app.image = `ghcr.io/acme/app@${DIGEST_B}`;
+        expect(promote(after)).toEqual({ ok: true });
+    });
+
+    test("refuses added services, other-service changes, target non-image changes and top-level changes", () => {
+        const added = JSON.parse(JSON.stringify(before));
+        added.services.app.image = `ghcr.io/acme/app@${DIGEST_B}`;
+        added.services.extra = { image: "alpine" };
+        expect(promote(added).ok).toBe(false);
+
+        const other = JSON.parse(JSON.stringify(before));
+        other.services.app.image = `ghcr.io/acme/app@${DIGEST_B}`;
+        other.services.db.environment.B = DIGEST_B;
+        expect(promote(other).ok).toBe(false);
+
+        const target = JSON.parse(JSON.stringify(before));
+        target.services.app.image = `ghcr.io/acme/app@${DIGEST_B}`;
+        target.services.app.environment.A = "changed";
+        expect(promote(target).ok).toBe(false);
+
+        const top = JSON.parse(JSON.stringify(before));
+        top.services.app.image = `ghcr.io/acme/app@${DIGEST_B}`;
+        top.networks.default.name = "changed";
+        expect(promote(top).ok).toBe(false);
+    });
+
+    test("refuses an environment-backed config or secret using the digest variable", () => {
+        for (const section of ["configs", "secrets"] as const) {
+            const fixture = JSON.parse(JSON.stringify(before));
+            fixture[section] = { mounted: { environment: "APP_DIGEST" } };
+            const after = JSON.parse(JSON.stringify(fixture));
+            after.services.app.image = `ghcr.io/acme/app@${DIGEST_B}`;
+            expect(promote(after).ok).toBe(false);
+        }
+    });
+
+    test("refuses file-backed or external configs and secrets whose contents escape the effective fingerprint", () => {
+        for (const section of ["configs", "secrets"] as const) {
+            for (const resource of [{ file: "./mounted.txt" }, { external: true }]) {
+                const fixture = JSON.parse(JSON.stringify(before));
+                fixture[section] = { mounted: resource };
+                const after = JSON.parse(JSON.stringify(fixture));
+                after.services.app.image = `ghcr.io/acme/app@${DIGEST_B}`;
+                expect(promote(after).ok).toBe(false);
+            }
+        }
+    });
+
+    test("refuses when the variable does not resolve the target image exactly", () => {
+        const after = JSON.parse(JSON.stringify(before));
+        after.services.app.image = `ghcr.io/acme/other@${DIGEST_B}`;
+        expect(promote(after).ok).toBe(false);
+    });
 });
 
 describe("provider deploy facts projection", () => {
@@ -344,10 +443,30 @@ describe("provider deploy facts projection", () => {
                         image: `ghcr.io/acme/app@${DIGEST_A}`,
                         build: true,
                         labels: { enabled: "true", repository: "ghcr.io/acme/app", digestEnv: "APP_DIGEST" },
+                        platform: null,
+                        healthcheck: false,
+                        replicas: [],
                     },
                 ],
             ]),
         );
+    });
+
+    test("projects an explicit platform and only an enabled healthcheck test", () => {
+        const stdout = JSON.stringify({
+            services: {
+                app: {
+                    image: `ghcr.io/acme/app@${DIGEST_A}`,
+                    platform: "linux/amd64",
+                    healthcheck: { test: ["CMD-SHELL", "true"] },
+                },
+                none: { image: "alpine", healthcheck: { test: ["NONE"] } },
+            },
+        });
+        const facts = parseServiceDeployFacts(stdout);
+        expect(facts?.get("app")?.platform).toBe("linux/amd64");
+        expect(facts?.get("app")?.healthcheck).toBe(true);
+        expect(facts?.get("none")?.healthcheck).toBe(false);
     });
 
     test("refuses a malformed effective configuration", () => {
@@ -360,5 +479,36 @@ describe("provider deploy facts projection", () => {
         ]) {
             expect(parseServiceDeployFacts(stdout)).toBeNull();
         }
+    });
+});
+
+describe("promotion configuration fingerprint", () => {
+    const config = {
+        name: "demo",
+        services: {
+            app: { image: `ghcr.io/acme/app@${DIGEST_A}`, environment: { PUBLIC: "one" } },
+            sidecar: { image: "redis:7" },
+        },
+        volumes: { data: {} },
+    };
+
+    test("is stable across object key order and ignores only the selected image", () => {
+        const reordered = {
+            volumes: { data: {} },
+            services: {
+                sidecar: { image: "redis:7" },
+                app: { environment: { PUBLIC: "one" }, image: `ghcr.io/acme/app@${DIGEST_B}` },
+            },
+            name: "demo",
+        };
+        expect(promotionConfigurationFingerprint(config, "app")).toMatch(/^[0-9a-f]{64}$/);
+        expect(promotionConfigurationFingerprint(reordered, "app")).toBe(promotionConfigurationFingerprint(config, "app"));
+    });
+
+    test("changes when any other effective configuration value changes", () => {
+        const changed = JSON.parse(JSON.stringify(config));
+        changed.services.sidecar.image = "redis:8";
+        expect(promotionConfigurationFingerprint(changed, "app")).not.toBe(promotionConfigurationFingerprint(config, "app"));
+        expect(promotionConfigurationFingerprint(config, "missing")).toBeNull();
     });
 });
