@@ -30,7 +30,7 @@ import { MAINTENANCE_PREVIEW_ARGV } from "../src/maintenance.ts";
 import { VOLUME_SELECTION_FORM_BYTES } from "../src/image-storage.ts";
 import { imageCatalogDirectory } from "../src/image-catalog.ts";
 import { MANAGED_SITE_GATEWAY_CONFIG, MANAGED_SITE_OPCACHE_CONFIG, renderManagedSiteArtifacts } from "../src/managed-site-generate.ts";
-import { readDigestDeployState } from "../src/digest-deploy-state.ts";
+import { readDigestDeployState, writeDigestDeployState } from "../src/digest-deploy-state.ts";
 import { UPDATER_LABEL, type SelfUpdater } from "../src/self-update.ts";
 import {
     IMAGE_REF,
@@ -5520,6 +5520,7 @@ describe("service rollout (ADR 0035)", () => {
 describe("manual digest deployment (ADR 0065)", () => {
     const DIGEST_A = `sha256:${"a".repeat(64)}`;
     const DIGEST_B = `sha256:${"b".repeat(64)}`;
+    const DIGEST_C = `sha256:${"c".repeat(64)}`;
     const IMAGE_A = `sha256:${"1".repeat(64)}`;
     const IMAGE_B = `sha256:${"2".repeat(64)}`;
     const CID = "c".repeat(64);
@@ -5708,6 +5709,33 @@ describe("manual digest deployment (ADR 0065)", () => {
         } finally {
             await rm(stacks, { recursive: true, force: true });
             await rm(auditDir, { recursive: true, force: true });
+        }
+    });
+
+    test("the review page keeps showing the protected predecessor after a success", async () => {
+        const { stacks, provider, inspector } = await fixture();
+        try {
+            await writeDigestDeployState(stacks, {
+                version: 1,
+                stack: "demo",
+                service: "app",
+                project: "digest-demo",
+                repository: "example.invalid/repo",
+                requestedDigest: DIGEST_A,
+                previousDesiredDigest: DIGEST_C,
+                recoveryDigest: DIGEST_C,
+                recoveryImageId: IMAGE_A,
+                targetImageId: IMAGE_A,
+                phase: "verify",
+                outcome: "deployed",
+                updatedAt: "2026-01-01T00:00:00.000Z",
+            });
+            const app = makeApp({}, undefined, provider, undefined, stacks, inspector);
+            const session = await login(app);
+            const html = await (await authed(app, "/stacks/demo/deploy-image?service=app", session)).text();
+            expect(html).toContain(DIGEST_C);
+        } finally {
+            await rm(stacks, { recursive: true, force: true });
         }
     });
 

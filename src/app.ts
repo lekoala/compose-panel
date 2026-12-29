@@ -5259,20 +5259,6 @@ export function createApp(options: AppOptions): App {
                     lastPhase = stateRead.state.phase;
                     lastOutcome = stateRead.state.outcome;
                     lastUpdatedAt = stateRead.state.updatedAt;
-                    const prefix = `${declaration.repository}@`;
-                    const runningDigest =
-                        runningImage?.startsWith(prefix) && isImageDigest(runningImage.slice(prefix.length))
-                            ? runningImage.slice(prefix.length)
-                            : null;
-                    if (
-                        (stateRead.state.outcome === "deployed" || stateRead.state.outcome === "healthy") &&
-                        stateRead.state.targetImageId !== null &&
-                        runningDigest === stateRead.state.requestedDigest &&
-                        runningImageId === stateRead.state.targetImageId
-                    ) {
-                        recoveryDigest = stateRead.state.requestedDigest;
-                        recoveryImageId = stateRead.state.targetImageId;
-                    }
                 }
             } else {
                 const prefix = `${declaration.repository}@`;
