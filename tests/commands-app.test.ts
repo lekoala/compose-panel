@@ -554,7 +554,10 @@ describe("service command routes", () => {
         const secretish = "arguments-must-not-enter-audit";
         await postCommand(app, session, csrf, `echo ${secretish}`, { remember: "1" });
         await settle(app);
-        const cleared = await postCommand(app, session, csrf, "", {}, { path: "/stacks/demo/commands/app/history/clear" });
+        const unconfirmed = await postCommand(app, session, csrf, "", {}, { path: "/stacks/demo/commands/app/history/clear" });
+        expect(unconfirmed.status).toBe(400);
+        expect(JSON.parse(await readFile(historyFile(), "utf8")).entries).toHaveLength(1);
+        const cleared = await postCommand(app, session, csrf, "", { confirm: "1" }, { path: "/stacks/demo/commands/app/history/clear" });
         expect(cleared.status).toBe(303);
         expect(JSON.parse(await readFile(historyFile(), "utf8")).entries).toEqual([]);
         const auditDir = join(rootDir(), ".compose-panel", "audit");

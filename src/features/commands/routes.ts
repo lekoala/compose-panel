@@ -486,6 +486,18 @@ export function createCommandRoutes(deps: CommandRoutesDependencies): CommandRou
             const base = commandPath(stack, service);
             const guard = await deps.guardedForm(request, session, { back: base });
             if (!guard.ok) return guard.response;
+            if (guard.form.get("confirm") !== "1") {
+                return await renderPage({
+                    session,
+                    stack,
+                    service,
+                    error: {
+                        title: "History unchanged",
+                        message: "Clearing every remembered command in every stack requires the explicit confirmation.",
+                    },
+                    status: 400,
+                });
+            }
             try {
                 await deps.history.clear();
             } catch {

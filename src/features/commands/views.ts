@@ -71,7 +71,7 @@ function historyCard(options: CommandPageOptions): SafeHtml {
     const rows = options.history.entries.map((entry) => historyRow(options.stack, options.service, entry, options.csrf));
     const content =
         rows.length > 0
-            ? h`<div class="history-list">${rows}</div><form method="post" action="${base}/history/clear"><input type="hidden" name="csrf" value="${options.csrf}"><button type="submit" class="btn btn-quiet btn-danger">Clear all history</button></form>`
+            ? h`<div class="history-list">${rows}</div><details class="confirm"><summary><span class="btn btn-quiet btn-danger">Clear all history…</span></summary><div class="confirm-panel">${note("warn", "This deletes every remembered command entry for every service in every stack. Audit entries are not deleted. Close this confirmation to cancel.")}<form method="post" action="${base}/history/clear"><input type="hidden" name="csrf" value="${options.csrf}"><input type="hidden" name="confirm" value="1"><button type="submit" class="btn btn-danger">Yes, clear all history</button></form></div></details>`
             : h`<p class="muted">No remembered commands for this service yet.</p>`;
     return h`<section class="card"><h2>Recent command history</h2>${warning}${error}${content}</section>`;
 }
