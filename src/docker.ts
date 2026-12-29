@@ -224,7 +224,13 @@ export function createDockerRunner(
     const timeoutMs = options.timeoutMs ?? 5000;
     const maxBytes = options.maxBytes ?? 1024 * 1024;
     const env = options.env;
-    return (args, overrides = {}) => runCommand(dockerPath, args, { timeoutMs, maxBytes, env, ...overrides });
+    return (args, overrides = {}) => {
+        // JavaScript spreads explicit undefined values over the configured
+        // defaults. At this boundary undefined means "no override", not a
+        // request to erase the runner's timeout, output cap or environment.
+        const defined = Object.fromEntries(Object.entries(overrides).filter(([, value]) => value !== undefined)) as RunOptions;
+        return runCommand(dockerPath, args, { timeoutMs, maxBytes, env, ...defined });
+    };
 }
 
 export const SPAWN_FAILURE = SPAWN_FAILURE_CODE;
