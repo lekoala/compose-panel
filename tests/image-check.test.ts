@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+    IMAGE_CHECK_TIMEOUT_MS,
     ImageCheckBusyError,
     ImageCheckManager,
     ImageCheckRefusedError,
@@ -12,6 +13,7 @@ import {
     type ImageCheckTarget,
 } from "../src/image-check.ts";
 import type { ComposeProvider, ServiceImageFact } from "../src/compose-provider.ts";
+import type { InventoryReferenceGroup, UpdatesInventoryDiscovery } from "../src/features/updates/inventory.ts";
 import type { CommandResult } from "../src/docker.ts";
 import type { ImageDetails } from "../src/compose-state.ts";
 
@@ -30,7 +32,7 @@ function manifest(remoteDigest: string): CommandResult {
 interface ProviderScript {
     facts?: Map<string, ServiceImageFact> | (() => Map<string, ServiceImageFact> | null);
     local?: ImageDetails[] | (() => ImageDetails[]);
-    remote?: (ref: string) => Promise<CommandResult> | CommandResult;
+    remote?: (ref: string, options?: { timeoutMs?: number }) => Promise<CommandResult> | CommandResult;
 }
 
 function dockerRow(value: ImageDetails) {
@@ -45,23 +47,31 @@ function dockerRow(value: ImageDetails) {
 }
 
 function providerOf(script: ProviderScript = {}) {
-    const calls = { facts: 0, local: 0, remote: [] as string[] };
+    const calls = {
+        facts: 0,
+        factsTimeouts: [] as Array<number | undefined>,
+        local: 0,
+        localTimeouts: [] as Array<number | undefined>,
+        remote: [] as string[],
+    };
     const provider = {
-        serviceImageFacts: async () => {
+        serviceImageFacts: async (input?: { timeoutMs?: number }) => {
             calls.facts += 1;
+            calls.factsTimeouts.push(input?.timeoutMs);
             return typeof script.facts === "function"
                 ? script.facts()
                 : (script.facts ?? new Map([["app", { image: "app:1", build: false }]]));
         },
-        inspectImages: async () => {
+        inspectImages: async (_refs: string[], options?: { timeoutMs?: number }) => {
             calls.local += 1;
+            calls.localTimeouts.push(options?.timeoutMs);
             const details =
                 typeof script.local === "function" ? script.local() : (script.local ?? [detail({ repoDigests: [`app@${digest("b")}`] })]);
             return ok(JSON.stringify(details.map(dockerRow)));
         },
-        inspectRemoteManifest: async (ref: string) => {
+        inspectRemoteManifest: async (ref: string, options?: { timeoutMs?: number }) => {
             calls.remote.push(ref);
-            return script.remote ? await script.remote(ref) : manifest(digest("b"));
+            return script.remote ? await script.remote(ref, options) : manifest(digest("b"));
         },
     } as unknown as ComposeProvider;
     return { provider, calls };
@@ -116,7 +126,10 @@ describe("normalizeRepository", () => {
         expect(normalizeRepository("nginx:1.27")).toBe("nginx");
         expect(normalizeRepository("docker.io/library/nginx:1.27")).toBe("nginx");
         expect(normalizeRepository("index.docker.io/library/nginx")).toBe("nginx");
+        expect(normalizeRepository("library/nginx")).toBe("nginx");
         expect(normalizeRepository("ghcr.io/acme/app:stable")).toBe("ghcr.io/acme/app");
+        expect(normalizeRepository("docker.io/localhost/app:1")).toBe("docker.io/localhost/app");
+        expect(normalizeRepository("index.docker.io/localhost/app")).toBe("docker.io/localhost/app");
         expect(normalizeRepository("localhost:5000/acme/app:1@sha256:" + "f".repeat(64))).toBe("localhost:5000/acme/app");
     });
 });
@@ -222,6 +235,58 @@ describe("summarizeCheck", () => {
     });
 });
 
+function globalGroup(
+    key: string,
+    uses: {
+        stack: string;
+        service: string;
+        deployment?: InventoryReferenceGroup["uses"][number]["deployment"];
+        runningImageIds?: string[];
+    }[],
+    localDigest: string,
+): InventoryReferenceGroup {
+    return {
+        key,
+        reference: key,
+        uses: uses.map((use) => ({
+            stack: use.stack,
+            service: use.service,
+            reference: key,
+            project: use.stack,
+            runningImageIds: use.runningImageIds ?? [],
+            deployment: use.deployment ?? "up-to-date",
+        })),
+        localImageId: digest("a"),
+        localDigest: { kind: "digest", reference: key, digest: localDigest },
+        withinCheckLimit: true,
+        verdict: null,
+    };
+}
+
+function globalDiscovery(groups: InventoryReferenceGroup[], signature = "inventory-v1"): UpdatesInventoryDiscovery {
+    return {
+        signature,
+        groups,
+        excluded: [],
+        skipped: [],
+        totalStacks: new Set(groups.flatMap((group) => group.uses.map((use) => use.stack))).size,
+        totalServices: groups.reduce((count, group) => count + group.uses.length, 0),
+        totalReferences: groups.length,
+        omittedStacks: 0,
+        omittedServices: 0,
+        omittedReferences: 0,
+    };
+}
+
+async function settledGlobal(manager: ImageCheckManager) {
+    for (let i = 0; i < 500; i += 1) {
+        const view = manager.forGlobal();
+        if (view && view.status === "done") return view;
+        await Bun.sleep(1);
+    }
+    throw new Error("the global check did not finish");
+}
+
 describe("ImageCheckManager", () => {
     test("compares the remote digest with the local one and publishes the verdict", async () => {
         const { provider, calls } = providerOf();
@@ -264,6 +329,7 @@ describe("ImageCheckManager", () => {
             ["built", { image: "app:local", build: true }],
             ["pinned", { image: `app@${digest("a")}`, build: false }],
             ["byid", { image: digest("a"), build: false }],
+            ["bareid", { image: "a".repeat(64), build: false }],
             ["plain", { image: null, build: false }],
         ]);
         const { provider, calls } = providerOf({ facts });
@@ -272,11 +338,27 @@ describe("ImageCheckManager", () => {
         const view = await settled(manager, "demo");
         expect(calls.remote).toEqual([]);
         expect(view.services.map((entry) => [entry.service, entry.verdict.kind])).toEqual([
+            ["bareid", "not-tracked"],
             ["built", "not-tracked"],
             ["byid", "not-tracked"],
             ["pinned", "not-tracked"],
             ["plain", "not-tracked"],
         ]);
+    });
+
+    test("registry deadline exhaustion publishes timeout verdicts instead of discarding them as a stack change", async () => {
+        let now = 1_000;
+        const { provider } = providerOf({
+            remote: async (_ref, options) => {
+                now += options?.timeoutMs ?? 0;
+                return { code: -1, stdout: "", stderr: "", timedOut: true, truncated: false };
+            },
+        });
+        const manager = new ImageCheckManager(provider, { now: () => now });
+        await manager.start({ stack: "demo", target });
+        const view = await settled(manager, "demo");
+        expect(view.discarded).toBe(false);
+        expect(view.services[0]?.verdict).toEqual({ kind: "unknown", reason: "timeout" });
     });
 
     test("stays unknown without a registry call when the local digest is ambiguous", async () => {
@@ -417,5 +499,297 @@ describe("ImageCheckManager", () => {
         manager.imagesChanged();
         release();
         expect((await settled(manager, "demo")).discarded).toBe(true);
+    });
+});
+
+describe("ImageCheckManager global inventory", () => {
+    test("deduplicates one shared reference across stacks and services", async () => {
+        const discovery = globalDiscovery([
+            globalGroup(
+                "nginx:stable",
+                [
+                    { stack: "website", service: "gateway" },
+                    { stack: "blog", service: "gateway" },
+                    { stack: "website", service: "static" },
+                ],
+                digest("b"),
+            ),
+        ]);
+        const { provider, calls } = providerOf({
+            local: [detail({ repoTags: ["nginx:stable"], repoDigests: [`nginx@${digest("b")}`] })],
+        });
+        const manager = new ImageCheckManager(provider);
+        await manager.startGlobal({ discover: async () => discovery });
+        const view = await settledGlobal(manager);
+        expect(view.discarded).toBe(false);
+        expect(calls.remote).toEqual(["nginx:stable"]);
+        expect(view.inventory?.groups[0]?.verdict?.kind).toBe("up-to-date");
+        expect(view.inventory?.groups[0]?.uses.map((use) => `${use.stack}/${use.service}`)).toEqual([
+            "website/gateway",
+            "blog/gateway",
+            "website/static",
+        ]);
+    });
+
+    test("validation rereads receive the remaining shared deadline", async () => {
+        const { provider, calls } = providerOf();
+        const manager = new ImageCheckManager(provider);
+        await manager.start({ stack: "demo", target });
+        expect((await settled(manager, "demo")).discarded).toBe(false);
+        const discovery = globalDiscovery([globalGroup("app:1", [{ stack: "one", service: "app" }], digest("b"))]);
+        await manager.startGlobal({ discover: async () => discovery });
+        expect((await settledGlobal(manager)).discarded).toBe(false);
+        expect(
+            calls.factsTimeouts.every((timeout) => typeof timeout === "number" && timeout > 0 && timeout <= IMAGE_CHECK_TIMEOUT_MS),
+        ).toBe(true);
+        expect(calls.localTimeouts.length).toBe(2);
+        expect(
+            calls.localTimeouts.every((timeout) => typeof timeout === "number" && timeout > 0 && timeout <= IMAGE_CHECK_TIMEOUT_MS),
+        ).toBe(true);
+    });
+
+    test("different tags and registries stay distinct lookups", async () => {
+        const discovery = globalDiscovery([
+            globalGroup("nginx:1", [{ stack: "one", service: "web" }], digest("b")),
+            globalGroup("nginx:2", [{ stack: "one", service: "proxy" }], digest("b")),
+            globalGroup("registry.example/nginx:1", [{ stack: "two", service: "web" }], digest("b")),
+        ]);
+        const { provider, calls } = providerOf({
+            local: [detail({ repoTags: ["nginx:1", "nginx:2", "registry.example/nginx:1"], repoDigests: [`nginx@${digest("b")}`] })],
+        });
+        const manager = new ImageCheckManager(provider);
+        await manager.startGlobal({ discover: async () => discovery });
+        await settledGlobal(manager);
+        expect(calls.remote.sort()).toEqual(["nginx:1", "nginx:2", "registry.example/nginx:1"].sort());
+    });
+
+    test("a remote failure keeps the per-service local update-ready state", async () => {
+        const discovery = globalDiscovery([
+            globalGroup(
+                "app:1",
+                [{ stack: "one", service: "app", deployment: "update-ready", runningImageIds: [digest("z")] }],
+                digest("b"),
+            ),
+        ]);
+        const { provider } = providerOf({
+            remote: () => ({ code: 1, stdout: "", stderr: "401 Unauthorized", timedOut: false, truncated: false }),
+        });
+        const manager = new ImageCheckManager(provider);
+        await manager.startGlobal({ discover: async () => discovery });
+        const view = await settledGlobal(manager);
+        expect(view.inventory?.groups[0]?.verdict).toEqual({ kind: "unknown", reason: "unauthorized" });
+        expect(view.inventory?.groups[0]?.uses[0]?.deployment).toBe("update-ready");
+    });
+
+    test("two simultaneous global checks cannot both start", async () => {
+        let release!: () => void;
+        const blocked = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const discovery = globalDiscovery([globalGroup("app:1", [{ stack: "demo", service: "app" }], digest("b"))]);
+        const { provider } = providerOf({
+            remote: async () => {
+                await blocked;
+                return manifest(digest("b"));
+            },
+        });
+        const manager = new ImageCheckManager(provider);
+        await manager.startGlobal({ discover: async () => discovery });
+        await expect(manager.startGlobal({ discover: async () => discovery })).rejects.toBeInstanceOf(ImageCheckBusyError);
+        release();
+        expect((await settledGlobal(manager)).discarded).toBe(false);
+    });
+
+    test("a failed global check releases the single-flight reservation", async () => {
+        const discovery = globalDiscovery([globalGroup("app:1", [{ stack: "demo", service: "app" }], digest("b"))]);
+        const { provider } = providerOf();
+        const manager = new ImageCheckManager(provider);
+        await manager.startGlobal({
+            discover: async () => {
+                throw new Error("discovery failed");
+            },
+        });
+        expect((await settledGlobal(manager)).discardReason).toBe("discovery-failed");
+        for (let i = 0; i < 100 && manager.isRunning(); i += 1) await Bun.sleep(1);
+        await manager.startGlobal({ discover: async () => discovery });
+        expect((await settledGlobal(manager)).discarded).toBe(false);
+    });
+
+    test("shutdown during discovery discards rather than publishing or wedging the result", async () => {
+        const discovery = globalDiscovery([globalGroup("app:1", [{ stack: "demo", service: "app" }], digest("b"))]);
+        const { provider, calls } = providerOf();
+        const manager = new ImageCheckManager(provider);
+        let release!: () => void;
+        const blocked = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        await manager.startGlobal({
+            discover: async () => {
+                await blocked;
+                return discovery;
+            },
+        });
+        const shutdown = manager.shutdown(50);
+        release();
+        await shutdown;
+        const view = await settledGlobal(manager);
+        expect(view.discarded).toBe(true);
+        expect(view.discardReason).toBe("shutdown");
+        expect(calls.remote).toEqual([]);
+    });
+
+    test("a global check and a stack check exclude each other", async () => {
+        let release!: () => void;
+        const blocked = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const discovery = globalDiscovery([globalGroup("app:1", [{ stack: "demo", service: "app" }], digest("b"))]);
+        const { provider } = providerOf({
+            remote: async () => {
+                await blocked;
+                return manifest(digest("b"));
+            },
+        });
+        const manager = new ImageCheckManager(provider);
+        await manager.startGlobal({ discover: async () => discovery });
+        await expect(manager.start({ stack: "demo", target })).rejects.toBeInstanceOf(ImageCheckBusyError);
+        release();
+        await settledGlobal(manager);
+        for (let i = 0; i < 100 && manager.isRunning(); i += 1) await Bun.sleep(1);
+        await manager.start({ stack: "demo", target });
+        await expect(manager.startGlobal({ discover: async () => discovery })).rejects.toBeInstanceOf(ImageCheckBusyError);
+    });
+
+    test("an engine mutation during a global check discards the result", async () => {
+        let release!: () => void;
+        const blocked = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const discovery = globalDiscovery([globalGroup("app:1", [{ stack: "demo", service: "app" }], digest("b"))]);
+        const { provider } = providerOf({
+            remote: async () => {
+                await blocked;
+                return manifest(digest("b"));
+            },
+        });
+        const manager = new ImageCheckManager(provider);
+        await manager.startGlobal({ discover: async () => discovery });
+        manager.imagesChanged();
+        release();
+        const view = await settledGlobal(manager);
+        expect(view.discarded).toBe(true);
+        expect(view.inventory).toBeNull();
+    });
+
+    test("a changed inventory signature before publication discards the result", async () => {
+        const first = globalDiscovery([globalGroup("app:1", [{ stack: "demo", service: "app" }], digest("b"))], "one");
+        const second = globalDiscovery([globalGroup("app:2", [{ stack: "demo", service: "app" }], digest("b"))], "two");
+        let reads = 0;
+        const { provider } = providerOf();
+        const manager = new ImageCheckManager(provider);
+        await manager.startGlobal({
+            discover: async () => {
+                reads += 1;
+                return reads === 1 ? first : second;
+            },
+        });
+        expect((await settledGlobal(manager)).discarded).toBe(true);
+    });
+
+    test("passes the shared check deadline to inventory discovery and validation", async () => {
+        const discovery = globalDiscovery([globalGroup("app:1", [{ stack: "demo", service: "app" }], digest("b"))]);
+        const { provider } = providerOf();
+        const manager = new ImageCheckManager(provider, { now: () => 1_000 });
+        const deadlines: number[] = [];
+        await manager.startGlobal({
+            discover: async (deadlineMs) => {
+                deadlines.push(deadlineMs);
+                return discovery;
+            },
+        });
+        expect((await settledGlobal(manager)).discarded).toBe(false);
+        expect(deadlines).toEqual([31_000, 31_000]);
+    });
+
+    test("deadline exhaustion during final validation discards the global result", async () => {
+        const discovery = globalDiscovery([globalGroup("app:1", [{ stack: "demo", service: "app" }], digest("b"))]);
+        const { provider } = providerOf();
+        let now = 1_000;
+        const manager = new ImageCheckManager(provider, { now: () => now });
+        let reads = 0;
+        await manager.startGlobal({
+            discover: async () => {
+                reads += 1;
+                if (reads === 2) now = 31_000;
+                return discovery;
+            },
+        });
+        const view = await settledGlobal(manager);
+        expect(view.discarded).toBe(true);
+        expect(view.discardReason).toBe("deadline");
+    });
+
+    test("shutdown during final validation cannot publish the global result", async () => {
+        const discovery = globalDiscovery([globalGroup("app:1", [{ stack: "demo", service: "app" }], digest("b"))]);
+        const { provider } = providerOf();
+        const manager = new ImageCheckManager(provider);
+        let reads = 0;
+        let validationStarted!: () => void;
+        let releaseValidation!: () => void;
+        const started = new Promise<void>((resolve) => {
+            validationStarted = resolve;
+        });
+        const blocked = new Promise<void>((resolve) => {
+            releaseValidation = resolve;
+        });
+        await manager.startGlobal({
+            discover: async () => {
+                reads += 1;
+                if (reads === 1) return discovery;
+                validationStarted();
+                await blocked;
+                return discovery;
+            },
+        });
+        await started;
+        const shutdown = manager.shutdown(50);
+        releaseValidation();
+        await shutdown;
+        const view = await settledGlobal(manager);
+        expect(view.discarded).toBe(true);
+        expect(view.discardReason).toBe("shutdown");
+    });
+
+    test("the execution gate is rechecked after discovery and before registry access", async () => {
+        const discovery = globalDiscovery([globalGroup("app:1", [{ stack: "demo", service: "app" }], digest("b"))]);
+        const { provider, calls } = providerOf();
+        const manager = new ImageCheckManager(provider);
+        await manager.startGlobal({ discover: async () => discovery, beforeExecute: () => false });
+        const view = await settledGlobal(manager);
+        expect(view.discardReason).toBe("execution-refused");
+        expect(calls.remote).toEqual([]);
+    });
+
+    test("bounds concurrent registry lookups to four", async () => {
+        const groups = Array.from({ length: 9 }, (_, index) =>
+            globalGroup(`app:${index + 1}`, [{ stack: "demo", service: `svc${index + 1}` }], digest("b")),
+        );
+        const discovery = globalDiscovery(groups);
+        let active = 0;
+        let peak = 0;
+        const { provider } = providerOf({
+            local: groups.map((group) => detail({ repoTags: [group.reference], repoDigests: [`app@${digest("b")}`] })),
+            remote: async () => {
+                active += 1;
+                peak = Math.max(peak, active);
+                await Bun.sleep(3);
+                active -= 1;
+                return manifest(digest("b"));
+            },
+        });
+        const manager = new ImageCheckManager(provider);
+        await manager.startGlobal({ discover: async () => discovery });
+        expect((await settledGlobal(manager)).discarded).toBe(false);
+        expect(peak).toBeLessThanOrEqual(4);
     });
 });

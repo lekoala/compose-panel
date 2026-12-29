@@ -105,9 +105,13 @@ contradictory pair of badges.
   not observed until the next Check; the result is timestamped.
 - Measured cost: ~3.0 s per image on a development host through Docker Desktop,
   12.9 s inside a nested `dind`. The 5 s default subprocess timeout is therefore
-  too short; the check uses its own bound (30 s) and never blocks a page. It does
-  not take the stack lock (it is read-only and must not delay an urgent **Up**),
-  which is exactly why the generation check above is required.
+  too short; the check uses its own bound (30 s) and never blocks a page. The
+  registry phase reserves the final seconds of that bound for validation, so a
+  registry timeout is published as the per-service `timeout` unknown instead of
+  being misreported as a stack change; the two independent validation re-reads
+  run in parallel within that reserve. It does not take the stack lock (it is
+  read-only and must not delay an urgent **Up**), which is exactly why the
+  generation check above is required.
 - Unknown reasons are classified (`not-found`, `unauthorized`, `rate-limited`,
   `timeout`, `invalid-output`, `unsupported`) so the administrator sees one
   sentence, not raw registry output.

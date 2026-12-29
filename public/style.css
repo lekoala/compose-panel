@@ -290,6 +290,17 @@ footer a{color:inherit}
 .update{display:flex;flex-wrap:wrap;align-items:center;gap:.25rem .5rem;margin-top:.35rem;font-size:.875rem}
 .update a{white-space:nowrap}
 .update .version{white-space:nowrap}
+
+/* Cross-stack image inventory */
+.filter-links{display:flex;flex-wrap:wrap;gap:.5rem;margin:0 0 1rem}
+.filter-link{display:inline-block;padding:.35rem .7rem;border:1px solid var(--border);border-radius:1rem;color:var(--muted);text-decoration:none;font-size:.875rem}
+.filter-link:hover{border-color:var(--accent);color:var(--accent)}
+.filter-link.is-current{border-color:var(--accent);color:var(--accent);font-weight:600}
+.update-use-list{margin:.15rem 0 0;padding-left:1.1rem}
+.update-use-list li{margin:.15rem 0}
+.digest-details{margin-top:.35rem;font-size:.85rem}
+.digest-details>summary{cursor:pointer;color:var(--muted)}
+.digest-details p{margin:.35rem 0 0;overflow-wrap:anywhere}
 /* Info tip: a small "i" that opens a bubble with secondary details */
 .info{display:inline-block;width:1.15rem;height:1.15rem;vertical-align:middle;margin-left:.4rem;font-size:.8rem;font-weight:400;line-height:1}
 .info>button{cursor:pointer;display:flex;box-sizing:border-box;align-items:center;justify-content:center;width:1.15rem;height:1.15rem;padding:0;background:transparent;border:1px solid var(--border);border-radius:50%;color:var(--muted);font-family:Georgia,"Times New Roman",serif;font-size:inherit;font-style:italic;font-weight:600}

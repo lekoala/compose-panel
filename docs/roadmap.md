@@ -12,12 +12,6 @@ and [product.md](product.md#assumed-non-goals).
 
 ## Updates (shared maintenance)
 
-- **Cross-stack update inventory.** One read-only page lists distinct image
-  references that resolve to a newer digest upstream, the services affected,
-  and why each unprovable case stays Unknown. Each reference is checked once,
-  one check at a time, results in process memory only, no pull and no new
-  privilege. Update identity is the digest, not a version label. Needs its own
-  ADR.
 - **Bounded grouped update.** Select stack and service targets, pull each
   distinct reference once, then recreate only the selected services one stack
   at a time under the existing stack lock. One batch at a time, a per-target

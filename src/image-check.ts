@@ -1,7 +1,18 @@
 import type { CommandResult } from "./docker.ts";
 import type { ComposeProvider, ServiceImageFact } from "./compose-provider.ts";
 import { parseImageInspect, type ImageDetails } from "./compose-state.ts";
-import { findByTag } from "./updates.ts";
+import { findByTag, normalizeReference } from "./updates.ts";
+import { classifyRemoteResult, isFullImageId, parseRemoteManifest, resolveLocalDigest } from "./image-check-core.ts";
+import type { LocalDigestResolution, RemoteCheckReason, RemoteVerdict } from "./image-check-core.ts";
+import type { InventoryReferenceGroup, UpdatesInventoryDiscovery } from "./features/updates/inventory.ts";
+export {
+    classifyRemoteResult,
+    isManifestMediaType,
+    normalizeRepository,
+    parseRemoteManifest,
+    resolveLocalDigest,
+} from "./image-check-core.ts";
+export type { LocalDigestResolution, NotTrackedReason, RemoteCheckReason, RemoteVerdict } from "./image-check-core.ts";
 
 /**
  * Remote image check (ADR 0041, part B). It answers exactly one question:
@@ -14,40 +25,27 @@ import { findByTag } from "./updates.ts";
 export const IMAGE_CHECK_TIMEOUT_MS = 30_000;
 /** At most this many registries are queried at once (bounded fan-out). */
 const REMOTE_CONCURRENCY = 4;
+/**
+ * A stack check reserves the end of its deadline for validation. The read
+ * timeout is slightly shorter so subprocess termination stays inside the
+ * reserve; registry time is what remains before it.
+ */
+const VALIDATION_RESERVE_MAX_MS = 6_000;
+
+function validationReserveMs(timeoutMs: number): number {
+    return Math.min(VALIDATION_RESERVE_MAX_MS, Math.max(1, Math.floor(timeoutMs / 3)));
+}
+
+function validationReadTimeoutMs(timeoutMs: number): number {
+    return Math.max(1, Math.floor((validationReserveMs(timeoutMs) * 5) / 6));
+}
+
+function registryPhaseMs(timeoutMs: number): number {
+    return Math.max(1, timeoutMs - validationReserveMs(timeoutMs));
+}
 /** A stack with more pullable images than this is refused instead of hammering registries. */
 const MAX_TRACKED_SERVICES = 50;
-const MANIFEST_MEDIA_TYPES = new Set([
-    "application/vnd.oci.image.index.v1+json",
-    "application/vnd.docker.distribution.manifest.list.v2+json",
-    "application/vnd.oci.image.manifest.v1+json",
-    "application/vnd.docker.distribution.manifest.v2+json",
-]);
-const DIGEST = /^sha256:[0-9a-f]{64}$/;
-const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
-
-/**
- * Why a tag could not be compared. Registry failures are classified so the
- * administrator sees one sentence; local failures keep their own reasons
- * because the fix is different (pull first, or the tag itself is ambiguous).
- */
-export type RemoteCheckReason =
-    | "not-found"
-    | "unauthorized"
-    | "rate-limited"
-    | "timeout"
-    | "invalid-output"
-    | "unsupported"
-    | "no-local-digest"
-    | "ambiguous-local-digest";
-
-/** Why a service is outside the check, with no network call. */
-export type NotTrackedReason = "build" | "digest-pinned" | "image-id" | "no-image";
-
-export type RemoteVerdict =
-    | { kind: "up-to-date"; localDigest: string; remoteDigest: string }
-    | { kind: "update-available"; localDigest: string; remoteDigest: string }
-    | { kind: "unknown"; reason: RemoteCheckReason }
-    | { kind: "not-tracked"; reason: NotTrackedReason };
+const GLOBAL_CHECK_SCOPE = "\0global-image-check";
 
 export interface ServiceRemoteCheck {
     service: string;
@@ -70,8 +68,27 @@ export interface ImageCheckView {
     services: ServiceRemoteCheck[];
 }
 
-export type LocalDigestResolution =
-    { kind: "digest"; reference: string; digest: string } | { kind: "unknown"; reference: string; reason: RemoteCheckReason };
+export type GlobalImageCheckDiscardReason = "changed" | "deadline" | "discovery-failed" | "execution-refused" | "shutdown" | "failed";
+
+/** The last cross-stack inventory check, kept in memory only like the stack-scoped result. */
+export interface GlobalImageCheckView {
+    status: "running" | "done";
+    startedAt: number;
+    finishedAt: number | null;
+    /** Discarded results carry no inventory verdict: the page asks for another check. */
+    discarded: boolean;
+    discardReason: GlobalImageCheckDiscardReason | null;
+    /** Locally discovered inventory. Present while running once discovery completed; verdicts are added only on publication. */
+    inventory: UpdatesInventoryDiscovery | null;
+    progress: { completed: number; total: number };
+}
+
+export interface GlobalImageCheckInput {
+    /** Registry-free inventory discovery. It runs in the background after the single-flight reservation; the argument is the shared epoch deadline. */
+    discover: (deadlineMs: number) => Promise<UpdatesInventoryDiscovery>;
+    /** Checked after asynchronous discovery and before the first registry query. */
+    beforeExecute?: () => boolean;
+}
 
 export interface ImageCheckTarget {
     project?: string;
@@ -105,6 +122,8 @@ export interface ImageCheckOptions {
     timeoutMs?: number;
     /** Called once when a check finishes, for the audit log. Never allowed to throw. */
     onFinish?: (view: ImageCheckView) => void;
+    /** Called once when a cross-stack check finishes, for the audit log. Never allowed to throw. */
+    onGlobalFinish?: (view: GlobalImageCheckView) => void;
     now?: () => number;
 }
 
@@ -116,6 +135,7 @@ export interface ImageCheckOptions {
  */
 export class ImageCheckManager {
     private readonly last = new Map<string, ImageCheckView>();
+    private global: GlobalImageCheckView | null = null;
     private readonly generations = new Map<string, number>();
     private globalGeneration = 0;
     private readonly timeoutMs: number;
@@ -136,6 +156,10 @@ export class ImageCheckManager {
         return this.last.get(stack) ?? null;
     }
 
+    forGlobal(): GlobalImageCheckView | null {
+        return this.global;
+    }
+
     /** One check for the whole panel, whatever the stack. */
     isRunning(stack?: string): boolean {
         return stack === undefined ? this.running !== null : this.running === stack;
@@ -150,6 +174,8 @@ export class ImageCheckManager {
         this.generations.set(stack, (this.generations.get(stack) ?? 0) + 1);
         const view = this.last.get(stack);
         if (view && view.status === "done") this.last.delete(stack);
+        // A global inventory depends on every stack configuration.
+        if (this.global?.status === "done") this.global = null;
     }
 
     /**
@@ -164,6 +190,7 @@ export class ImageCheckManager {
         for (const [stack, view] of this.last) {
             if (view.status === "done") this.last.delete(stack);
         }
+        if (this.global?.status === "done") this.global = null;
     }
 
     /**
@@ -181,7 +208,7 @@ export class ImageCheckManager {
         const globalGeneration = this.globalGeneration;
         let facts: Map<string, ServiceImageFact> | null;
         try {
-            facts = await this.provider.serviceImageFacts(input.target);
+            facts = await this.provider.serviceImageFacts({ ...input.target, timeoutMs: registryPhaseMs(this.timeoutMs) });
         } catch {
             facts = null;
         }
@@ -210,7 +237,7 @@ export class ImageCheckManager {
                 untracked.push({ service, reference, verdict: { kind: "not-tracked", reason: "digest-pinned" } });
                 continue;
             }
-            if (IMAGE_ID.test(reference)) {
+            if (isFullImageId(reference)) {
                 untracked.push({ service, reference, verdict: { kind: "not-tracked", reason: "image-id" } });
                 continue;
             }
@@ -253,6 +280,50 @@ export class ImageCheckManager {
         return view;
     }
 
+    /**
+     * Start a cross-stack inventory check. The single-flight reservation is
+     * synchronous; discovery then runs in the background and the session/state
+     * gate is evaluated again before the first registry query (ADR 0070).
+     */
+    async startGlobal(input: GlobalImageCheckInput): Promise<GlobalImageCheckView> {
+        if (this.shuttingDown) throw new ImageCheckDisabledError();
+        if (this.running !== null) throw new ImageCheckBusyError();
+        this.running = GLOBAL_CHECK_SCOPE;
+        const startedAt = this.now();
+        const view: GlobalImageCheckView = {
+            status: "running",
+            startedAt,
+            finishedAt: null,
+            discarded: false,
+            discardReason: null,
+            inventory: null,
+            progress: { completed: 0, total: 0 },
+        };
+        this.global = view;
+        const task = this.checkGlobal(input, view);
+        this.task = task;
+        void task
+            .catch(() => {
+                if (this.global?.status === "running") {
+                    const failed: GlobalImageCheckView = {
+                        ...this.global,
+                        status: "done",
+                        finishedAt: this.now(),
+                        discarded: true,
+                        discardReason: "failed",
+                        inventory: null,
+                    };
+                    this.global = failed;
+                    this.finishGlobal(failed);
+                }
+            })
+            .then(() => {
+                if (this.task === task) this.task = null;
+                this.running = null;
+            });
+        return view;
+    }
+
     /** Refuse new checks and wait (bounded) for a running one. */
     async shutdown(graceMs: number): Promise<void> {
         this.shuttingDown = true;
@@ -271,6 +342,156 @@ export class ImageCheckManager {
         }
     }
 
+    private async checkGlobal(input: GlobalImageCheckInput, view: GlobalImageCheckView): Promise<void> {
+        const deadline = view.startedAt + this.timeoutMs;
+        const engineGenerationAtStart = this.globalGeneration;
+        let discovery: UpdatesInventoryDiscovery;
+        try {
+            discovery = await input.discover(deadline);
+        } catch {
+            this.discardGlobal(view, "discovery-failed");
+            return;
+        }
+        if (this.shuttingDown) {
+            this.discardGlobal(view, "shutdown");
+            return;
+        }
+        if (this.globalGeneration !== engineGenerationAtStart) {
+            this.discardGlobal(view, "changed");
+            return;
+        }
+        if (this.now() >= deadline) {
+            this.discardGlobal(view, "deadline");
+            return;
+        }
+        if (input.beforeExecute && !input.beforeExecute()) {
+            this.discardGlobal(view, "execution-refused");
+            return;
+        }
+
+        const checkable = discovery.groups.filter((group) => group.withinCheckLimit);
+        view.inventory = discovery;
+        view.progress = { completed: 0, total: checkable.length };
+        const stacks = new Set<string>();
+        for (const group of discovery.groups) for (const use of group.uses) stacks.add(use.stack);
+        for (const entry of discovery.excluded) stacks.add(entry.stack);
+        for (const entry of discovery.skipped) stacks.add(entry.stack);
+        const generations = this.generationSnapshot(stacks);
+        const globalGeneration = this.globalGeneration;
+        let completed = 0;
+        const checked = await mapPool(checkable, REMOTE_CONCURRENCY, async (group): Promise<InventoryReferenceGroup> => {
+            const verdict = group.localDigest ? await this.compareRemote(group.reference, group.localDigest, deadline) : null;
+            completed += 1;
+            view.progress = { completed, total: checkable.length };
+            return { ...group, verdict };
+        });
+        const byKey = new Map(checked.map((group) => [group.key, group]));
+        const groups = discovery.groups.map((group) => byKey.get(group.key) ?? group);
+        const publish = await this.stillCurrentGlobal(input, discovery, generations, globalGeneration, deadline);
+        const finishedAt = this.now();
+        if (!publish) {
+            const reason = this.shuttingDown ? "shutdown" : this.now() >= deadline ? "deadline" : "changed";
+            this.discardGlobal(view, reason, finishedAt);
+            return;
+        }
+        const done: GlobalImageCheckView = {
+            status: "done",
+            startedAt: view.startedAt,
+            finishedAt,
+            discarded: false,
+            discardReason: null,
+            inventory: { ...discovery, groups },
+            progress: { completed, total: checkable.length },
+        };
+        this.global = done;
+        this.finishGlobal(done);
+    }
+
+    /** The one authoritative remote comparison shared by stack-scoped and global checks. */
+    private async compareRemote(reference: string, resolution: LocalDigestResolution, deadline: number): Promise<RemoteVerdict> {
+        if (resolution.kind === "unknown") return { kind: "unknown", reason: resolution.reason };
+        const remaining = deadline - this.now();
+        if (remaining <= 0) return { kind: "unknown", reason: "timeout" };
+        let result: CommandResult;
+        try {
+            result = await this.provider.inspectRemoteManifest(reference, {
+                timeoutMs: Math.min(remaining, this.timeoutMs),
+            });
+        } catch {
+            result = { code: -1, stdout: "", stderr: "", timedOut: false, truncated: false };
+        }
+        if (result.timedOut) return { kind: "unknown", reason: "timeout" };
+        if (result.code !== 0 || result.truncated) return { kind: "unknown", reason: classifyRemoteResult(result) };
+        const remote = parseRemoteManifest(result.stdout);
+        if (!remote) return { kind: "unknown", reason: "invalid-output" };
+        return remote.digest === resolution.digest
+            ? { kind: "up-to-date", localDigest: resolution.digest, remoteDigest: remote.digest }
+            : { kind: "update-available", localDigest: resolution.digest, remoteDigest: remote.digest };
+    }
+
+    private generationSnapshot(stacks: Iterable<string>): Map<string, number> {
+        const snapshot = new Map<string, number>();
+        for (const stack of stacks) snapshot.set(stack, this.generations.get(stack) ?? 0);
+        return snapshot;
+    }
+
+    private sameGenerations(snapshot: Map<string, number>, globalGeneration: number): boolean {
+        if (this.globalGeneration !== globalGeneration) return false;
+        for (const [stack, generation] of snapshot) {
+            if ((this.generations.get(stack) ?? 0) !== generation) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Global publish guard (ADR 0070): rediscover the whole scope and compare
+     * its exact signature, including local digests, then close with deadline,
+     * shutdown and generation checks after the last await.
+     */
+    private async stillCurrentGlobal(
+        input: GlobalImageCheckInput,
+        discovery: UpdatesInventoryDiscovery,
+        generations: Map<string, number>,
+        globalGeneration: number,
+        deadline: number,
+    ): Promise<boolean> {
+        if (this.shuttingDown) return false;
+        if (this.now() >= deadline) return false;
+        if (!this.sameGenerations(generations, globalGeneration)) return false;
+        let current: UpdatesInventoryDiscovery;
+        try {
+            current = await input.discover(deadline);
+        } catch {
+            return false;
+        }
+        if (this.shuttingDown || this.now() >= deadline) return false;
+        if (current.signature !== discovery.signature) return false;
+        return this.sameGenerations(generations, globalGeneration);
+    }
+
+    private discardGlobal(view: GlobalImageCheckView, reason: GlobalImageCheckDiscardReason, finishedAt = this.now()): void {
+        const discarded: GlobalImageCheckView = {
+            ...view,
+            status: "done",
+            finishedAt,
+            discarded: true,
+            discardReason: reason,
+            inventory: null,
+        };
+        // A discard carries no verdict, so it is safe to publish even while the
+        // panel shuts down; otherwise the running view would never settle.
+        this.global = discarded;
+        this.finishGlobal(discarded);
+    }
+
+    private finishGlobal(view: GlobalImageCheckView): void {
+        try {
+            this.options.onGlobalFinish?.(view);
+        } catch {
+            /* recording must not fail the check */
+        }
+    }
+
     private async check(input: {
         stack: string;
         target: ImageCheckTarget;
@@ -282,42 +503,29 @@ export class ImageCheckManager {
         startedAt: number;
     }): Promise<void> {
         const deadline = input.startedAt + this.timeoutMs;
-        const local = await this.readLocal(input.tracked);
-        const unknown = (image: TrackedImage, reason: RemoteCheckReason): ServiceRemoteCheck => ({
+        const registryDeadline = input.startedAt + registryPhaseMs(this.timeoutMs);
+        const local = await this.readLocal(input.tracked, registryDeadline);
+        // Equivalent spellings of one mutable tag share one local resolution and
+        // one registry lookup inside a stack too; every service still gets its
+        // own row from the shared verdict.
+        const unique = [...new Map(input.tracked.map((image) => [normalizeReference(image.reference), image])).values()];
+        const verdicts = await mapPool(unique, REMOTE_CONCURRENCY, async (image): Promise<RemoteVerdict> => {
+            const resolution = local.get(image.service)!;
+            return await this.compareRemote(image.reference, resolution, registryDeadline);
+        });
+        const verdictByReference = new Map(unique.map((image, index) => [normalizeReference(image.reference), verdicts[index]!]));
+        const results = input.tracked.map((image): ServiceRemoteCheck => ({
             service: image.service,
             reference: image.reference,
-            verdict: { kind: "unknown", reason },
-        });
-        const results = await mapPool(input.tracked, REMOTE_CONCURRENCY, async (image): Promise<ServiceRemoteCheck> => {
-            const resolution = local.get(image.service)!;
-            if (resolution.kind === "unknown") return unknown(image, resolution.reason);
-            const remaining = deadline - this.now();
-            if (remaining <= 0) return unknown(image, "timeout");
-            let result: CommandResult;
-            try {
-                result = await this.provider.inspectRemoteManifest(image.reference, {
-                    timeoutMs: Math.min(remaining, this.timeoutMs),
-                });
-            } catch {
-                result = { code: -1, stdout: "", stderr: "", timedOut: false, truncated: false };
-            }
-            if (result.timedOut) return unknown(image, "timeout");
-            if (result.code !== 0 || result.truncated) return unknown(image, classifyRemoteResult(result));
-            const remote = parseRemoteManifest(result.stdout);
-            if (!remote) return unknown(image, "invalid-output");
-            const verdict: RemoteVerdict =
-                remote.digest === resolution.digest
-                    ? { kind: "up-to-date", localDigest: resolution.digest, remoteDigest: remote.digest }
-                    : { kind: "update-available", localDigest: resolution.digest, remoteDigest: remote.digest };
-            return { service: image.service, reference: image.reference, verdict };
-        });
+            verdict: verdictByReference.get(normalizeReference(image.reference))!,
+        }));
 
         const finishedAt = this.now();
         // The generations are read again once, synchronously, after the guard's
         // last await: a mutation that completed in that gap already bumped them,
         // and nothing can interleave between this read and the store below.
         const publish =
-            (await this.stillCurrent(input, local)) &&
+            (await this.stillCurrent(input, local, deadline)) &&
             (this.generations.get(input.stack) ?? 0) === input.generation &&
             this.globalGeneration === input.globalGeneration;
         if (!publish) {
@@ -347,25 +555,33 @@ export class ImageCheckManager {
         this.finish(done);
     }
 
-    /** Local digests of every tracked reference, read once before the queries. */
-    private async readLocal(tracked: TrackedImage[]): Promise<Map<string, LocalDigestResolution>> {
+    /** Local digests of every distinct tracked reference, read once before the queries. */
+    private async readLocal(tracked: TrackedImage[], deadline: number): Promise<Map<string, LocalDigestResolution>> {
         const resolutions = new Map<string, LocalDigestResolution>();
         if (tracked.length === 0) return resolutions;
-        const read = await this.inspectLocal(tracked.map((image) => image.reference));
-        for (const image of tracked) {
-            if (read.failure) {
-                resolutions.set(image.service, { kind: "unknown", reference: image.reference, reason: read.failure });
-                continue;
-            }
-            resolutions.set(image.service, resolveLocalDigest(findByTag(read.details, image.reference), image.reference));
+        const unique = [...new Map(tracked.map((image) => [normalizeReference(image.reference), image])).values()];
+        const read = await this.inspectLocal(
+            unique.map((image) => image.reference),
+            { timeoutMs: Math.max(1, Math.floor(deadline - this.now())) },
+        );
+        const byReference = new Map<string, LocalDigestResolution>();
+        for (const image of unique) {
+            const resolution = read.failure
+                ? { kind: "unknown" as const, reference: image.reference, reason: read.failure }
+                : resolveLocalDigest(findByTag(read.details, image.reference), image.reference);
+            byReference.set(normalizeReference(image.reference), resolution);
         }
+        for (const image of tracked) resolutions.set(image.service, byReference.get(normalizeReference(image.reference))!);
         return resolutions;
     }
 
-    private async inspectLocal(refs: string[]): Promise<{ details: ImageDetails[]; failure: RemoteCheckReason | null }> {
+    private async inspectLocal(
+        refs: string[],
+        options: { timeoutMs?: number } = {},
+    ): Promise<{ details: ImageDetails[]; failure: RemoteCheckReason | null }> {
         let result: CommandResult;
         try {
-            result = await this.provider.inspectImages(refs);
+            result = await this.provider.inspectImages(refs, options);
         } catch {
             return { details: [], failure: "unsupported" };
         }
@@ -384,28 +600,41 @@ export class ImageCheckManager {
     private async stillCurrent(
         input: { stack: string; target: ImageCheckTarget; generation: number; globalGeneration: number; signature: string },
         local: Map<string, LocalDigestResolution>,
+        deadline: number,
     ): Promise<boolean> {
         if (this.shuttingDown) return false;
+        if (this.now() >= deadline) return false;
         if ((this.generations.get(input.stack) ?? 0) !== input.generation) return false;
         if (this.globalGeneration !== input.globalGeneration) return false;
-        let facts: Map<string, ServiceImageFact> | null;
-        try {
-            facts = await this.provider.serviceImageFacts(input.target);
-        } catch {
-            return false;
-        }
-        if (!facts || signatureOf(facts) !== input.signature) return false;
         const verified = [...local.values()].filter(
             (entry): entry is Extract<LocalDigestResolution, { kind: "digest" }> => entry.kind === "digest",
         );
-        if (verified.length > 0) {
-            const read = await this.inspectLocal(verified.map((entry) => entry.reference));
+        const readTimeout = Math.min(validationReadTimeoutMs(this.timeoutMs), Math.max(1, Math.floor(deadline - this.now())));
+        const factsRead = (async (): Promise<Map<string, ServiceImageFact> | null> => {
+            try {
+                return await this.provider.serviceImageFacts({ ...input.target, timeoutMs: readTimeout });
+            } catch {
+                return null;
+            }
+        })();
+        const digestRead = verified.length
+            ? this.inspectLocal(
+                  verified.map((entry) => entry.reference),
+                  { timeoutMs: readTimeout },
+              )
+            : Promise.resolve(null);
+        // The two independent validation reads run together so the reserved
+        // tail of the deadline is their parallel maximum, not their sum.
+        const [facts, read] = await Promise.all([factsRead, digestRead]);
+        if (!facts || signatureOf(facts) !== input.signature) return false;
+        if (read) {
             if (read.failure) return false;
             for (const entry of verified) {
                 const current = resolveLocalDigest(findByTag(read.details, entry.reference), entry.reference);
                 if (current.kind !== "digest" || current.digest !== entry.digest) return false;
             }
         }
+        if (this.shuttingDown || this.now() >= deadline) return false;
         return (this.generations.get(input.stack) ?? 0) === input.generation && this.globalGeneration === input.globalGeneration;
     }
 
@@ -432,103 +661,6 @@ function signatureOf(facts: Map<string, ServiceImageFact>): string {
     return sortedFacts(facts)
         .map(([service, fact]) => `${service}\u0000${fact.image ?? ""}\u0000${fact.build ? "1" : "0"}`)
         .join("\u0001");
-}
-
-/**
- * `nginx:1.27` and `docker.io/library/nginx:1.27` are the same repository as
- * Docker records it (`nginx`). The tag and digest are dropped; only the
- * repository is compared against `RepoDigests` entries.
- */
-export function normalizeRepository(ref: string): string {
-    let value = ref.trim().toLowerCase();
-    const at = value.indexOf("@");
-    if (at >= 0) value = value.slice(0, at);
-    value = value
-        .replace(/^docker\.io\/library\//, "")
-        .replace(/^docker\.io\//, "")
-        .replace(/^index\.docker\.io\/(library\/)?/, "");
-    const slash = value.lastIndexOf("/");
-    const last = value.slice(slash + 1);
-    const colon = last.lastIndexOf(":");
-    return colon >= 0 ? `${value.slice(0, slash + 1)}${last.slice(0, colon)}` : value;
-}
-
-export function isManifestMediaType(mediaType: string): boolean {
-    return MANIFEST_MEDIA_TYPES.has(mediaType);
-}
-
-/**
- * Which digest the local tag was pulled from, by capability (ADR 0041):
- * the per-reference `Descriptor.digest` when it describes an index or a
- * manifest, else a single unambiguous `RepoDigests` entry for the same
- * repository, else `unknown`. Membership alone is never used: two tags of one
- * repository that share a local image would both look "up to date".
- */
-export function resolveLocalDigest(detail: ImageDetails | undefined, ref: string): LocalDigestResolution {
-    if (!detail) return { kind: "unknown", reference: ref, reason: "no-local-digest" };
-    const descriptor = detail.descriptor;
-    if (descriptor && isManifestMediaType(descriptor.mediaType) && DIGEST.test(descriptor.digest)) {
-        return { kind: "digest", reference: ref, digest: descriptor.digest };
-    }
-    const repository = normalizeRepository(ref);
-    const digests = new Set<string>();
-    for (const entry of detail.repoDigests) {
-        const at = entry.lastIndexOf("@");
-        if (at <= 0) continue;
-        const digest = entry.slice(at + 1);
-        if (!DIGEST.test(digest)) continue;
-        if (normalizeRepository(entry.slice(0, at)) !== repository) continue;
-        digests.add(digest);
-    }
-    // Docker records a repository digest per image, not per tag: an image
-    // pulled as `repo:a` and then retagged `repo:b` carries the digest that
-    // belonged to `a`. A single RepoDigests entry is therefore only usable when
-    // this reference is the only tag of that repository on the image.
-    const repositoryTags = detail.repoTags.map(normalizeRepository).filter((name) => name === repository);
-    if (digests.size === 1 && repositoryTags.length === 1) {
-        return { kind: "digest", reference: ref, digest: [...digests][0]! };
-    }
-    return {
-        kind: "unknown",
-        reference: ref,
-        reason: digests.size === 0 || repositoryTags.length === 0 ? "no-local-digest" : "ambiguous-local-digest",
-    };
-}
-
-/** `imagetools inspect --format '{{json .Manifest}}'` answers `{mediaType, digest, manifests?}`. */
-export function parseRemoteManifest(stdout: string): { digest: string } | null {
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(stdout.trim());
-    } catch {
-        return null;
-    }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
-    const record = parsed as Record<string, unknown>;
-    const digest = record.digest;
-    if (typeof digest !== "string" || !DIGEST.test(digest)) return null;
-    // An unexpected top-level media type is not something this comparison
-    // understands: report unknown instead of comparing it.
-    const mediaType = record.mediaType;
-    if (typeof mediaType === "string" && !isManifestMediaType(mediaType)) return null;
-    return { digest };
-}
-
-/**
- * One classified reason from a failed CLI call. Raw registry output is never
- * rendered or logged; only this vocabulary reaches the page.
- */
-export function classifyRemoteResult(result: CommandResult): RemoteCheckReason {
-    if (result.timedOut) return "timeout";
-    if (result.truncated) return "invalid-output";
-    const text = `${result.stderr}\n${result.stdout}`.toLowerCase();
-    if (/unknown command|not a docker command|no such plugin|plugin .*not (installed|found)|buildx.*(missing|not found)/.test(text)) {
-        return "unsupported";
-    }
-    if (/\b401\b|unauthorized|authentication required|access denied|forbidden/.test(text)) return "unauthorized";
-    if (/\b429\b|too many requests|rate limit|toomanyrequests/.test(text)) return "rate-limited";
-    if (/not found|manifest unknown|name unknown|repository does not exist/.test(text)) return "not-found";
-    return "invalid-output";
 }
 
 export interface ImageCheckSummary {
@@ -564,6 +696,58 @@ export function summarizeCheck(view: ImageCheckView): ImageCheckSummary {
         }
     }
     return { compared, updates, unknown, untracked };
+}
+
+export interface GlobalImageCheckSummary {
+    /** Distinct normalized references with a completed remote comparison. */
+    compared: number;
+    updates: number;
+    unknown: number;
+    /** References inside the inventory without a verdict (unchecked or outside the bounded run). */
+    unchecked: number;
+    /** Services deliberately outside the mutable-tag check. */
+    untracked: number;
+    skippedStacks: number;
+    omittedStacks: number;
+    omittedServices: number;
+    omittedReferences: number;
+}
+
+/** Aggregate counts for the Updates page and audit line; never a verdict of its own. */
+export function summarizeGlobalCheck(view: GlobalImageCheckView): GlobalImageCheckSummary {
+    let compared = 0;
+    let updates = 0;
+    let unknown = 0;
+    let unchecked = 0;
+    const inventory = view.inventory;
+    for (const group of inventory?.groups ?? []) {
+        switch (group.verdict?.kind) {
+            case "up-to-date":
+                compared += 1;
+                break;
+            case "update-available":
+                compared += 1;
+                updates += 1;
+                break;
+            case "unknown":
+                unknown += 1;
+                break;
+            default:
+                unchecked += 1;
+                break;
+        }
+    }
+    return {
+        compared,
+        updates,
+        unknown,
+        unchecked,
+        untracked: inventory?.excluded.length ?? 0,
+        skippedStacks: inventory?.skipped.length ?? 0,
+        omittedStacks: inventory?.omittedStacks ?? 0,
+        omittedServices: inventory?.omittedServices ?? 0,
+        omittedReferences: inventory?.omittedReferences ?? 0,
+    };
 }
 
 /** Smallest useful pool: at most `limit` calls in flight, results in input order. */
