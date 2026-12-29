@@ -23,7 +23,7 @@ export interface UpdatesPageOptions {
     instanceName?: string;
     timezone?: string;
     nav?: NavigationOptions;
-    /** Fresh local inventory read for this response; it never includes registry traffic. */
+    /** Local inventory for this response, or the running check's point-in-time snapshot; it never includes registry traffic. */
     inventory: UpdatesInventoryDiscovery;
     check: GlobalImageCheckView | null;
     filter: UpdatesFilter;

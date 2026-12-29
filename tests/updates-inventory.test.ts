@@ -272,7 +272,7 @@ describe("cross-stack update inventory discovery", () => {
                     service: "web",
                     reference: "app:1",
                     project: "alpha",
-                    runningImageId: sha("0"),
+                    runningImageIds: [sha("0")],
                     deployment: "update-ready",
                 },
             ],
@@ -345,6 +345,69 @@ describe("cross-stack update inventory discovery", () => {
             } as ComposeProvider;
             const unavailable = await discoverUpdatesInventory(root, unavailableProvider);
             expect(unavailable.skipped).toContainEqual({ stack: "ambiguous", reason: "docker-unavailable" });
+        });
+    });
+
+    test("one project-list snapshot bounds representative multi-stack discovery cost", async () => {
+        const names = Array.from({ length: 25 }, (_, index) => `stack-${index + 1}`);
+        await withStacks(names, async (root) => {
+            const fixtures = names.flatMap((stack): FixtureService[] => [
+                { stack, service: "web", image: "app:1", runningImageId: sha("a") },
+                { stack, service: "worker", image: "app:2", runningImageId: sha("a") },
+            ]);
+            const base = providerFor(root, fixtures);
+            const counts = { projects: 0, facts: 0, ps: 0, images: 0, inspect: 0 };
+            const provider = {
+                ...base,
+                listProjects: async (options?: { timeoutMs?: number }) => {
+                    counts.projects += 1;
+                    return base.listProjects(options);
+                },
+                serviceImageFacts: async (input: Parameters<ComposeProvider["serviceImageFacts"]>[0]) => {
+                    counts.facts += 1;
+                    return base.serviceImageFacts(input);
+                },
+                projectServices: async (input: Parameters<ComposeProvider["projectServices"]>[0]) => {
+                    counts.ps += 1;
+                    return base.projectServices(input);
+                },
+                projectImages: async (input: Parameters<ComposeProvider["projectImages"]>[0]) => {
+                    counts.images += 1;
+                    return base.projectImages(input);
+                },
+                inspectImages: async (refs: string[], options?: { timeoutMs?: number }) => {
+                    counts.inspect += 1;
+                    return base.inspectImages(refs, options);
+                },
+            } as ComposeProvider;
+            const started = performance.now();
+            const inventory = await discoverUpdatesInventory(root, provider);
+            const elapsed = performance.now() - started;
+            expect(inventory.totalStacks).toBe(25);
+            expect(inventory.totalServices).toBe(50);
+            expect(counts).toEqual({ projects: 1, facts: 25, ps: 25, images: 25, inspect: 1 });
+            expect(elapsed).toBeLessThan(1_000);
+        });
+    });
+
+    test("creation identity resolution still refreshes the shared project snapshot", async () => {
+        await withStacks(["alpha", "beta"], async (root) => {
+            const base = providerFor(root, [
+                { stack: "alpha", service: "web", image: "app:1", runningImageId: null },
+                { stack: "beta", service: "web", image: "app:1", runningImageId: null },
+            ]);
+            let projectLists = 0;
+            const provider = {
+                ...base,
+                listProjects: async () => {
+                    projectLists += 1;
+                    return ok("[]");
+                },
+            } as ComposeProvider;
+            const inventory = await discoverUpdatesInventory(root, provider);
+            expect(inventory.skipped).toEqual([]);
+            expect(inventory.groups[0]?.uses.map((use) => use.deployment)).toEqual(["not-deployed", "not-deployed"]);
+            expect(projectLists).toBe(3);
         });
     });
 

@@ -25,8 +25,11 @@ digests are still the ones the check observed.
   images are outside the inventory.
 - Discovery uses the existing safe stack discovery and `resolveProjectContext`,
   then reads only the allow-listed service image projection through
-  `ComposeProvider.serviceImageFacts`. Raw Compose YAML is never parsed by the
-  inventory and interpolated configuration never leaves the provider.
+  `ComposeProvider.serviceImageFacts`. One project-list snapshot is shared by a
+  discovery pass; undeployed-stack creation identity still performs the existing
+  fresh project-list recheck after resolving its Compose name. Raw Compose YAML
+  is never parsed by the inventory and interpolated configuration never leaves
+  the provider.
 - A stack that cannot be located, validated or given an unambiguous project
   identity is reported as skipped with a fixed safe reason. That failure does
   not prevent other stacks from being inventoried.
@@ -101,20 +104,22 @@ from a digest change.
   shutdown, panel self-update state and session liveness. Navigation away does
   not cancel the check; logout or expiry before execution does.
 - The page's GET path performs no registry access. Before the first check it
-  renders the locally discoverable inventory as **Not checked**. A running
-  check exposes its progress count when discovery has established it. Compose
-  remote OCI resources are disabled for inventory configuration reads: a stack
-  using one is skipped rather than letting `compose config` fetch it.
+  renders the locally discoverable inventory as **Not checked**. While a check
+  runs, automatic refreshes reuse that check's discovery snapshot and progress
+  once available instead of repeating full Compose discovery. Compose remote
+  OCI resources are disabled for inventory configuration reads: a stack using
+  one is skipped rather than letting `compose config` fetch it.
 - Results stay in process memory only. Every explicit check queries registries
   again; there is no TTL cache and no persistence.
 - The result records one inventory signature covering the skipped/visible
   stack scope, project identities, effective service-to-image mapping, local
   tag digests, local image IDs and running image IDs. Before publication the
-  inventory is rediscovered and compared exactly; local digests are therefore
-  re-read after the asynchronous registry work. Per-stack generations and the
-  engine-wide generation are then read synchronously one final time. Any
-  mismatch discards the whole global result instead of publishing a partially
-  stale verdict.
+  inventory is rediscovered and compared exactly; because that rediscovery
+  already re-reads the local digests in its signature, no separate digest
+  inspection is needed. Shutdown state, the shared deadline and then per-stack
+  and engine-wide generations are checked after that final asynchronous read.
+  Any mismatch discards the whole global result instead of publishing a
+  partially stale verdict.
 - A save invalidates the global result for its stack dependency, and any
   mutation invalidates it engine-wide, exactly as ADR 0041 requires for shared
   tags. The check never takes a stack mutation lock, so urgent stop, restart or

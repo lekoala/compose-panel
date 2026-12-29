@@ -133,12 +133,21 @@ export interface ProjectContext {
     envFile: string | null;
 }
 
+export interface ProjectListCache {
+    /** Successful project discovery shared by one bounded inventory pass. */
+    projects?: ComposeProject[];
+    /** A failed discovery is shared too: repeating it per stack would multiply cost. */
+    failed?: boolean;
+}
+
 export interface ProjectContextTiming {
     /** Epoch millisecond deadline shared by every Docker read of this resolution. */
     deadlineMs?: number;
     now?: () => number;
     /** Fail closed on remote OCI Compose resources instead of fetching them. */
     disableOciRemote?: boolean;
+    /** Optional first project-list snapshot cache; creation resolution still refreshes it. */
+    projectListCache?: ProjectListCache;
 }
 
 /**
@@ -172,15 +181,27 @@ export async function resolveProjectContext(
         return left === undefined ? undefined : { timeoutMs: Math.max(1, Math.floor(left)) };
     };
     const expired = (): boolean => remaining() !== undefined && remaining()! <= 0;
-    let projects: ComposeProject[];
-    try {
-        if (expired()) return { kind: "unavailable", project: null, ...base, envFile };
-        const result = await provider.listProjects(budget());
-        if (result.timedOut || result.truncated || result.code !== 0) return { kind: "unavailable", project: null, ...base, envFile };
-        projects = parseComposeLs(result.stdout);
-    } catch {
-        return { kind: "unavailable", project: null, ...base, envFile };
-    }
+    const readProjectList = async (): Promise<ComposeProject[] | null> => {
+        const cache = timing.projectListCache;
+        if (cache?.failed) return null;
+        if (cache?.projects) return cache.projects;
+        try {
+            if (expired()) return null;
+            const result = await provider.listProjects(budget());
+            if (result.timedOut || result.truncated || result.code !== 0) {
+                if (cache) cache.failed = true;
+                return null;
+            }
+            const parsed = parseComposeLs(result.stdout);
+            if (cache) cache.projects = parsed;
+            return parsed;
+        } catch {
+            if (cache) cache.failed = true;
+            return null;
+        }
+    };
+    const projects = await readProjectList();
+    if (!projects) return { kind: "unavailable", project: null, ...base, envFile };
     const match = findProjectForStack(projects, location.path);
     if (match.ambiguous) return { kind: "ambiguous", project: null, ...base, envFile };
     if (!match.project) {

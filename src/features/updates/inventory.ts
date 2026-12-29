@@ -4,7 +4,7 @@ import { parseComposeImages, parseComposePs, parseContainerImages, parseImageIns
 import type { LocalDigestResolution, NotTrackedReason, RemoteCheckReason, RemoteVerdict } from "../../image-check-core.ts";
 import { resolveLocalDigest } from "../../image-check-core.ts";
 import { listStacks } from "../../stacks.ts";
-import { resolveProjectContext, type ProjectContext } from "../../status.ts";
+import { resolveProjectContext, type ProjectContext, type ProjectListCache } from "../../status.ts";
 import { findByTag, normalizeReference } from "../../updates.ts";
 
 /** Cross-stack inventory bounds (ADR 0070): fixed, never multiplied by stack count. */
@@ -306,6 +306,7 @@ export async function discoverUpdatesInventory(
     const expired = (): boolean => remaining() <= 0;
     const budget = (): { timeoutMs: number } => ({ timeoutMs: Math.max(1, Math.floor(remaining())) });
     const descriptors = await listStacks(root);
+    const projectListCache: ProjectListCache = {};
     const skipped: InventorySkippedStack[] = [];
     const pending = new Map<string, PendingGroup>();
     const excluded: InventoryExcludedService[] = [];
@@ -329,7 +330,12 @@ export async function discoverUpdatesInventory(
         try {
             // verifyCreation: an undeployed stack is included only when Compose
             // itself can prove the effective project identity from its files.
-            context = await resolveProjectContext(root, descriptor.name, provider, true, { deadlineMs, now, disableOciRemote: true });
+            context = await resolveProjectContext(root, descriptor.name, provider, true, {
+                deadlineMs,
+                now,
+                disableOciRemote: true,
+                projectListCache,
+            });
         } catch {
             skipped.push({ stack: descriptor.name, reason: "invalid-compose" });
             continue;

@@ -44,7 +44,11 @@ export function createUpdatesRoutes(deps: UpdatesRouteDependencies): UpdatesRout
         filter: UpdatesFilter,
         options: { notice?: { kind: "info" | "success" | "warn" | "error"; text: string }; status?: number } = {},
     ): Promise<Response> {
-        const inventory = await discover();
+        const checkView = deps.imageCheck.forGlobal();
+        // While a check is running, its initial discovery is already the
+        // point-in-time inventory being verified. Automatic refreshes reuse it
+        // instead of repeating one Compose discovery per page load.
+        const inventory = checkView?.status === "running" && checkView.inventory ? checkView.inventory : await discover();
         return htmlResponse(
             updatesPage({
                 csrf: session.csrf,
@@ -53,7 +57,7 @@ export function createUpdatesRoutes(deps: UpdatesRouteDependencies): UpdatesRout
                 timezone: deps.timezone,
                 nav: await deps.nav(),
                 inventory,
-                check: deps.imageCheck.forGlobal(),
+                check: checkView,
                 filter,
                 notice: options.notice,
             }),

@@ -369,7 +369,7 @@ export class ImageCheckManager {
         });
         const byKey = new Map(checked.map((group) => [group.key, group]));
         const groups = discovery.groups.map((group) => byKey.get(group.key) ?? group);
-        const publish = await this.stillCurrentGlobal(input, discovery, groups, generations, globalGeneration, deadline);
+        const publish = await this.stillCurrentGlobal(input, discovery, generations, globalGeneration, deadline);
         const finishedAt = this.now();
         if (!publish) {
             const reason = this.shuttingDown ? "shutdown" : this.now() >= deadline ? "deadline" : "changed";
@@ -426,14 +426,13 @@ export class ImageCheckManager {
     }
 
     /**
-     * Global publish guard (ADR 0070): explicitly re-read verified local
-     * digests, rediscover the whole scope and compare its exact signature, then
-     * close with a synchronous generation read after the last await.
+     * Global publish guard (ADR 0070): rediscover the whole scope and compare
+     * its exact signature, including local digests, then close with deadline,
+     * shutdown and generation checks after the last await.
      */
     private async stillCurrentGlobal(
         input: GlobalImageCheckInput,
         discovery: UpdatesInventoryDiscovery,
-        groups: InventoryReferenceGroup[],
         generations: Map<string, number>,
         globalGeneration: number,
         deadline: number,
@@ -441,28 +440,13 @@ export class ImageCheckManager {
         if (this.shuttingDown) return false;
         if (this.now() >= deadline) return false;
         if (!this.sameGenerations(generations, globalGeneration)) return false;
-        const verified = groups
-            .filter((group) => group.withinCheckLimit)
-            .map((group) => group.localDigest)
-            .filter((entry): entry is Extract<LocalDigestResolution, { kind: "digest" }> => entry?.kind === "digest");
-        if (verified.length > 0) {
-            const read = await this.inspectLocal(
-                verified.map((entry) => entry.reference),
-                { timeoutMs: Math.max(1, Math.floor(deadline - this.now())) },
-            );
-            if (read.failure) return false;
-            for (const entry of verified) {
-                const current = resolveLocalDigest(findByTag(read.details, entry.reference), entry.reference);
-                if (current.kind !== "digest" || current.digest !== entry.digest) return false;
-            }
-        }
-        if (this.now() >= deadline) return false;
         let current: UpdatesInventoryDiscovery;
         try {
             current = await input.discover(deadline);
         } catch {
             return false;
         }
+        if (this.shuttingDown || this.now() >= deadline) return false;
         if (current.signature !== discovery.signature) return false;
         return this.sameGenerations(generations, globalGeneration);
     }
@@ -625,7 +609,7 @@ export class ImageCheckManager {
                 if (current.kind !== "digest" || current.digest !== entry.digest) return false;
             }
         }
-        if (this.now() >= deadline) return false;
+        if (this.shuttingDown || this.now() >= deadline) return false;
         return (this.generations.get(input.stack) ?? 0) === input.generation && this.globalGeneration === input.globalGeneration;
     }
 

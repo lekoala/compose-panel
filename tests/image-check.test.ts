@@ -527,7 +527,7 @@ describe("ImageCheckManager global inventory", () => {
         expect(
             calls.factsTimeouts.every((timeout) => typeof timeout === "number" && timeout > 0 && timeout <= IMAGE_CHECK_TIMEOUT_MS),
         ).toBe(true);
-        expect(calls.localTimeouts.length).toBeGreaterThanOrEqual(3);
+        expect(calls.localTimeouts.length).toBe(2);
         expect(
             calls.localTimeouts.every((timeout) => typeof timeout === "number" && timeout > 0 && timeout <= IMAGE_CHECK_TIMEOUT_MS),
         ).toBe(true);
@@ -694,6 +694,55 @@ describe("ImageCheckManager global inventory", () => {
         });
         expect((await settledGlobal(manager)).discarded).toBe(false);
         expect(deadlines).toEqual([31_000, 31_000]);
+    });
+
+    test("deadline exhaustion during final validation discards the global result", async () => {
+        const discovery = globalDiscovery([globalGroup("app:1", [{ stack: "demo", service: "app" }], digest("b"))]);
+        const { provider } = providerOf();
+        let now = 1_000;
+        const manager = new ImageCheckManager(provider, { now: () => now });
+        let reads = 0;
+        await manager.startGlobal({
+            discover: async () => {
+                reads += 1;
+                if (reads === 2) now = 31_000;
+                return discovery;
+            },
+        });
+        const view = await settledGlobal(manager);
+        expect(view.discarded).toBe(true);
+        expect(view.discardReason).toBe("deadline");
+    });
+
+    test("shutdown during final validation cannot publish the global result", async () => {
+        const discovery = globalDiscovery([globalGroup("app:1", [{ stack: "demo", service: "app" }], digest("b"))]);
+        const { provider } = providerOf();
+        const manager = new ImageCheckManager(provider);
+        let reads = 0;
+        let validationStarted!: () => void;
+        let releaseValidation!: () => void;
+        const started = new Promise<void>((resolve) => {
+            validationStarted = resolve;
+        });
+        const blocked = new Promise<void>((resolve) => {
+            releaseValidation = resolve;
+        });
+        await manager.startGlobal({
+            discover: async () => {
+                reads += 1;
+                if (reads === 1) return discovery;
+                validationStarted();
+                await blocked;
+                return discovery;
+            },
+        });
+        await started;
+        const shutdown = manager.shutdown(50);
+        releaseValidation();
+        await shutdown;
+        const view = await settledGlobal(manager);
+        expect(view.discarded).toBe(true);
+        expect(view.discardReason).toBe("shutdown");
     });
 
     test("the execution gate is rechecked after discovery and before registry access", async () => {

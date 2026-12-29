@@ -98,16 +98,26 @@ function authed(app: App, path: string, session: string, init: RequestInit = {})
     return app.fetch(new Request(`${ORIGIN}${path}`, { ...init, headers }));
 }
 
-async function updatesFixture() {
+async function updatesFixture(options: { holdRemote?: boolean } = {}) {
     const root = await resolveRoot(await mkdtemp(join(tmpdir(), "cp-updates-route-")));
     roots.push(root);
     await mkdir(join(root, "demo"));
     await writeFile(join(root, "demo", "compose.yaml"), "services:\n  web:\n    image: nginx\n");
     const remoteCalls: string[] = [];
+    const discovery = { facts: 0 };
+    let releaseRemote: () => void = () => {};
+    const remoteGate = options.holdRemote
+        ? new Promise<void>((resolve) => {
+              releaseRemote = resolve;
+          })
+        : null;
     const provider = {
         listProjects: async () =>
             ok(JSON.stringify([{ Name: "demo", Status: "running(1)", ConfigFiles: join(root, "demo", "compose.yaml") }])),
-        serviceImageFacts: async () => new Map([["web", { image: "nginx", build: false }]]),
+        serviceImageFacts: async () => {
+            discovery.facts += 1;
+            return new Map([["web", { image: "nginx", build: false }]]);
+        },
         projectServices: async () => ok(JSON.stringify({ Service: "web", Name: "demo-web-1", Image: "nginx", State: "running" })),
         projectImages: async () => ok(JSON.stringify([{ ContainerName: "demo-web-1", ID: sha("a") }])),
         inspectImages: async () =>
@@ -123,11 +133,12 @@ async function updatesFixture() {
             ),
         inspectRemoteManifest: async (ref: string) => {
             remoteCalls.push(ref);
+            if (remoteGate) await remoteGate;
             return ok(JSON.stringify({ digest: sha("b"), mediaType: "application/vnd.oci.image.index.v1+json" }));
         },
     } as unknown as ComposeProvider;
     const app = createApp({ config: config(root), stacksRoot: root, provider });
-    return { app, root, remoteCalls };
+    return { app, root, remoteCalls, discovery, releaseRemote };
 }
 
 async function settledGlobal(app: App) {
@@ -137,6 +148,15 @@ async function settledGlobal(app: App) {
         await Bun.sleep(1);
     }
     throw new Error("the global check did not finish");
+}
+
+async function runningInventory(app: App) {
+    for (let index = 0; index < 500; index += 1) {
+        const view = app.images.forGlobal();
+        if (view?.status === "running" && view.inventory) return view;
+        await Bun.sleep(1);
+    }
+    throw new Error("the global discovery snapshot was not published");
 }
 
 describe("Updates routes", () => {
@@ -150,6 +170,29 @@ describe("Updates routes", () => {
             expect(html).toContain("nginx");
             expect(remoteCalls).toEqual([]);
         } finally {
+            await app.beginShutdown(100);
+        }
+    });
+
+    test("automatic refreshes reuse the running check discovery snapshot", async () => {
+        const { app, discovery, releaseRemote } = await updatesFixture({ holdRemote: true });
+        try {
+            const session = await login(app);
+            const page = await authed(app, "/updates", session);
+            const csrf = /name="csrf" value="([^"]+)"/.exec(await page.text())![1]!;
+            const started = await authed(app, "/updates/check", session, {
+                method: "POST",
+                headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+                body: new URLSearchParams({ csrf }).toString(),
+            });
+            expect(started.status).toBe(303);
+            await runningInventory(app);
+            const reads = discovery.facts;
+            expect((await authed(app, "/updates", session)).status).toBe(200);
+            expect((await authed(app, "/updates", session)).status).toBe(200);
+            expect(discovery.facts).toBe(reads);
+        } finally {
+            releaseRemote();
             await app.beginShutdown(100);
         }
     });
