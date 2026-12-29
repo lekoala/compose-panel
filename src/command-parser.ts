@@ -164,6 +164,13 @@ export function formatCommandArgv(argv: string[]): string {
     return argv
         .map((part) => {
             if (/^[A-Za-z0-9_+./:=@-]+$/.test(part) && !part.startsWith("-")) return part;
+            // Single quotes are the shortest safe canonical form for ordinary
+            // whitespace and metacharacters: backslashes stay literal instead
+            // of doubling, which keeps long remembered arguments recallable
+            // within the same parser line bound. An apostrophe cannot be
+            // represented inside this grammar's single quotes, so only then
+            // fall back to escaped double quotes.
+            if (!part.includes("'")) return `'${part}'`;
             return `"${part.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
         })
         .join(" ");

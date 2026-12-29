@@ -51,7 +51,7 @@ describe("command history", () => {
         expect(entries).toHaveLength(1);
         expect(entries[0]?.commands).toEqual(commands);
         expect(entries[0]?.overall).toBe("failed");
-        expect(historyEntryText(entries[0]!)).toBe('php bin/console cache:clear\nphp bin/console app:message "Hello world"');
+        expect(historyEntryText(entries[0]!)).toBe("php bin/console cache:clear\nphp bin/console app:message 'Hello world'");
         const raw = await readFile(join(dir, ".compose-panel", "commands", "history.json"), "utf8");
         expect(raw).not.toContain("stdout");
         expect(raw).not.toContain("stderr");
@@ -62,7 +62,7 @@ describe("command history", () => {
         const store = createCommandHistoryStore({ root: dir });
         const entry = await store.create({ stack: "demo", project: "demo", service: "app", commands: [["printf", "a\tb"]] });
         expect(entry.commands).toEqual([["printf", "a\tb"]]);
-        expect(historyEntryText(entry)).toBe('printf "a\tb"');
+        expect(historyEntryText(entry)).toBe("printf 'a\tb'");
         await expect(store.create({ stack: "demo", project: "demo", service: "app", commands: [["printf", "a\nb"]] })).rejects.toThrow();
     });
 

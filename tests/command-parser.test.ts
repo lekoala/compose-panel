@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
     COMMAND_MAX_ARGUMENTS,
+    COMMAND_MAX_LINE_LENGTH,
     COMMAND_SEQUENCE_MAX_COMMANDS,
     formatCommandArgv,
     formatCommandSequence,
@@ -95,12 +96,25 @@ describe("command parser", () => {
         expect(parsed("echo one\necho two")).toHaveLength(2);
     });
 
+    test("canonical formatting keeps long backslash arguments inside the parser line bound", () => {
+        const backslashes = "\\".repeat(512);
+        const commands = [["echo", backslashes, backslashes]];
+        const canonical = formatCommandSequence(commands);
+        expect(canonical.length).toBeLessThanOrEqual(COMMAND_MAX_LINE_LENGTH);
+        expect(parsed(canonical)).toEqual(commands);
+    });
+
+    test("canonical formatting round-trips arguments containing apostrophes", () => {
+        const commands = [["echo", "it's escaped", 'quote"slash\\']];
+        expect(parsed(formatCommandSequence(commands))).toEqual(commands);
+    });
+
     test("canonical formatting round-trips through the parser", () => {
         const commands = [
             ["php", "bin/console", "app:message", "Hello world"],
             ["echo", "a|b", 'quote"slash\\', "--literal"],
         ];
         expect(parsed(formatCommandSequence(commands))).toEqual(commands);
-        expect(formatCommandArgv(["echo", "hello world"])).toBe('echo "hello world"');
+        expect(formatCommandArgv(["echo", "hello world"])).toBe("echo 'hello world'");
     });
 });
