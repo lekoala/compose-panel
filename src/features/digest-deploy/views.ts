@@ -13,8 +13,8 @@ export interface DigestDeployEntry {
     runningImageId: string | null;
     recoveryDigest: string | null;
     recoveryImageId: string | null;
-    /** True when readiness relies on promoting the verified running image to recovery for a later different digest. */
-    recoveryIsProspective?: boolean;
+    /** True when redeploying the current digest cannot use the recorded recovery image locally. */
+    sameDigestRecoveryMissing?: boolean;
     lastRequestedDigest?: string | null;
     lastPhase?: string | null;
     lastOutcome?: string | null;

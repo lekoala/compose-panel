@@ -5255,7 +5255,7 @@ export function createApp(options: AppOptions): App {
             let recoveryDigest: string | null = null;
             let recoveryImageId: string | null = null;
             let protectedRecoveryImageId: string | null = null;
-            let recoveryIsProspective = false;
+            let usedProspectiveRecovery = false;
             let lastRequestedDigest: string | null = null;
             let lastPhase: string | null = null;
             let lastOutcome: string | null = null;
@@ -5291,7 +5291,7 @@ export function createApp(options: AppOptions): App {
                         runningImageId === stateRead.state.targetImageId
                     ) {
                         protectedRecoveryImageId = stateRead.state.targetImageId;
-                        recoveryIsProspective = true;
+                        usedProspectiveRecovery = true;
                     }
                     lastRequestedDigest = stateRead.state.requestedDigest;
                     lastPhase = stateRead.state.phase;
@@ -5312,19 +5312,28 @@ export function createApp(options: AppOptions): App {
                         "The running image is not identified as an immutable digest of the declared repository, so no recovery point can be established.";
                 }
             }
-            if (protectedRecoveryImageId) {
+            let sameDigestRecoveryMissing = false;
+            const inspectLocalImage = async (imageId: string): Promise<boolean> => {
                 try {
-                    const inspected = await provider.inspectImages([protectedRecoveryImageId]);
+                    const inspected = await provider.inspectImages([imageId]);
                     const images =
                         inspected.code === 0 && !inspected.timedOut && !inspected.truncated ? parseImageInspect(inspected.stdout) : [];
-                    if (images.length !== 1 || canonicalImageId(images[0]!.id) !== protectedRecoveryImageId) {
-                        ready = false;
-                        reason = "The protected recovery image cannot be inspected locally, so deployment is refused.";
-                    }
+                    return images.length === 1 && canonicalImageId(images[0]!.id) === imageId;
                 } catch {
-                    ready = false;
-                    reason = "The protected recovery image cannot be inspected locally, so deployment is refused.";
+                    return false;
                 }
+            };
+            if (protectedRecoveryImageId && !(await inspectLocalImage(protectedRecoveryImageId))) {
+                ready = false;
+                reason = "The protected recovery image cannot be inspected locally, so deployment is refused.";
+            }
+            if (
+                usedProspectiveRecovery &&
+                recoveryImageId &&
+                recoveryImageId !== protectedRecoveryImageId &&
+                !(await inspectLocalImage(recoveryImageId))
+            ) {
+                sameDigestRecoveryMissing = true;
             }
             entries.push({
                 service,
@@ -5338,7 +5347,7 @@ export function createApp(options: AppOptions): App {
                 runningImageId,
                 recoveryDigest,
                 recoveryImageId,
-                recoveryIsProspective,
+                sameDigestRecoveryMissing,
                 lastRequestedDigest,
                 lastPhase,
                 lastOutcome,
@@ -5429,7 +5438,7 @@ export function createApp(options: AppOptions): App {
         if (managedReason) throw new StackError(`${managedReason} Nothing was run.`, 409);
         const readiness = await collectDigestReadiness(context, service, name);
         const entry = readiness.ok ? readiness.entries.find((item) => item.service === service) : undefined;
-        const sameDigestNeedsMissingPredecessor = entry?.ready && entry.recoveryIsProspective && digest === entry.currentDigest;
+        const sameDigestNeedsMissingPredecessor = entry?.ready && entry.sameDigestRecoveryMissing && digest === entry.currentDigest;
         if (!readiness.ok || !entry?.ready || sameDigestNeedsMissingPredecessor) {
             const reason = sameDigestNeedsMissingPredecessor
                 ? "Redeploying the current digest cannot establish recovery while its recorded recovery image is missing; deploy a different digest or restore that image first."
