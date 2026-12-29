@@ -101,6 +101,7 @@ async function harness(options: { audit?: boolean } = {}): Promise<Harness> {
         serviceImageFacts: async () => null,
         serviceDeployFacts: async () => null,
         verifyDigestPromotion: async () => null,
+        digestPromotionFingerprint: async () => null,
         pullImageExact: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, truncated: false }),
         managedSiteFacts: async () => null,
         inspectRemoteManifest: async () => ok,

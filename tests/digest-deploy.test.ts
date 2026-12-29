@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { parseServiceDeployFacts } from "../src/compose-provider.ts";
 import {
     composeDeclaresEnvFile,
+    composeDeclaresExternalComposition,
     isDigestEnvKey,
     isImageDigest,
     isImageRepository,
@@ -9,6 +10,7 @@ import {
     promoteEnvDigest,
     readEnvValue,
     resolveDigestDeployTarget,
+    promotionConfigurationFingerprint,
     verifyEffectivePromotion,
     verifyPromotionScope,
     verifyResolvedDigestImage,
@@ -31,6 +33,12 @@ test("composeDeclaresEnvFile detects a declaration without matching comments", (
     expect(composeDeclaresEnvFile("services:\n  app:\n    env_file: .env\n")).toBe(true);
     expect(composeDeclaresEnvFile("services:\n  app: { env_file: .env, image: app }\n")).toBe(true);
     expect(composeDeclaresEnvFile("services:\n  app:\n    # env_file: .env\n    image: app\n")).toBe(false);
+});
+
+test("composeDeclaresExternalComposition detects include and extends without matching comments", () => {
+    expect(composeDeclaresExternalComposition("include:\n  - base.yaml\nservices: {}\n")).toBe(true);
+    expect(composeDeclaresExternalComposition("services:\n  app:\n    extends: base\n")).toBe(true);
+    expect(composeDeclaresExternalComposition("services:\n  app:\n    # extends: base\n    image: app\n")).toBe(false);
 });
 
 describe("digest deployment declaration", () => {
@@ -390,6 +398,18 @@ describe("effective promotion verification", () => {
         }
     });
 
+    test("refuses file-backed or external configs and secrets whose contents escape the effective fingerprint", () => {
+        for (const section of ["configs", "secrets"] as const) {
+            for (const resource of [{ file: "./mounted.txt" }, { external: true }]) {
+                const fixture = JSON.parse(JSON.stringify(before));
+                fixture[section] = { mounted: resource };
+                const after = JSON.parse(JSON.stringify(fixture));
+                after.services.app.image = `ghcr.io/acme/app@${DIGEST_B}`;
+                expect(promote(after).ok).toBe(false);
+            }
+        }
+    });
+
     test("refuses when the variable does not resolve the target image exactly", () => {
         const after = JSON.parse(JSON.stringify(before));
         after.services.app.image = `ghcr.io/acme/other@${DIGEST_B}`;
@@ -459,5 +479,36 @@ describe("provider deploy facts projection", () => {
         ]) {
             expect(parseServiceDeployFacts(stdout)).toBeNull();
         }
+    });
+});
+
+describe("promotion configuration fingerprint", () => {
+    const config = {
+        name: "demo",
+        services: {
+            app: { image: `ghcr.io/acme/app@${DIGEST_A}`, environment: { PUBLIC: "one" } },
+            sidecar: { image: "redis:7" },
+        },
+        volumes: { data: {} },
+    };
+
+    test("is stable across object key order and ignores only the selected image", () => {
+        const reordered = {
+            volumes: { data: {} },
+            services: {
+                sidecar: { image: "redis:7" },
+                app: { environment: { PUBLIC: "one" }, image: `ghcr.io/acme/app@${DIGEST_B}` },
+            },
+            name: "demo",
+        };
+        expect(promotionConfigurationFingerprint(config, "app")).toMatch(/^[0-9a-f]{64}$/);
+        expect(promotionConfigurationFingerprint(reordered, "app")).toBe(promotionConfigurationFingerprint(config, "app"));
+    });
+
+    test("changes when any other effective configuration value changes", () => {
+        const changed = JSON.parse(JSON.stringify(config));
+        changed.services.sidecar.image = "redis:8";
+        expect(promotionConfigurationFingerprint(changed, "app")).not.toBe(promotionConfigurationFingerprint(config, "app"));
+        expect(promotionConfigurationFingerprint(config, "missing")).toBeNull();
     });
 });

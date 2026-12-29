@@ -11,8 +11,8 @@ import {
     isImageDigest,
     isImageRepository,
     projectDigestDeployLabels,
+    promotionConfigurationFingerprint,
     verifyEffectivePromotion,
-    type PromotionScopeCheck,
     type ServiceDeployFact,
 } from "./digest-deploy.ts";
 import { parseManagedSiteComposeFacts, type ManagedSiteComposeFacts } from "./managed-site-profile.ts";
@@ -78,6 +78,8 @@ export interface ComposeProjectFiles {
  * image reference and whether the service is built. The interpolated
  * configuration never leaves the provider.
  */
+export type DigestPromotionCheck = { ok: true; fingerprint: string } | { ok: false; reason: string };
+
 export interface ServiceImageFact {
     image: string | null;
     build: boolean;
@@ -198,7 +200,20 @@ export interface ComposeProvider {
         digest: string;
         digestEnv: string;
         timeoutMs?: number;
-    }): Promise<PromotionScopeCheck | null>;
+    }): Promise<DigestPromotionCheck | null>;
+    /**
+     * Opaque fingerprint of the current effective configuration with only the
+     * selected service image excluded. Used to re-prove external Compose
+     * dependencies immediately before recreation; it is never logged.
+     */
+    digestPromotionFingerprint(input: {
+        project?: string;
+        composeFile: string;
+        cwd: string;
+        envFile?: string;
+        service: string;
+        timeoutMs?: number;
+    }): Promise<string | null>;
     /**
      * Pull one exact immutable `repository@sha256:...` reference. This is not
      * the mutable-tag Compose pull path: the argument is validated as a digest
@@ -470,7 +485,7 @@ class DockerComposeProvider implements ComposeProvider {
     }
 
     inspectImages(refs: string[], options: { timeoutMs?: number } = {}): Promise<CommandResult> {
-        const safe = [...new Set(refs)].filter(isImageReference);
+        const safe = [...new Set(refs)].filter((ref) => isImageReference(ref) || isDigestPinnedReference(ref));
         if (safe.length === 0) return Promise.resolve({ code: 0, stdout: "[]", stderr: "", timedOut: false, truncated: false });
         // `--` ends option parsing: a reference can never be read as a flag.
         return this.runner(
@@ -554,7 +569,7 @@ class DockerComposeProvider implements ComposeProvider {
         digest: string;
         digestEnv: string;
         timeoutMs?: number;
-    }): Promise<PromotionScopeCheck | null> {
+    }): Promise<DigestPromotionCheck | null> {
         if (!this.caps.operations.config) return null;
         if (
             !isComposeServiceName(input.service) ||
@@ -595,7 +610,27 @@ class DockerComposeProvider implements ComposeProvider {
         if (typeof beforeName !== "string" || typeof afterName !== "string" || beforeName !== afterName) {
             return { ok: false, reason: "Changing this variable changes the Compose project identity." };
         }
-        return { ok: true };
+        const fingerprint = promotionConfigurationFingerprint(before, input.service);
+        return fingerprint ? { ok: true, fingerprint } : null;
+    }
+
+    async digestPromotionFingerprint(input: {
+        project?: string;
+        composeFile: string;
+        cwd: string;
+        envFile?: string;
+        service: string;
+        timeoutMs?: number;
+    }): Promise<string | null> {
+        if (!this.caps.operations.config || !isComposeServiceName(input.service)) return null;
+        const result = await this.readProject(input, ["config", "--format", "json"], input.timeoutMs);
+        // stderr may echo interpolated values: it is never read.
+        if (result.code !== 0 || result.timedOut || result.truncated) return null;
+        try {
+            return promotionConfigurationFingerprint(JSON.parse(result.stdout), input.service);
+        } catch {
+            return null;
+        }
     }
 
     pullImageExact(input: { reference: string; timeoutMs?: number; onOutput?: (chunk: string) => void }): Promise<CommandResult> {

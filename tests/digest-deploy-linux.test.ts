@@ -231,6 +231,10 @@ describe.skipIf(!enabled)("manual digest deployment on a disposable lab daemon",
             }
 
             // Rollback is the same explicit operation with the protected digest.
+            // Stop the registry first: the exact artifact already resolved
+            // locally must be enough, with no mutable-tag substitute.
+            await dockerOk(["stop", REGISTRY], 60_000);
+            const rollbackOutput: string[] = [];
             const rollback = await runDigestDeploy({
                 root: stack.root,
                 stack: "demo",
@@ -241,9 +245,10 @@ describe.skipIf(!enabled)("manual digest deployment on a disposable lab daemon",
                 resolveContext: () => resolveProjectContext(stack.root, "demo", provider),
                 provider,
                 inspector,
-                onOutput: () => {},
+                onOutput: (chunk) => rollbackOutput.push(chunk),
             });
             expect("code" in rollback && rollback.code).toBe(0);
+            expect(rollbackOutput.join("")).toContain("Using locally available exact artifact");
             expect(await readFile(stack.env, "utf8")).toBe(`# operator comment\nAPP_DIGEST=${v2.digest} # current\n`);
             const rollbackIds = (await composeOk(stack, ["ps", "-q", "app"])).trim().split(/\s+/).filter(Boolean);
             expect(rollbackIds.length).toBe(1);

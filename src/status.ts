@@ -15,7 +15,7 @@ import type { ComposeProvider } from "./compose-provider.ts";
 import { loadImageUpdates, type ServiceUpdate } from "./updates.ts";
 import { loadRecreatePending } from "./recreate-pending.ts";
 import { parseRolloutDeclaration } from "./rollout.ts";
-import { composeDeclaresEnvFile, resolveDigestDeployTarget } from "./digest-deploy.ts";
+import { composeDeclaresEnvFile, composeDeclaresExternalComposition, resolveDigestDeployTarget } from "./digest-deploy.ts";
 import type { DeclaredMetadata, DeployedImage } from "./deployment.ts";
 
 export const DOCKER_UNAVAILABLE =
@@ -266,6 +266,7 @@ export async function loadStackDetail(
                 : [];
             const compose = await readFileSafe(location.path, MAX_ENV_BYTES).catch(() => null);
             const envFileUnsupported = !compose || composeDeclaresEnvFile(compose.source);
+            const externalCompositionUnsupported = compose !== null && composeDeclaresExternalComposition(compose.source);
             const digestDeploy: Record<string, DigestDeployServiceSummary> = {};
             if (deployFacts) {
                 for (const [service, serviceFacts] of deployFacts) {
@@ -273,12 +274,14 @@ export async function loadStackDetail(
                     if (targetDeclaration.kind === "disabled") continue;
                     digestDeploy[service] =
                         targetDeclaration.kind === "ok"
-                            ? envFileUnsupported
+                            ? envFileUnsupported || externalCompositionUnsupported
                                 ? {
                                       valid: false,
-                                      reason: compose
-                                          ? "Compose env_file declarations cannot be proven safely by digest deployment."
-                                          : "The Compose file cannot be read safely for digest deployment validation.",
+                                      reason: !compose
+                                          ? "The Compose file cannot be read safely for digest deployment validation."
+                                          : envFileUnsupported
+                                            ? "Compose env_file declarations cannot be proven safely by digest deployment."
+                                            : "Compose include or extends declarations cannot be proven safely by digest deployment.",
                                   }
                                 : { valid: true, reason: null }
                             : { valid: false, reason: targetDeclaration.reason };

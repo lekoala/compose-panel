@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 /**
  * Digest-pinned deployment contract for ordinary Compose stacks (ADR 0065).
  *
@@ -167,6 +168,22 @@ export function composeDeclaresEnvFile(source: string): boolean {
     return false;
 }
 
+/**
+ * Conservative raw-source detection of Compose `include` or `extends`. Their
+ * merged sources can themselves declare `env_file`; because effective `config`
+ * drops that declaration, the first deployment slice refuses external service
+ * composition rather than risk an unproven `.env` publication.
+ */
+export function composeDeclaresExternalComposition(source: string): boolean {
+    for (const line of source.split(/\r\n|\n|\r/)) {
+        if (/^\s*#/.test(line)) continue;
+        // As with env_file, flow YAML and literal blocks can make this a false
+        // positive; safe refusal is deliberate in the narrow first slice.
+        if (/\b(?:include|extends)\b["']?\s*:/.test(line)) return true;
+    }
+    return false;
+}
+
 /** Canonical immutable Docker image ID, or null for a short/malformed one. */
 export function canonicalImageId(value: string | null | undefined): string | null {
     if (!value) return null;
@@ -201,6 +218,35 @@ function withoutImage(service: Record<string, unknown>): Record<string, unknown>
     const copy = { ...service };
     delete copy.image;
     return copy;
+}
+
+function canonicalJson(value: unknown): string {
+    if (Array.isArray(value)) return `[${value.map((entry) => canonicalJson(entry)).join(",")}]`;
+    const object = objectValue(value);
+    if (object) {
+        return `{${Object.keys(object)
+            .sort()
+            .map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key])}`)
+            .join(",")}}`;
+    }
+    return JSON.stringify(value) ?? "null";
+}
+
+/**
+ * Opaque stable fingerprint of the complete effective configuration, with only
+ * the selected service image excluded. It lets the operation prove that an
+ * external Compose dependency did not change between pull and recreation
+ * without exposing one interpolated value outside the provider boundary.
+ */
+export function promotionConfigurationFingerprint(config: unknown, targetService: string): string | null {
+    const root = objectValue(config);
+    const services = objectValue(root?.services);
+    const target = objectValue(services?.[targetService]);
+    if (!root || !services || !target) return null;
+    const targetCopy = { ...target };
+    delete targetCopy.image;
+    const copy = { ...root, services: { ...services, [targetService]: targetCopy } };
+    return createHash("sha256").update(canonicalJson(copy), "utf8").digest("hex");
 }
 
 /**
@@ -241,7 +287,15 @@ export function verifyEffectivePromotion(
         const resources = objectValue(beforeRoot[section]);
         if (!resources) continue;
         for (const resource of Object.values(resources)) {
-            if (objectValue(resource)?.environment === digestEnv) {
+            const value = objectValue(resource);
+            if (!value) continue;
+            if (value.file !== undefined || value.external === true) {
+                return {
+                    ok: false,
+                    reason: `A file-backed or external Compose ${section.slice(0, -1)} cannot be fingerprinted safely by digest deployment.`,
+                };
+            }
+            if (value.environment === digestEnv) {
                 return {
                     ok: false,
                     reason: `The digest variable backs a Compose ${section.slice(0, -1)}; promoting it would change mounted configuration.`,

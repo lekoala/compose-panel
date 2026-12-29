@@ -177,6 +177,7 @@ function controllableProvider(): { provider: ComposeProvider; calls: FollowCall[
         serviceImageFacts: async () => null,
         serviceDeployFacts: async () => null,
         verifyDigestPromotion: async () => null,
+        digestPromotionFingerprint: async () => null,
         pullImageExact: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, truncated: false }),
         managedSiteFacts: async () => null,
         inspectRemoteManifest: async () => empty,
@@ -5313,6 +5314,7 @@ describe("service rollout (ADR 0035)", () => {
             serviceImageFacts: async () => null,
             serviceDeployFacts: async () => null,
             verifyDigestPromotion: async () => null,
+            digestPromotionFingerprint: async () => null,
             pullImageExact: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, truncated: false }),
             managedSiteFacts: async () => null,
             inspectRemoteManifest: async () => okResult,
@@ -5602,7 +5604,8 @@ describe("manual digest deployment (ADR 0065)", () => {
                         },
                     ],
                 ]),
-            verifyDigestPromotion: async () => ({ ok: true }),
+            verifyDigestPromotion: async () => ({ ok: true, fingerprint: "proof" }),
+            digestPromotionFingerprint: async () => "proof",
             pullImageExact: async (input) => {
                 calls.push(`pull:${input.reference}`);
                 return okResult;

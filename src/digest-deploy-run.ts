@@ -8,6 +8,7 @@ import { parseImageInspect } from "./compose-state.ts";
 import {
     canonicalImageId,
     composeDeclaresEnvFile,
+    composeDeclaresExternalComposition,
     isImageDigest,
     promoteEnvDigest,
     readEnvValue,
@@ -54,7 +55,15 @@ export interface DigestDeployProvider {
         digest: string;
         digestEnv: string;
         timeoutMs?: number;
-    }): Promise<{ ok: true } | { ok: false; reason: string } | null>;
+    }): Promise<{ ok: true; fingerprint: string } | { ok: false; reason: string } | null>;
+    digestPromotionFingerprint(input: {
+        project?: string;
+        composeFile: string;
+        cwd: string;
+        envFile?: string;
+        service: string;
+        timeoutMs?: number;
+    }): Promise<string | null>;
     pullImageExact(input: { reference: string; timeoutMs?: number; onOutput?: (chunk: string) => void }): Promise<CommandResult>;
     inspectImages(refs: string[]): Promise<CommandResult>;
     runningContainerIds(input: {
@@ -175,7 +184,18 @@ export async function publishDigestEnvFile(input: {
         if (env.source === input.candidateSource) return { changed: false, backupPath: null };
         const backupDir = await ensureBackupDir(input.backupRoot, input.stack);
         const backupPath = await backupFile(envPath, backupDir, ENV_FILENAME);
-        await writeFileAtomic(envPath, input.candidateSource, env);
+        // The backup itself is slow I/O. Re-read through the anchored directory
+        // immediately before the atomic rename so an edit made during backup is
+        // still a refusal rather than a silent overwrite.
+        const finalCompose = await readFileSafe(composePath, input.maxBytes);
+        const finalEnv = await readFileSafe(envPath, input.maxBytes);
+        if (!finalCompose || finalCompose.hash !== input.baseComposeHash) {
+            throw new Error("The Compose file changed while the deployment was being prepared.");
+        }
+        if (!finalEnv || finalEnv.hash !== input.baseEnvHash) {
+            throw new Error("The .env file changed while the deployment was being prepared.");
+        }
+        await writeFileAtomic(envPath, input.candidateSource, finalEnv);
         return { changed: true, backupPath };
     } finally {
         if (!sameDirectory) await envAnchor?.close();
@@ -224,6 +244,19 @@ async function imageExists(provider: DigestDeployProvider, imageId: string): Pro
     }
 }
 
+async function currentPromotionFingerprint(deps: DigestDeployRunDependencies, target: ResolvedTarget): Promise<string | null> {
+    return deps.provider
+        .digestPromotionFingerprint({
+            project: target.context.project,
+            composeFile: target.composeFile,
+            cwd: target.cwd,
+            envFile: target.envFile,
+            service: deps.service,
+            timeoutMs: deps.commandTimeoutMs,
+        })
+        .catch(() => null);
+}
+
 function stateRecord(
     target: ResolvedTarget,
     digest: string,
@@ -268,6 +301,12 @@ async function resolveTarget(
         return {
             ok: false,
             reason: "Compose env_file declarations are not supported by digest deployment because their future contents cannot be proven from the candidate .env.",
+        };
+    }
+    if (composeDeclaresExternalComposition(compose.source)) {
+        return {
+            ok: false,
+            reason: "Compose include or extends declarations are not supported by digest deployment because their merged inputs cannot be proven completely in this first slice.",
         };
     }
 
@@ -429,6 +468,7 @@ export async function runDigestDeploy(deps: DigestDeployRunDependencies): Promis
     } finally {
         await candidateHandle.close();
     }
+    let promotionFingerprint: string;
     try {
         const verification = await deps.provider
             .verifyDigestPromotion({
@@ -446,44 +486,58 @@ export async function runDigestDeploy(deps: DigestDeployRunDependencies): Promis
             .catch(() => null);
         if (verification === null) return { refused: "Docker Compose could not prove the candidate configuration safely." };
         if (!verification.ok) return { refused: verification.reason };
+        promotionFingerprint = verification.fingerprint;
     } finally {
         await rm(candidateEnvFile, { force: true }).catch(() => {});
     }
 
     if (shuttingDown()) return { refused: "The panel is shutting down; the image was not pulled and nothing was deployed." };
-    deps.onOutput(`Pulling ${requestedReference}\n`);
-    const pulled = await deps.provider
-        .pullImageExact({ reference: requestedReference, timeoutMs: deps.commandTimeoutMs, onOutput: deps.onOutput })
-        .catch((error): CommandResult => ({
-            code: -1,
-            stdout: "",
-            stderr: error instanceof Error ? error.message : "pull failed",
-            timedOut: false,
-            truncated: false,
-        }));
-    const cleanPullFailure = pulled.code !== 0 && !pulled.timedOut && !pulled.terminationUnconfirmed;
-    if ((pulled.code !== 0 || pulled.timedOut || pulled.terminationUnconfirmed) && !cleanPullFailure) return pulled;
 
-    // A rollback must not depend on the registry still serving a retired
-    // digest: the protected recovery artifact is already local. Use that exact
-    // image only after proving that the immutable reference resolves to the
-    // recorded recovery image ID; never turn a partial or unconfirmed pull
-    // into success.
-    const localRecoveryDigest = target.existingState?.recoveryDigest ?? target.recoveryDigest;
-    const localRecoveryImageId = target.existingState?.recoveryImageId ?? target.recoveryImageId;
-    const mayUseLocalRecovery = cleanPullFailure && deps.digest === localRecoveryDigest;
-    if (pulled.code !== 0 && !mayUseLocalRecovery) return pulled;
+    // An immutable reference needs no registry round trip when Docker can
+    // already resolve that exact reference locally. This is also what lets a
+    // protected rollback artifact survive registry retirement. If local
+    // inspection is absent or ambiguous, pull the exact digest instead; never
+    // substitute a mutable tag or a bare image ID.
+    let pulledImage = await inspectedImageId(deps.provider, requestedReference);
+    if (pulledImage?.matchesReference) {
+        deps.onOutput(`Using locally available exact artifact ${requestedReference}\n`);
+    } else {
+        deps.onOutput(`Pulling ${requestedReference}\n`);
+        const pulled = await deps.provider
+            .pullImageExact({ reference: requestedReference, timeoutMs: deps.commandTimeoutMs, onOutput: deps.onOutput })
+            .catch((error): CommandResult => ({
+                code: -1,
+                stdout: "",
+                stderr: error instanceof Error ? error.message : "pull failed",
+                timedOut: false,
+                truncated: false,
+            }));
+        const cleanPullFailure = pulled.code !== 0 && !pulled.timedOut && !pulled.terminationUnconfirmed;
+        if ((pulled.code !== 0 || pulled.timedOut || pulled.terminationUnconfirmed) && !cleanPullFailure) return pulled;
 
-    const pulledImage = await inspectedImageId(deps.provider, requestedReference);
-    if (!pulledImage || !pulledImage.matchesReference) {
-        return reportedFailure(
-            deps,
-            "The pulled image could not be resolved to the requested immutable reference; .env was left unchanged.",
-        );
-    }
-    if (pulled.code !== 0 && pulledImage.id !== localRecoveryImageId) return pulled;
-    if (pulled.code !== 0) {
-        deps.onOutput("The registry pull failed, but the exact protected recovery image is present locally; using it for this rollback.\n");
+        // A rollback must not depend on the registry still serving a retired
+        // digest: the protected recovery artifact is already local. Use that exact
+        // image only after proving that the immutable reference resolves to the
+        // recorded recovery image ID; never turn a partial or unconfirmed pull
+        // into success.
+        const localRecoveryDigest = target.existingState?.recoveryDigest ?? target.recoveryDigest;
+        const localRecoveryImageId = target.existingState?.recoveryImageId ?? target.recoveryImageId;
+        const mayUseLocalRecovery = cleanPullFailure && deps.digest === localRecoveryDigest;
+        if (pulled.code !== 0 && !mayUseLocalRecovery) return pulled;
+
+        pulledImage = await inspectedImageId(deps.provider, requestedReference);
+        if (!pulledImage || !pulledImage.matchesReference) {
+            return reportedFailure(
+                deps,
+                "The pulled image could not be resolved to the requested immutable reference; .env was left unchanged.",
+            );
+        }
+        if (pulled.code !== 0 && pulledImage.id !== localRecoveryImageId) return pulled;
+        if (pulled.code !== 0) {
+            deps.onOutput(
+                "The registry pull failed, but the exact protected recovery image is present locally; using it for this rollback.\n",
+            );
+        }
     }
     const targetImageId = pulledImage.id;
     deps.record?.({ imageId: targetImageId });
@@ -501,16 +555,31 @@ export async function runDigestDeploy(deps: DigestDeployRunDependencies): Promis
     if (!currentContainer?.running || canonicalImageId(currentContainer.imageId) !== target.runningImageId) {
         return reportedFailure(deps, "The running container changed while the new artifact was pulled; .env was left unchanged.");
     }
+    if ((await currentPromotionFingerprint(deps, target)) !== promotionFingerprint) {
+        return reportedFailure(
+            deps,
+            "The effective Compose configuration changed while the artifact was resolved; .env was left unchanged.",
+        );
+    }
     if (!(await writePhase(deps, target, deps.digest, targetImageId, "protect", "pending"))) {
         return reportedFailure(deps, "The recovery state could not be written, so the deployment was stopped before changing .env.");
     }
 
+    const persistPhase = async (phase: DigestDeployPhase, outcome: DigestDeployOutcome): Promise<boolean> => {
+        const persisted = await writePhase(deps, target, deps.digest, targetImageId, phase, outcome);
+        if (!persisted) {
+            deps.onOutput(
+                `The deployment state could not record the ${phase}/${outcome} outcome; the operation output is the only immediate evidence.\n`,
+            );
+        }
+        return persisted;
+    };
     const finishWithState = async (
         phase: DigestDeployPhase,
         outcome: DigestDeployOutcome,
         result: DigestDeployRunOutcome,
     ): Promise<DigestDeployRunOutcome> => {
-        await writePhase(deps, target, deps.digest, targetImageId, phase, outcome);
+        await persistPhase(phase, outcome);
         return result;
     };
 
@@ -537,6 +606,13 @@ export async function runDigestDeploy(deps: DigestDeployRunDependencies): Promis
             reportedFailure(deps, "The administrator session ended before activation; .env was left unchanged."),
         );
     }
+    if ((await currentPromotionFingerprint(deps, target)) !== promotionFingerprint) {
+        return finishWithState(
+            "publish",
+            "failed",
+            reportedFailure(deps, "The effective Compose configuration changed before publication; .env was left unchanged."),
+        );
+    }
     try {
         await (deps.publishEnv ?? publishDigestEnvFile)({
             composePath: target.composeFile,
@@ -560,7 +636,7 @@ export async function runDigestDeploy(deps: DigestDeployRunDependencies): Promis
             console.error(`Could not prune old backups of ${deps.stack}:`, error instanceof Error ? error.message : error);
         });
     }
-    await writePhase(deps, target, deps.digest, targetImageId, "publish", "pending");
+    await persistPhase("publish", "pending");
 
     // Publication is already a change of desired state. Prove that the exact
     // verified bytes are still in force before recreating anything; an
@@ -579,6 +655,17 @@ export async function runDigestDeploy(deps: DigestDeployRunDependencies): Promis
             intervention: (() => {
                 const message =
                     ".env was published, but the Compose files changed before recreation. The service was not recreated; inspect the files and deploy manually if needed.";
+                deps.onOutput(`Intervention required: ${message}\n`);
+                return message;
+            })(),
+        });
+    }
+    const fingerprintBeforeRecreate = await currentPromotionFingerprint(deps, target);
+    if (fingerprintBeforeRecreate !== promotionFingerprint) {
+        return finishWithState("recreate", "intervention", {
+            intervention: (() => {
+                const message =
+                    ".env was published, but the effective Compose configuration changed before recreation. The service was not recreated; inspect its external configuration dependencies and deploy manually if needed.";
                 deps.onOutput(`Intervention required: ${message}\n`);
                 return message;
             })(),
@@ -610,12 +697,12 @@ export async function runDigestDeploy(deps: DigestDeployRunDependencies): Promis
         }));
     if (recreated.terminationUnconfirmed) {
         deps.onOutput("Recreation outcome is unknown: the command termination could not be confirmed. .env remains published.\n");
-        await writePhase(deps, target, deps.digest, targetImageId, "recreate", "unknown");
+        await persistPhase("recreate", "unknown");
         return recreated;
     }
     if (recreated.code !== 0 || recreated.timedOut) {
         deps.onOutput("Recreation did not complete successfully. .env remains published; inspect the service before retrying.\n");
-        await writePhase(deps, target, deps.digest, targetImageId, "recreate", "failed");
+        await persistPhase("recreate", "failed");
         return recreated;
     }
 

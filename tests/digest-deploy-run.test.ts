@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runDigestDeploy, publishDigestEnvFile, type DigestDeployRunDependencies } from "../src/digest-deploy-run.ts";
-import { readDigestDeployState } from "../src/digest-deploy-state.ts";
+import { readDigestDeployState, writeDigestDeployState } from "../src/digest-deploy-state.ts";
 import type { CommandResult } from "../src/docker.ts";
 import type { ProjectContext } from "../src/status.ts";
 
@@ -61,6 +61,7 @@ async function harness(
         pullFails?: boolean;
         health?: string | null;
         postPublishEdit?: boolean;
+        mutateConfigDuringPull?: boolean;
     } = {},
 ): Promise<Harness> {
     const dir = await mkdtemp(join(tmpdir(), "cp-digest-run-"));
@@ -82,8 +83,10 @@ async function harness(
     let desiredDigest = DIGEST_A;
     let pullFails = options.pullFails === true;
     let sessionActive = true;
+    let configChanged = false;
     let runningImage = `${REPO}@${DIGEST_A}`;
     let runningImageId = IMAGE_A;
+    const localImages = new Map([[DIGEST_A, IMAGE_A]]);
     const deps: DigestDeployRunDependencies = {
         root: dir,
         stack: "demo",
@@ -106,18 +109,22 @@ async function harness(
                 ]),
             verifyDigestPromotion: async (input) => {
                 calls.verifiedCandidate = await readFile(input.candidateEnvFile, "utf8");
-                return { ok: true };
+                return { ok: true, fingerprint: "proof" };
             },
+            digestPromotionFingerprint: async () => (configChanged ? "changed" : "proof"),
             pullImageExact: async (input) => {
                 calls.pull.push(input.reference);
                 if (options.mutateEnvDuringPull) await writeFile(envPath, "APP_DIGEST=sha256:external\n", "utf8");
                 if (options.mutateComposeDuringPull) await writeFile(composePath, "# external operator edit\n", "utf8");
+                if (options.mutateConfigDuringPull) configChanged = true;
                 if (pullFails) return { ...ok(), code: 1, stderr: "pull failed" };
+                localImages.set(targetDigest, targetImageId);
                 return ok();
             },
             inspectImages: async (refs) => {
                 const requested = `${REPO}@${targetDigest}`;
-                if (refs[0] === requested) return imageInspect(targetImageId, requested);
+                const localId = refs[0] === requested ? localImages.get(targetDigest) : undefined;
+                if (localId) return imageInspect(localId, requested);
                 if (refs[0] === runningImageId) return imageInspect(runningImageId);
                 if (refs[0] === IMAGE_A) return imageInspect(IMAGE_A);
                 return { code: 1, stdout: "", stderr: "no such image", timedOut: false, truncated: false };
@@ -126,6 +133,7 @@ async function harness(
             recreateService: async () => {
                 calls.recreate += 1;
                 desiredDigest = targetDigest;
+                localImages.set(targetDigest, targetImageId);
                 runningImage = `${REPO}@${targetDigest}`;
                 runningImageId = targetImageId;
                 return ok();
@@ -223,8 +231,10 @@ describe("manual digest deployment phase machine", () => {
             h.setTarget(DIGEST_A, IMAGE_A);
             h.deps.digest = DIGEST_A;
             h.setPullFails(true);
+            const pullsBefore = h.calls.pull.length;
             const rollback = await runDigestDeploy(h.deps);
             expect("code" in rollback && rollback.code).toBe(0);
+            expect(h.calls.pull).toHaveLength(pullsBefore);
             expect(h.calls.recreate).toBe(2);
             const state = await readDigestDeployState(h.dir, "demo", "app");
             expect(state.kind).toBe("ok");
@@ -311,6 +321,23 @@ describe("manual digest deployment phase machine", () => {
         }
     });
 
+    test("an include or extends declaration is refused before any pull", async () => {
+        const h = await harness();
+        try {
+            await writeFile(
+                join(h.dir, "compose.yaml"),
+                "services:\n  app:\n    image: ghcr.io/acme/app@${APP_DIGEST}\n    extends: base\n",
+                "utf8",
+            );
+            const outcome = await runDigestDeploy(h.deps);
+            expect("refused" in outcome).toBe(true);
+            expect(h.calls.pull).toEqual([]);
+            expect(h.calls.recreate).toBe(0);
+        } finally {
+            await rm(h.dir, { recursive: true, force: true });
+        }
+    });
+
     test("a pull failure leaves desired state unchanged and starts no activation record", async () => {
         const h = await harness({ pullFails: true });
         try {
@@ -383,6 +410,39 @@ describe("manual digest deployment phase machine", () => {
                 expect(state.state.outcome).toBe("intervention");
                 expect(state.state.recoveryDigest).toBe(DIGEST_A);
             }
+        } finally {
+            await rm(h.dir, { recursive: true, force: true });
+        }
+    });
+
+    test("a failed post-activation state write is surfaced in the operation output", async () => {
+        const h = await harness({ postPublishEdit: true });
+        try {
+            let writes = 0;
+            h.deps.writeState = async (root, state) => {
+                writes += 1;
+                if (writes === 1) await writeDigestDeployState(root, state);
+                else throw new Error("disk full");
+            };
+            const output: string[] = [];
+            h.deps.onOutput = (chunk) => output.push(chunk);
+            const outcome = await runDigestDeploy(h.deps);
+            expect("intervention" in outcome).toBe(true);
+            expect(output.join("")).toContain("could not record the publish/pending outcome");
+            expect(output.join("")).toContain("could not record the recreate/intervention outcome");
+        } finally {
+            await rm(h.dir, { recursive: true, force: true });
+        }
+    });
+
+    test("an indirect Compose input change during the pull stops before publication", async () => {
+        const h = await harness({ mutateConfigDuringPull: true });
+        try {
+            const outcome = await runDigestDeploy(h.deps);
+            expect("code" in outcome && outcome.code).not.toBe(0);
+            expect(h.calls.recreate).toBe(0);
+            expect(await readFile(h.envPath, "utf8")).toContain(`APP_DIGEST=${DIGEST_A}`);
+            expect((await readDigestDeployState(h.dir, "demo", "app")).kind).toBe("none");
         } finally {
             await rm(h.dir, { recursive: true, force: true });
         }

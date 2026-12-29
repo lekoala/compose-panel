@@ -641,3 +641,56 @@ describe("service-scoped stop and start", () => {
         await expect(provider.startService({ ...base, service: "web --all" })).rejects.toThrow(/Invalid service name/);
     });
 });
+
+describe("digest deployment provider boundary", () => {
+    const digestA = `sha256:${"a".repeat(64)}`;
+    const digestB = `sha256:${"b".repeat(64)}`;
+    const baseInput = {
+        project: "demo",
+        composeFile: "/opt/demo/compose.yaml",
+        cwd: "/opt/demo",
+        envFile: "/opt/demo/.env",
+        candidateEnvFile: "/opt/demo/candidate.env",
+        service: "app",
+        repository: "ghcr.io/acme/app",
+        digest: digestB,
+        digestEnv: "APP_DIGEST",
+    };
+    const before = {
+        name: "demo",
+        services: {
+            app: { image: `ghcr.io/acme/app@${digestA}`, environment: { PUBLIC: "one" } },
+            sidecar: { image: "redis:7" },
+        },
+    };
+    const after = JSON.parse(JSON.stringify(before));
+    after.services.app.image = `ghcr.io/acme/app@${digestB}`;
+
+    test("returns an opaque promotion fingerprint and re-fingerprints the current configuration", async () => {
+        const responses = [before, after, before, after];
+        const verifyRunner: DockerRunner = async () => ({ ...ok, stdout: JSON.stringify(responses.shift() ?? before) });
+        const provider = createComposeProvider({ runner: verifyRunner });
+        const verified = await provider.verifyDigestPromotion(baseInput);
+        expect(verified?.ok).toBe(true);
+        if (verified?.ok) expect(verified.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+
+        const fingerprintRunner: DockerRunner = async () => ({ ...ok, stdout: JSON.stringify(before) });
+        const fingerprint = await createComposeProvider({ runner: fingerprintRunner }).digestPromotionFingerprint({
+            project: "demo",
+            composeFile: "/opt/demo/compose.yaml",
+            cwd: "/opt/demo",
+            envFile: "/opt/demo/.env",
+            service: "app",
+        });
+        expect(fingerprint).toBe(verified?.ok ? verified.fingerprint : null);
+    });
+
+    test("inspects long digest-pinned references accepted by the immutable pull contract", async () => {
+        const { runner, calls } = recording({ ...ok, stdout: "[]" });
+        const repository = `example.com/${"a".repeat(220)}`;
+        const reference = `${repository}@${digestA}`;
+        expect(reference.length).toBeGreaterThan(255);
+        await createComposeProvider({ runner }).inspectImages([reference]);
+        expect(calls[0]!.args).toEqual(["image", "inspect", "--", reference]);
+    });
+});
