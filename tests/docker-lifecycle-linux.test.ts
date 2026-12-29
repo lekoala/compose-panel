@@ -1141,11 +1141,27 @@ describe.skipIf(!enabled)("Docker lifecycle on a disposable lab daemon", () => {
         expect(rowFor(first, "localhost:5030/check-inv-moved:1")).toContain('data-inventory-status="update-available"');
         expect(rowFor(first, "localhost:5030/check-gone:1")).toContain('data-inventory-status="unknown"');
 
+        // A detached one-off job starts from the old local tag before the pull.
+        // It is operational output, not a deployed replica of the service.
+        const invCompose = join(stacks, "checkinv/compose.yaml");
+        await dockerOk(["compose", "-p", "cp-qa-checkinv", "-f", invCompose, "run", "-d", "moved"], 120_000);
+        const composePs = async (all: boolean): Promise<string> =>
+            await dockerOk(["compose", "-p", "cp-qa-checkinv", "-f", invCompose, "ps", ...(all ? ["--all"] : [])]);
+        expect(await composePs(true)).toContain("-run-");
+        expect(await composePs(false)).not.toContain("-run-");
+
         // Pull only outside the panel: local now matches remote while the old
         // container still runs, which is update-ready rather than up-to-date.
         await dockerOk(["pull", "-q", "localhost:5030/check-inv-moved:1"], 120_000);
         await check();
         await waitForStatus("localhost:5030/check-inv-moved:1", "update-ready");
+
+        // Recreate only the service. The one-off job keeps the old image, but
+        // must not make this current deployment look update-ready forever.
+        expect((await p.action("checkinv", "up", { service: "moved" })).status).toBe(303);
+        expect(await p.operationResult("checkinv", 120_000)).toBe("succeeded");
+        await check();
+        await waitForStatus("localhost:5030/check-inv-moved:1", "up-to-date");
     }, 300_000);
 
     test("pull skips locally built services, including image + build (ADR 0022)", async () => {
