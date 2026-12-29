@@ -133,6 +133,12 @@ export interface ProjectContext {
     envFile: string | null;
 }
 
+export interface ProjectContextTiming {
+    /** Epoch millisecond deadline shared by every Docker read of this resolution. */
+    deadlineMs?: number;
+    now?: () => number;
+}
+
 /**
  * Resolve the verified project context for a mutation or follow. Unlike the
  * old nullable lookup, ambiguous and unavailable discovery are distinct from
@@ -143,6 +149,7 @@ export async function resolveProjectContext(
     name: string,
     provider: ComposeProvider,
     verifyCreation = false,
+    timing: ProjectContextTiming = {},
 ): Promise<ProjectContext> {
     const location = await locateComposeFile(root, name);
     const base = { composeFile: location.path, filename: location.filename, cwd: dirname(location.path) };
@@ -156,9 +163,17 @@ export async function resolveProjectContext(
     } catch {
         return { kind: "invalid", project: null, ...base, envFile: null };
     }
+    const now = timing.now ?? Date.now;
+    const remaining = (): number | undefined => (timing.deadlineMs === undefined ? undefined : timing.deadlineMs - now());
+    const budget = (): { timeoutMs: number } | undefined => {
+        const left = remaining();
+        return left === undefined ? undefined : { timeoutMs: Math.max(1, Math.floor(left)) };
+    };
+    const expired = (): boolean => remaining() !== undefined && remaining()! <= 0;
     let projects: ComposeProject[];
     try {
-        const result = await provider.listProjects();
+        if (expired()) return { kind: "unavailable", project: null, ...base, envFile };
+        const result = await provider.listProjects(budget());
         if (result.timedOut || result.truncated || result.code !== 0) return { kind: "unavailable", project: null, ...base, envFile };
         projects = parseComposeLs(result.stdout);
     } catch {
@@ -169,11 +184,18 @@ export async function resolveProjectContext(
     if (!match.project) {
         if (!verifyCreation) return { kind: "absent", project: null, ...base, envFile };
         try {
-            const project = await provider.projectName({ composeFile: base.composeFile, cwd: base.cwd, envFile: envFile ?? undefined });
+            if (expired()) return { kind: "unavailable", project: null, ...base, envFile };
+            const project = await provider.projectName({
+                composeFile: base.composeFile,
+                cwd: base.cwd,
+                envFile: envFile ?? undefined,
+                ...budget(),
+            });
             if (!project) return { kind: "unavailable", project: null, ...base, envFile };
             // Refresh after config resolution; another CLI may have created a
             // project while the effective name was being evaluated.
-            const refreshed = await provider.listProjects();
+            if (expired()) return { kind: "unavailable", project: null, ...base, envFile };
+            const refreshed = await provider.listProjects(budget());
             if (refreshed.code !== 0 || refreshed.timedOut || refreshed.truncated)
                 return { kind: "unavailable", project: null, ...base, envFile };
             if (parseComposeLs(refreshed.stdout).some((entry) => entry.name === project)) {

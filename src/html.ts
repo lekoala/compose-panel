@@ -24,7 +24,7 @@ export function note(kind: NoteKind, text: string | SafeHtml, options: { title?:
 }
 
 /** The primary sections of the panel, in navigation order. */
-export type NavSection = "stacks" | "containers" | "server" | "audit" | "access" | "about";
+export type NavSection = "stacks" | "containers" | "updates" | "server" | "audit" | "access" | "about";
 
 export interface NavigationOptions {
     /** Valid stack names (from `listStacks`), shown as a switcher. Names only, no state. */
@@ -68,6 +68,7 @@ export interface DocumentOptions {
 const NAV_SECTIONS: readonly [NavSection, string, string][] = [
     ["stacks", "/", "Stacks"],
     ["containers", "/containers", "Containers"],
+    ["updates", "/updates", "Updates"],
     ["server", "/server", "Server"],
     ["audit", "/audit", "Activity log"],
     ["access", "/access", "Access"],

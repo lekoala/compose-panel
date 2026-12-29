@@ -40,6 +40,8 @@ services:
       stack.source: https://git.example.com/demo-app
       stack.url: https://staging.example.com
       stack.managed-by: Example CI
+  edge:
+    image: nginx:1.27-alpine
 `,
     web: `# Public website: a web server, a cache and a one-shot migration job.
 services:
@@ -72,6 +74,13 @@ services:
   worker:
     image: busybox
     command: ["sh", "-c", "while true; do date; sleep 5; done"]
+`,
+    maintenance: `# Inventory edge cases: immutable references and local builds are listed as not tracked.
+services:
+  pinned:
+    image: redis@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  builder:
+    build: .
 `,
 };
 
@@ -139,6 +148,7 @@ const registry = new Map<string, string>([
     ["alpine:3.20", localTags.get("alpine:3.20")!],
     ["postgres:16", localTags.get("postgres:16")!],
     ["busybox", image("9", "1.37.0", "2026-09-01T00:00:00Z")],
+    ["busybox:latest", image("9", "1.37.0", "2026-09-01T00:00:00Z")],
 ]);
 
 // Preserve repository digests after Pull moves a tag away from its old image.
@@ -147,8 +157,20 @@ for (const [ref, id] of [...localTags, ...registry]) images.get(id)!.repository 
 function container(ref: string, name: string, state: Service["state"] = "running", exitCode = 0, health = ""): Service {
     return { name, image: ref, imageId: localTags.get(ref)!, state, exitCode, health };
 }
+// The local postgres tag already points to the current image while the
+// container still runs the previous one: the inventory can show update-ready
+// without a Pull first.
+const postgresPrevious = image("0", "16.3", "2026-06-08T10:00:00Z");
+const postgresService = container("postgres:16", "postgres", "running", 0, "healthy");
+postgresService.imageId = postgresPrevious;
 const projects = new Map<string, Service[]>([
-    ["release", [container("ghcr.io/example/demo-app:stable", "app", "running", 0, "healthy")]],
+    [
+        "release",
+        [
+            container("ghcr.io/example/demo-app:stable", "app", "running", 0, "healthy"),
+            container("nginx:1.27-alpine", "edge", "running", 0, "healthy"),
+        ],
+    ],
     [
         "web",
         [
@@ -157,7 +179,7 @@ const projects = new Map<string, Service[]>([
             container("alpine:3.20", "migrate", "exited", 0),
         ],
     ],
-    ["db", [container("postgres:16", "postgres", "exited", 137)]],
+    ["db", [postgresService]],
 ]);
 
 /**
@@ -320,17 +342,23 @@ function arg(args: string[], flag: string): string | undefined {
 }
 
 /** Services and their `image:` from the top-level `services:` block (two-space indent). */
-async function servicesOf(composeFile: string): Promise<{ name: string; image: string | null; labels: Record<string, string> }[]> {
+async function servicesOf(
+    composeFile: string,
+): Promise<{ name: string; image: string | null; build: boolean; labels: Record<string, string> }[]> {
     const text = await readFile(composeFile, "utf8").catch(() => "");
-    const block = text.split(/^services:\s*$/m)[1] ?? "";
-    const result: { name: string; image: string | null; labels: Record<string, string> }[] = [];
+    const tail = text.split(/^services:\s*$/m)[1] ?? "";
+    const lines = tail.split(/\r?\n/);
+    const end = lines.findIndex((line) => /^\S/.test(line));
+    const block = (end === -1 ? lines : lines.slice(0, end)).join("\n");
+    const result: { name: string; image: string | null; build: boolean; labels: Record<string, string> }[] = [];
     let inLabels = false;
     for (const line of block.split(/\r?\n/)) {
         const service = /^ {2}([A-Za-z0-9_.-]+):/.exec(line);
-        if (service) result.push({ name: service[1]!, image: null, labels: {} });
+        if (service) result.push({ name: service[1]!, image: null, build: false, labels: {} });
         if (/^ {2,4}\S/.test(line)) inLabels = /^ {4}labels:\s*$/.test(line);
         const ref = /^ {4}image:\s*["']?([^"'\s]+)/.exec(line);
         if (ref && result.length > 0) result[result.length - 1]!.image = ref[1]!;
+        if (/^ {4}build:\s*/.test(line) && result.length > 0) result[result.length - 1]!.build = true;
         const label = inLabels ? /^ {6}(stack\.[a-z.-]+):\s*(.*?)\s*$/.exec(line) : null;
         if (label && result.length > 0) result[result.length - 1]!.labels[label[1]!] = label[2]!.replace(/^["']|["']$/g, "");
     }
@@ -365,16 +393,19 @@ function humanBytes(bytes: number): string {
     return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1)}${units[unit]}`;
 }
 
+function digestOf(id: string): string {
+    return `sha256:${id.slice(7).split("").reverse().join("")}`;
+}
+
 function inspect(ref: string): object | null {
     const found = images.get(ref) ?? images.get(localTags.get(ref) ?? "");
     if (!found) return null;
     const tags = [...localTags].filter(([, id]) => id === found.id).map(([tag]) => tag);
     const repo = found.repository;
-    const digest = found.id.slice(7).split("").reverse().join("");
     return {
         Id: found.id,
         RepoTags: tags,
-        RepoDigests: repo ? [`${repo}@sha256:${digest}`] : [],
+        RepoDigests: repo ? [`${repo}@${digestOf(found.id)}`] : [],
         Created: found.created,
         Config: { Labels: found.labels },
     };
@@ -392,6 +423,13 @@ const runner: DockerRunner = async (args, options) => {
         const refs = args.slice(args.indexOf("--") + 1);
         const found = refs.map(inspect).filter(Boolean);
         return { ...ok(JSON.stringify(found)), code: found.length === refs.length ? 0 : 1 };
+    }
+    if (args[0] === "buildx" && args[1] === "imagetools" && args[2] === "inspect") {
+        const ref = args[args.length - 1]!;
+        if (ref.startsWith("redis:")) return fail("ERROR: toomanyrequests: registry rate limit reached (simulated)");
+        const id = registry.get(ref);
+        if (!id) return fail(`ERROR: ${ref}: not found (simulated)`);
+        return ok(JSON.stringify({ digest: digestOf(id), mediaType: "application/vnd.oci.image.index.v1+json" }));
     }
     if (args[0] === "info") {
         return ok(
@@ -595,7 +633,10 @@ const runner: DockerRunner = async (args, options) => {
                   JSON.stringify({
                       name: explicitName ?? (basename(dirname(composeFile)) || project),
                       services: Object.fromEntries(
-                          services.map((service) => [service.name, { image: service.image, labels: service.labels }]),
+                          services.map((service) => [
+                              service.name,
+                              { image: service.image, build: service.build ? "." : undefined, labels: service.labels },
+                          ]),
                       ),
                   }),
               );

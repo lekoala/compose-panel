@@ -143,7 +143,8 @@ export function normalizeReference(ref: string): string {
     let value = ref
         .replace(/^docker\.io\/library\//, "")
         .replace(/^docker\.io\//, "")
-        .replace(/^index\.docker\.io\/(library\/)?/, "");
+        .replace(/^index\.docker\.io\/(library\/)?/, "")
+        .replace(/^library\//, "");
     const lastSlash = value.lastIndexOf("/");
     if (!value.slice(lastSlash + 1).includes(":")) value = `${value}:latest`;
     return value;
