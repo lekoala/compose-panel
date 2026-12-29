@@ -7,6 +7,7 @@ import { parseContainerInspect, type ContainerDetails } from "./container-state.
 import { parseImageInspect } from "./compose-state.ts";
 import {
     canonicalImageId,
+    composeDeclaresEnvFile,
     isImageDigest,
     promoteEnvDigest,
     readEnvValue,
@@ -257,6 +258,12 @@ async function resolveTarget(
     const compose = await readFileSafe(context.composeFile, deps.maxBytes).catch(() => null);
     const env = await readFileSafe(context.envFile, deps.maxBytes).catch(() => null);
     if (!compose || !env) return { ok: false, reason: "The Compose file or .env file cannot be read safely." };
+    if (composeDeclaresEnvFile(compose.source)) {
+        return {
+            ok: false,
+            reason: "Compose env_file declarations are not supported by digest deployment because their future contents cannot be proven from the candidate .env.",
+        };
+    }
 
     const input = { project: context.project, composeFile: context.composeFile, cwd: context.cwd, envFile: context.envFile };
     const facts = await deps.provider.serviceDeployFacts(input).catch(() => null);

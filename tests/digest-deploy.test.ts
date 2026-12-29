@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseServiceDeployFacts } from "../src/compose-provider.ts";
 import {
+    composeDeclaresEnvFile,
     isDigestEnvKey,
     isImageDigest,
     isImageRepository,
@@ -25,6 +26,11 @@ function fact(overrides: Partial<ServiceDeployFact> = {}): ServiceDeployFact {
         ...overrides,
     };
 }
+
+test("composeDeclaresEnvFile detects a declaration without matching comments", () => {
+    expect(composeDeclaresEnvFile("services:\n  app:\n    env_file: .env\n")).toBe(true);
+    expect(composeDeclaresEnvFile("services:\n  app:\n    # env_file: .env\n    image: app\n")).toBe(false);
+});
 
 describe("digest deployment declaration", () => {
     test("projects only the three panel.deploy labels", () => {

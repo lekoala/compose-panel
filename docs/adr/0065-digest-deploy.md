@@ -101,8 +101,9 @@ selected.
 
 1. Resolve the declaration, project, effective image, exactly one running
    inspectable container and the protected recovery point. The first slice
-   refuses an initial deployment, several replicas and an explicit Compose
-   `platform`.
+   refuses an initial deployment, several replicas, an explicit Compose
+   `platform` and any `env_file` declaration (whose future contents are not
+   proven by the candidate `.env` comparison).
 2. Build the candidate `.env` in memory and prove the complete
    effective-configuration scope before any mutation.
 3. Pull the exact immutable reference with a fixed digest-only command and
@@ -176,8 +177,8 @@ recovery point. No automatic rollback on a failed healthcheck is added.
 
 - The manual browser slice is implemented end to end with unit, HTTP and
   isolated Docker lab coverage. It remains deliberately narrow: one already
-  running container, no replicas or explicit platform, no machine route, no
-  automatic rollback and no zero-downtime claim.
+  running container, no replicas, explicit platform or `env_file`, no machine
+  route, no automatic rollback and no zero-downtime claim.
 - The rollout remains independent: digest deployment first recreates the
   service with brief downtime; zero-downtime is claimed only with a compatible
   proxy recipe.

@@ -150,6 +150,20 @@ export function verifyPromotionScope(
     return { ok: true };
 }
 
+/**
+ * Conservative raw-source detection of a Compose `env_file` key. Effective
+ * `config` merges that file into `environment` and drops the declaration, so a
+ * candidate `.env` comparison cannot prove what publishing `.env` will do to a
+ * service using one. The first deployment slice therefore refuses the key.
+ */
+export function composeDeclaresEnvFile(source: string): boolean {
+    for (const line of source.split(/\r\n|\n|\r/)) {
+        if (/^\s*#/.test(line)) continue;
+        if (/^\s*["']?env_file["']?\s*:/.test(line)) return true;
+    }
+    return false;
+}
+
 /** Canonical immutable Docker image ID, or null for a short/malformed one. */
 export function canonicalImageId(value: string | null | undefined): string | null {
     if (!value) return null;

@@ -223,6 +223,23 @@ describe("manual digest deployment phase machine", () => {
         }
     });
 
+    test("an env_file declaration is refused before any pull because its future content is unverifiable", async () => {
+        const h = await harness();
+        try {
+            await writeFile(
+                join(h.dir, "compose.yaml"),
+                "services:\n  app:\n    image: ghcr.io/acme/app@${APP_DIGEST}\n    env_file: .env\n",
+                "utf8",
+            );
+            const outcome = await runDigestDeploy(h.deps);
+            expect("refused" in outcome).toBe(true);
+            expect(h.calls.pull).toEqual([]);
+            expect(h.calls.recreate).toBe(0);
+        } finally {
+            await rm(h.dir, { recursive: true, force: true });
+        }
+    });
+
     test("a pull failure leaves desired state unchanged and starts no activation record", async () => {
         const h = await harness({ pullFails: true });
         try {

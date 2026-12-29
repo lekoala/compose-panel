@@ -45,7 +45,9 @@ services:
 no tag or digest. The service must already run as exactly one container, must
 not build locally, use several replicas or declare an explicit Compose
 `platform`, and its current `.env` value must be the one Compose resolves in
-its image. Managed website runtimes are not eligible.
+its image. Compose `env_file` declarations are refused in this first slice:
+their future contents cannot be proven from a candidate `.env` comparison.
+Managed website runtimes are not eligible.
 
 On the stack page, use **Deploy image…**, review the service identity, current
 desired digest, running image and known recovery point, enter the full
