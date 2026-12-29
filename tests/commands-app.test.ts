@@ -321,6 +321,7 @@ describe("service command routes", () => {
         const html = await response.text();
         expect(html).toContain(ID);
         expect(html).toContain('name="commands"');
+        expect(html).toContain("data-op-input");
         expect(html).toContain('name="remember"');
         expect(html).toContain("plain text");
     });

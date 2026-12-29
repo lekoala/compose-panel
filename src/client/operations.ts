@@ -142,5 +142,8 @@ export function wireOperation(section: Element): void {
         each<HTMLButtonElement>("[data-op-button]", (button) => {
             if (!button.hasAttribute("data-state-locked")) button.disabled = false;
         });
+        each<HTMLTextAreaElement>("[data-op-input]", (input) => {
+            if (!input.hasAttribute("data-state-locked")) input.disabled = false;
+        });
     }
 }
