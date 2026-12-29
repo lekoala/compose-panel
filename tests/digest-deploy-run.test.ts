@@ -51,6 +51,7 @@ interface Harness {
     };
     setTarget(digest: string, imageId: string): void;
     setPullFails(value: boolean): void;
+    setSessionActive(value: boolean): void;
 }
 
 async function harness(
@@ -80,6 +81,7 @@ async function harness(
     let targetImageId = IMAGE_B;
     let desiredDigest = DIGEST_A;
     let pullFails = options.pullFails === true;
+    let sessionActive = true;
     let runningImage = `${REPO}@${DIGEST_A}`;
     let runningImageId = IMAGE_A;
     const deps: DigestDeployRunDependencies = {
@@ -133,6 +135,7 @@ async function harness(
             inspect: async () => containerInspect(runningImage, runningImageId, options.health ?? null),
         },
         onOutput: () => {},
+        isSessionActive: () => sessionActive,
     };
     if (options.postPublishEdit) {
         deps.publishEnv = async (input) => {
@@ -152,6 +155,9 @@ async function harness(
         },
         setPullFails: (value) => {
             pullFails = value;
+        },
+        setSessionActive: (value) => {
+            sessionActive = value;
         },
     };
 }
@@ -263,6 +269,26 @@ describe("manual digest deployment phase machine", () => {
             const outcome = await runDigestDeploy(h.deps);
             expect("code" in outcome && outcome.code).toBe(0);
             expect((await readdir(backups)).filter((name) => name.startsWith(".env."))).toHaveLength(2);
+        } finally {
+            await rm(h.dir, { recursive: true, force: true });
+        }
+    });
+
+    test("a session ending during final preparation stops before publishing .env", async () => {
+        const h = await harness();
+        try {
+            const resolveContext = h.deps.resolveContext;
+            let resolutions = 0;
+            h.deps.resolveContext = async () => {
+                const context = await resolveContext();
+                resolutions += 1;
+                if (resolutions === 2) h.setSessionActive(false);
+                return context;
+            };
+            const outcome = await runDigestDeploy(h.deps);
+            expect("code" in outcome && outcome.code).not.toBe(0);
+            expect(await readFile(h.envPath, "utf8")).toContain(`APP_DIGEST=${DIGEST_A}`);
+            expect(h.calls.recreate).toBe(0);
         } finally {
             await rm(h.dir, { recursive: true, force: true });
         }
