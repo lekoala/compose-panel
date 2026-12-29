@@ -5763,7 +5763,7 @@ describe("manual digest deployment (ADR 0065)", () => {
     });
 
     test("a missing predecessor does not block a deployment protected by the verified running image", async () => {
-        const { stacks, provider, inspector } = await fixture();
+        const { stacks, provider, inspector, calls } = await fixture();
         try {
             await writeDigestDeployState(stacks, {
                 version: 1,
@@ -5785,6 +5785,10 @@ describe("manual digest deployment (ADR 0065)", () => {
             const html = await (await authed(app, "/stacks/demo/deploy-image?service=app", session)).text();
             expect(html).toContain('action="/stacks/demo/deploy-image"');
             expect(html).toContain(DIGEST_C);
+            const csrf = /name="csrf" value="([^"]+)"/.exec(html)![1]!;
+            const sameDigest = await postDeploy(app, session, { csrf, service: "app", digest: DIGEST_A });
+            expect(sameDigest.status).toBe(409);
+            expect(calls).toEqual([]);
         } finally {
             await rm(stacks, { recursive: true, force: true });
         }

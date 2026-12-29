@@ -13,6 +13,8 @@ export interface DigestDeployEntry {
     runningImageId: string | null;
     recoveryDigest: string | null;
     recoveryImageId: string | null;
+    /** True when readiness relies on promoting the verified running image to recovery for a later different digest. */
+    recoveryIsProspective?: boolean;
     lastRequestedDigest?: string | null;
     lastPhase?: string | null;
     lastOutcome?: string | null;

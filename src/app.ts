@@ -5255,6 +5255,7 @@ export function createApp(options: AppOptions): App {
             let recoveryDigest: string | null = null;
             let recoveryImageId: string | null = null;
             let protectedRecoveryImageId: string | null = null;
+            let recoveryIsProspective = false;
             let lastRequestedDigest: string | null = null;
             let lastPhase: string | null = null;
             let lastOutcome: string | null = null;
@@ -5290,6 +5291,7 @@ export function createApp(options: AppOptions): App {
                         runningImageId === stateRead.state.targetImageId
                     ) {
                         protectedRecoveryImageId = stateRead.state.targetImageId;
+                        recoveryIsProspective = true;
                     }
                     lastRequestedDigest = stateRead.state.requestedDigest;
                     lastPhase = stateRead.state.phase;
@@ -5336,6 +5338,7 @@ export function createApp(options: AppOptions): App {
                 runningImageId,
                 recoveryDigest,
                 recoveryImageId,
+                recoveryIsProspective,
                 lastRequestedDigest,
                 lastPhase,
                 lastOutcome,
@@ -5426,8 +5429,13 @@ export function createApp(options: AppOptions): App {
         if (managedReason) throw new StackError(`${managedReason} Nothing was run.`, 409);
         const readiness = await collectDigestReadiness(context, service, name);
         const entry = readiness.ok ? readiness.entries.find((item) => item.service === service) : undefined;
-        if (!readiness.ok || !entry?.ready) {
-            const reason = readiness.ok ? (entry?.reason ?? "This service is not ready for digest deployment.") : readiness.reason;
+        const sameDigestNeedsMissingPredecessor = entry?.ready && entry.recoveryIsProspective && digest === entry.currentDigest;
+        if (!readiness.ok || !entry?.ready || sameDigestNeedsMissingPredecessor) {
+            const reason = sameDigestNeedsMissingPredecessor
+                ? "Redeploying the current digest cannot establish recovery while its recorded recovery image is missing; deploy a different digest or restore that image first."
+                : readiness.ok
+                  ? (entry?.reason ?? "This service is not ready for digest deployment.")
+                  : readiness.reason;
             await recordAudit({
                 event: "deploy",
                 result: "refused",
