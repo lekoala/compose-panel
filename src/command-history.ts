@@ -70,6 +70,12 @@ function validText(value: unknown, max = 128): value is string {
     return typeof value === "string" && value.length > 0 && value.length <= max && !hasControlCharacters(value);
 }
 
+function validProject(value: unknown): value is string {
+    // Project identity comes from Compose discovery. Keep it bounded by the
+    // serialized file cap rather than imposing a shorter history-only name limit.
+    return typeof value === "string" && value.length > 0 && !hasControlCharacters(value);
+}
+
 function hasCommandControlCharacters(value: string): boolean {
     return [...value].some((character) => {
         const code = character.charCodeAt(0);
@@ -124,7 +130,7 @@ function validateEntry(value: unknown): CommandHistoryEntry {
         !validTimestamp(entry.updatedAt) ||
         typeof entry.stack !== "string" ||
         !isStackName(entry.stack) ||
-        (entry.project !== null && !validText(entry.project)) ||
+        (entry.project !== null && !validProject(entry.project)) ||
         typeof entry.service !== "string" ||
         !isComposeServiceName(entry.service) ||
         !validCommands(commands) ||
@@ -259,7 +265,7 @@ export function createCommandHistoryStore(options: {
                     !isStackName(input.stack) ||
                     !isComposeServiceName(input.service) ||
                     !validCommands(input.commands) ||
-                    (input.project !== null && !validText(input.project)) ||
+                    (input.project !== null && !validProject(input.project)) ||
                     (input.operationId !== undefined && input.operationId !== null && !validText(input.operationId, 64))
                 ) {
                     throw new CommandHistoryError("The command history entry is invalid.");

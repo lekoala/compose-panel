@@ -66,6 +66,16 @@ describe("command history", () => {
         await expect(store.create({ stack: "demo", project: "demo", service: "app", commands: [["printf", "a\nb"]] })).rejects.toThrow();
     });
 
+    test("accepts project names beyond the generic metadata shorthand limit", async () => {
+        const dir = await freshDir("long-project");
+        const store = createCommandHistoryStore({ root: dir });
+        const project = `p${"a".repeat(140)}`;
+        const entry = await store.create({ stack: "demo", project, service: "app", commands: [["echo", "one"]] });
+        expect(entry.project).toBe(project);
+        const reopened = createCommandHistoryStore({ root: dir });
+        expect((await reopened.list())[0]?.project).toBe(project);
+    });
+
     test("keeps only the fixed newest retention window", async () => {
         const dir = await freshDir("retention");
         const store = createCommandHistoryStore({ root: dir, limit: 3 });
