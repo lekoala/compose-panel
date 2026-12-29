@@ -99,7 +99,9 @@ from a digest change.
   not cancel the check; logout or expiry before execution does.
 - The page's GET path performs no registry access. Before the first check it
   renders the locally discoverable inventory as **Not checked**. A running
-  check exposes its progress count when discovery has established it.
+  check exposes its progress count when discovery has established it. Compose
+  remote OCI resources are disabled for inventory configuration reads: a stack
+  using one is skipped rather than letting `compose config` fetch it.
 - Results stay in process memory only. Every explicit check queries registries
   again; there is no TTL cache and no persistence.
 - The result records one inventory signature covering the skipped/visible

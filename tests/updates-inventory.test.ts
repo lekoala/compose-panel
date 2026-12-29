@@ -145,6 +145,30 @@ describe("cross-stack update inventory discovery", () => {
         });
     });
 
+    test("compose reads fail closed on remote OCI includes instead of fetching them", async () => {
+        await withStacks(["alpha"], async (root) => {
+            const base = providerFor(root, [{ stack: "alpha", service: "web", image: "app:1", runningImageId: sha("a") }]);
+            const disabled: string[] = [];
+            const provider = {
+                ...base,
+                serviceImageFacts: async (input: Parameters<ComposeProvider["serviceImageFacts"]>[0]) => {
+                    if (input.disableOciRemote) disabled.push("config");
+                    return base.serviceImageFacts(input);
+                },
+                projectServices: async (input: Parameters<ComposeProvider["projectServices"]>[0]) => {
+                    if (input.disableOciRemote) disabled.push("ps");
+                    return base.projectServices(input);
+                },
+                projectImages: async (input: Parameters<ComposeProvider["projectImages"]>[0]) => {
+                    if (input.disableOciRemote) disabled.push("images");
+                    return base.projectImages(input);
+                },
+            } as ComposeProvider;
+            await discoverUpdatesInventory(root, provider);
+            expect(disabled).toEqual(["config", "ps", "images"]);
+        });
+    });
+
     test("reports digest-pinned, built and image-less services as not tracked without remote eligibility", async () => {
         await withStacks(["alpha"], async (root) => {
             const provider = providerFor(root, [

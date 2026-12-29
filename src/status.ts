@@ -137,6 +137,8 @@ export interface ProjectContextTiming {
     /** Epoch millisecond deadline shared by every Docker read of this resolution. */
     deadlineMs?: number;
     now?: () => number;
+    /** Fail closed on remote OCI Compose resources instead of fetching them. */
+    disableOciRemote?: boolean;
 }
 
 /**
@@ -189,6 +191,7 @@ export async function resolveProjectContext(
                 composeFile: base.composeFile,
                 cwd: base.cwd,
                 envFile: envFile ?? undefined,
+                disableOciRemote: timing.disableOciRemote,
                 ...budget(),
             });
             if (!project) return { kind: "unavailable", project: null, ...base, envFile };

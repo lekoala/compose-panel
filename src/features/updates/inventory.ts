@@ -112,12 +112,21 @@ export function trackedImageReason(fact: ServiceImageFact): NotTrackedReason | n
     return null;
 }
 
-function targetOf(context: ProjectContext): { project?: string; composeFile: string; cwd: string; envFile?: string } {
+function targetOf(context: ProjectContext): {
+    project?: string;
+    composeFile: string;
+    cwd: string;
+    envFile?: string;
+    disableOciRemote: true;
+} {
     return {
         project: context.project ?? undefined,
         composeFile: context.composeFile,
         cwd: context.cwd,
         envFile: context.envFile ?? undefined,
+        // A remote OCI include would turn local inventory discovery into a
+        // registry read. Compose fails closed instead; the stack is skipped.
+        disableOciRemote: true,
     };
 }
 
@@ -299,7 +308,7 @@ export async function discoverUpdatesInventory(
         try {
             // verifyCreation: an undeployed stack is included only when Compose
             // itself can prove the effective project identity from its files.
-            context = await resolveProjectContext(root, descriptor.name, provider, true, { deadlineMs, now });
+            context = await resolveProjectContext(root, descriptor.name, provider, true, { deadlineMs, now, disableOciRemote: true });
         } catch {
             skipped.push({ stack: descriptor.name, reason: "invalid-compose" });
             continue;

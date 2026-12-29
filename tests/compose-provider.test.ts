@@ -45,6 +45,25 @@ describe("createComposeProvider", () => {
             expect(calls[index]!.args).not.toContain("--env-file");
         }
     });
+    test("read-only callers can disable remote OCI Compose resources", async () => {
+        const calls: { args: string[]; options?: Parameters<DockerRunner>[1] }[] = [];
+        const provider = createComposeProvider({
+            runner: async (args, options) => {
+                calls.push({ args, options });
+                return { ...ok, stdout: '{"name":"demo","services":{}}' };
+            },
+        });
+        const base = { project: "demo", composeFile: "/opt/demo/compose.yaml", cwd: "/opt/demo", disableOciRemote: true };
+        await provider.serviceImageFacts(base);
+        await provider.projectServices({ ...base, envFile: "/opt/demo/.env" });
+        await provider.projectName({ composeFile: base.composeFile, cwd: base.cwd, disableOciRemote: true });
+        expect(calls[0]!.options?.env?.COMPOSE_EXPERIMENTAL_OCI_REMOTE).toBe("false");
+        expect(calls[0]!.options?.env?.COMPOSE_DISABLE_ENV_FILE).toBe("true");
+        expect(calls[1]!.options?.env?.COMPOSE_EXPERIMENTAL_OCI_REMOTE).toBe("false");
+        expect(calls[1]!.options?.env?.COMPOSE_DISABLE_ENV_FILE).toBeUndefined();
+        expect(calls[2]!.options?.env?.COMPOSE_EXPERIMENTAL_OCI_REMOTE).toBe("false");
+    });
+
     test("builds the Docker provider by default", () => {
         const { runner } = recording();
         expect(createComposeProvider({ runner }).engine).toBe("docker");
