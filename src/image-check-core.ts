@@ -37,6 +37,32 @@ export type LocalDigestResolution =
     { kind: "digest"; reference: string; digest: string } | { kind: "unknown"; reference: string; reason: RemoteCheckReason };
 
 /**
+ * Remove Docker Hub's redundant host/namespace spellings without changing the
+ * reference's registry. A namespaced repository such as
+ * `docker.io/localhost/app` cannot be shortened to `localhost/app`: Docker
+ * would parse that first component as a different registry.
+ */
+export function stripDockerHubPrefix(value: string): string {
+    const registryLike = (reference: string): boolean => {
+        const slash = reference.indexOf("/");
+        if (slash === -1) return false;
+        const first = reference.slice(0, slash);
+        return first === "localhost" || first.includes(".") || first.includes(":");
+    };
+    let valueOut = value;
+    for (const prefix of ["docker.io/", "index.docker.io/"]) {
+        if (!valueOut.startsWith(prefix)) continue;
+        const rest = valueOut.slice(prefix.length);
+        if (registryLike(rest)) return `docker.io/${rest}`;
+        valueOut = rest;
+        break;
+    }
+    if (!valueOut.startsWith("library/")) return valueOut;
+    const rest = valueOut.slice("library/".length);
+    return registryLike(rest) ? valueOut : rest;
+}
+
+/**
  * `nginx:1.27` and `docker.io/library/nginx:1.27` are the same repository as
  * Docker records it (`nginx`). The tag and digest are dropped; only the
  * repository is compared against `RepoDigests` entries.
@@ -45,11 +71,7 @@ export function normalizeRepository(ref: string): string {
     let value = ref.trim().toLowerCase();
     const at = value.indexOf("@");
     if (at >= 0) value = value.slice(0, at);
-    value = value
-        .replace(/^docker\.io\/library\//, "")
-        .replace(/^docker\.io\//, "")
-        .replace(/^index\.docker\.io\/(library\/)?/, "")
-        .replace(/^library\//, "");
+    value = stripDockerHubPrefix(value);
     const slash = value.lastIndexOf("/");
     const last = value.slice(slash + 1);
     const colon = last.lastIndexOf(":");

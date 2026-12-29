@@ -119,6 +119,8 @@ describe("normalizeRepository", () => {
         expect(normalizeRepository("index.docker.io/library/nginx")).toBe("nginx");
         expect(normalizeRepository("library/nginx")).toBe("nginx");
         expect(normalizeRepository("ghcr.io/acme/app:stable")).toBe("ghcr.io/acme/app");
+        expect(normalizeRepository("docker.io/localhost/app:1")).toBe("docker.io/localhost/app");
+        expect(normalizeRepository("index.docker.io/localhost/app")).toBe("docker.io/localhost/app");
         expect(normalizeRepository("localhost:5000/acme/app:1@sha256:" + "f".repeat(64))).toBe("localhost:5000/acme/app");
     });
 });

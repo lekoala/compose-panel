@@ -8,6 +8,7 @@ import {
     type RecoveredImage,
 } from "./compose-state.ts";
 import { deployedImage, type DeployedImage } from "./deployment.ts";
+import { stripDockerHubPrefix } from "./image-check-core.ts";
 
 /** What the panel shows about one side of an update. */
 export interface ImageVersion {
@@ -140,11 +141,7 @@ function isImageId(image: string): boolean {
 
 /** `nginx` → `nginx:latest`; registry prefixes for Docker Hub are dropped like Docker does. */
 export function normalizeReference(ref: string): string {
-    let value = ref
-        .replace(/^docker\.io\/library\//, "")
-        .replace(/^docker\.io\//, "")
-        .replace(/^index\.docker\.io\/(library\/)?/, "")
-        .replace(/^library\//, "");
+    let value = stripDockerHubPrefix(ref);
     const lastSlash = value.lastIndexOf("/");
     if (!value.slice(lastSlash + 1).includes(":")) value = `${value}:latest`;
     return value;

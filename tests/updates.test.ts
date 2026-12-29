@@ -230,6 +230,9 @@ describe("references", () => {
         expect(normalizeReference("docker.io/library/nginx:1.27")).toBe("nginx:1.27");
         expect(normalizeReference("library/nginx:1.27")).toBe("nginx:1.27");
         expect(normalizeReference("registry:5000/app")).toBe("registry:5000/app:latest");
+        expect(normalizeReference("docker.io/localhost/app:1")).toBe("docker.io/localhost/app:1");
+        expect(normalizeReference("index.docker.io/localhost/app")).toBe("docker.io/localhost/app:latest");
+        expect(normalizeReference("docker.io/library/localhost/app:1")).toBe("library/localhost/app:1");
     });
 
     test("only image references or IDs reach the CLI, after `--`", async () => {
