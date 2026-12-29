@@ -47,7 +47,7 @@ interface Harness {
     app: App;
     execCalls: { id: string; argv: string[] }[];
     setRunning(ids: string[] | null): void;
-    replaceOnSecondResolution(): void;
+    replaceOnThirdResolution(): void;
     armOnFirstResolution(fn: () => Promise<void>): void;
     setResults(results: CommandResult[]): void;
     holdNextExec(): () => void;
@@ -64,7 +64,7 @@ async function harness(options: { execEnabled?: boolean; historyEnabled?: boolea
     let running: string[] | null = [ID];
     let results: CommandResult[] = [ok];
     let resolutions = 0;
-    let replaceSecond = false;
+    let replaceThird = false;
     let onFirstResolution: (() => Promise<void>) | null = null;
     let execGate: Promise<void> | null = null;
     let onExec: (() => Promise<void>) | null = null;
@@ -101,7 +101,7 @@ async function harness(options: { execEnabled?: boolean; historyEnabled?: boolea
                 await fn();
             }
             resolutions += 1;
-            if (replaceSecond && resolutions === 2) return [OTHER_ID];
+            if (replaceThird && resolutions === 3) return [OTHER_ID];
             return running;
         },
         serviceContainerIds: async () => running,
@@ -221,8 +221,8 @@ async function harness(options: { execEnabled?: boolean; historyEnabled?: boolea
         setRunning: (ids) => {
             running = ids;
         },
-        replaceOnSecondResolution: () => {
-            replaceSecond = true;
+        replaceOnThirdResolution: () => {
+            replaceThird = true;
         },
         armOnFirstResolution: (fn) => {
             onFirstResolution = fn;
@@ -293,7 +293,7 @@ async function postCommand(
         new Request(`${ORIGIN}${init.path ?? "/stacks/demo/commands/app/execute"}`, {
             method: "POST",
             headers,
-            body: new URLSearchParams({ csrf: init.csrfOverride ?? csrf, commands, ...extras }).toString(),
+            body: new URLSearchParams({ csrf: init.csrfOverride ?? csrf, commands, container: ID, ...extras }).toString(),
         }),
     );
 }
@@ -392,9 +392,30 @@ describe("service command routes", () => {
         expect(execCalls).toEqual([]);
     });
 
+    test("a container recreated after the page was rendered is refused before admission", async () => {
+        const { app, execCalls, setRunning } = await harness({ execEnabled: true });
+        const session = await login(app);
+        const csrf = await csrfOf(await getPage(app, session));
+        setRunning([OTHER_ID]);
+        const response = await postCommand(app, session, csrf, "echo one");
+        expect(response.status).toBe(409);
+        await settle(app);
+        expect(execCalls).toEqual([]);
+        expect(app.operations.forStack("demo")).toBeNull();
+    });
+
+    test("a submission without the reviewed container is refused", async () => {
+        const { app, execCalls } = await harness({ execEnabled: true });
+        const session = await login(app);
+        const csrf = await csrfOf(await getPage(app, session));
+        const response = await postCommand(app, session, csrf, "echo one", { container: "" });
+        expect(response.status).toBe(409);
+        expect(execCalls).toEqual([]);
+    });
+
     test("refuses to start on a replacement container instead of switching targets", async () => {
-        const { app, execCalls, replaceOnSecondResolution } = await harness({ execEnabled: true });
-        replaceOnSecondResolution();
+        const { app, execCalls, replaceOnThirdResolution } = await harness({ execEnabled: true });
+        replaceOnThirdResolution();
         const session = await login(app);
         const csrf = await csrfOf(await getPage(app, session));
         const response = await postCommand(app, session, csrf, "echo one");
@@ -478,8 +499,8 @@ describe("service command routes", () => {
     });
 
     test("a locked target refusal finishes remembered steps as skipped and unknown", async () => {
-        const { app, execCalls, historyFile, replaceOnSecondResolution } = await harness({ execEnabled: true, historyEnabled: true });
-        replaceOnSecondResolution();
+        const { app, execCalls, historyFile, replaceOnThirdResolution } = await harness({ execEnabled: true, historyEnabled: true });
+        replaceOnThirdResolution();
         const session = await login(app);
         const csrf = await csrfOf(await getPage(app, session));
         await postCommand(app, session, csrf, "echo one\necho two", { remember: "1" });

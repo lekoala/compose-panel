@@ -234,8 +234,9 @@ export function createCommandRoutes(deps: CommandRoutesDependencies): CommandRou
         service: string,
         draft: string,
         remember: boolean,
+        containerId: string,
     ): Promise<{ ok: true; target: ResolvedCommandTarget } | { ok: false; response: Response }> {
-        const resolved = await resolveTarget(stack, service);
+        const resolved = await resolveTarget(stack, service, containerId);
         if (!resolved.ok) {
             return {
                 ok: false,
@@ -310,6 +311,22 @@ export function createCommandRoutes(deps: CommandRoutesDependencies): CommandRou
             if (!guard.ok) return guard.response;
             const source = guard.form.get("commands") ?? "";
             const remember = deps.commandHistoryEnabled && guard.form.get("remember") === "1";
+            const reviewedContainer = guard.form.get("container") ?? "";
+            if (!/^[0-9a-f]{64}$/.test(reviewedContainer)) {
+                return await renderPage({
+                    session,
+                    stack,
+                    service,
+                    draft: source,
+                    remember,
+                    error: {
+                        title: "Nothing was run",
+                        message:
+                            "This page did not identify the reviewed container. Reload the page, review the current target and try again.",
+                    },
+                    status: 409,
+                });
+            }
             const parsed = parseCommandSequence(source, { maxCommands });
             if (!parsed.ok) {
                 return await renderPage({
@@ -322,7 +339,7 @@ export function createCommandRoutes(deps: CommandRoutesDependencies): CommandRou
                     status: 400,
                 });
             }
-            const validated = await validatePostTarget(request, session, stack, service, source, remember);
+            const validated = await validatePostTarget(request, session, stack, service, source, remember, reviewedContainer);
             if (!validated.ok) return validated.response;
 
             const actor = deps.actor(request);
