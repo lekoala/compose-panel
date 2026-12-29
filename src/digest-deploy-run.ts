@@ -159,10 +159,11 @@ export async function publishDigestEnvFile(input: {
 }): Promise<{ changed: boolean; backupPath: string | null }> {
     const composeAnchor = await anchorDir(dirname(input.composePath), "The Compose folder is a symbolic link or not a folder.");
     const sameDirectory = dirname(input.composePath) === dirname(input.envPath);
-    const envAnchor = sameDirectory
-        ? composeAnchor
-        : await anchorDir(dirname(input.envPath), "The .env folder is a symbolic link or not a folder.");
+    let envAnchor: typeof composeAnchor | null = null;
     try {
+        envAnchor = sameDirectory
+            ? composeAnchor
+            : await anchorDir(dirname(input.envPath), "The .env folder is a symbolic link or not a folder.");
         const composePath = join(composeAnchor.path, basename(input.composePath));
         const envPath = join(envAnchor.path, basename(input.envPath));
         const compose = await readFileSafe(composePath, input.maxBytes);
@@ -177,7 +178,7 @@ export async function publishDigestEnvFile(input: {
         await writeFileAtomic(envPath, input.candidateSource, env);
         return { changed: true, backupPath };
     } finally {
-        if (!sameDirectory) await envAnchor.close();
+        if (!sameDirectory) await envAnchor?.close();
         await composeAnchor.close();
     }
 }
