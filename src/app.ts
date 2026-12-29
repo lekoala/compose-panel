@@ -5432,6 +5432,7 @@ export function createApp(options: AppOptions): App {
                         digest,
                         maxBytes: config.maxEditBytes,
                         commandTimeoutMs: config.operationTimeoutMs,
+                        backupRetain: config.backupRetain,
                         resolveContext: () => resolveProjectContext(stacksRoot, name, provider),
                         provider,
                         inspector,

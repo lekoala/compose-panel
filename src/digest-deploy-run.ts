@@ -24,6 +24,7 @@ import {
 } from "./digest-deploy-state.ts";
 import { anchorDir, backupFile, ensureBackupDir, ensureManagedDir, randomSuffix, readFileSafe, writeFileAtomic } from "./fs-safe.ts";
 import { ENV_FILENAME } from "./stacks.ts";
+import { pruneBackups } from "./backups.ts";
 import { digestReferenceMatches } from "./image-reference.ts";
 import type { ProjectContext } from "./status.ts";
 
@@ -79,6 +80,8 @@ export interface DigestDeployRunDependencies {
     digest: string;
     maxBytes: number;
     commandTimeoutMs: number;
+    /** Configured per-file backup retention applied after a successful publication. */
+    backupRetain?: number;
     resolveContext: () => Promise<ProjectContext>;
     provider: DigestDeployProvider;
     inspector: DigestDeployInspector;
@@ -550,6 +553,11 @@ export async function runDigestDeploy(deps: DigestDeployRunDependencies): Promis
             "failed",
             reportedFailure(deps, error instanceof Error ? error.message : "The .env publication failed before making a change."),
         );
+    }
+    if (deps.backupRetain !== undefined) {
+        await pruneBackups(deps.root, deps.stack, deps.backupRetain).catch((error) => {
+            console.error(`Could not prune old backups of ${deps.stack}:`, error instanceof Error ? error.message : error);
+        });
     }
     await writePhase(deps, target, deps.digest, targetImageId, "publish", "pending");
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runDigestDeploy, publishDigestEnvFile, type DigestDeployRunDependencies } from "../src/digest-deploy-run.ts";
@@ -246,6 +246,23 @@ describe("manual digest deployment phase machine", () => {
                 expect(state.state.recoveryDigest).toBe(DIGEST_A);
                 expect(state.state.recoveryImageId).toBe(IMAGE_A);
             }
+        } finally {
+            await rm(h.dir, { recursive: true, force: true });
+        }
+    });
+
+    test("a successful publication applies the configured backup retention", async () => {
+        const h = await harness();
+        try {
+            h.deps.backupRetain = 2;
+            const backups = join(h.dir, ".compose-panel", "backups", "demo");
+            await mkdir(backups, { recursive: true });
+            for (const stamp of ["2020-01-01T00-00-00-000Z", "2020-01-02T00-00-00-000Z", "2020-01-03T00-00-00-000Z"]) {
+                await writeFile(join(backups, `.env.${stamp}.0123456789abcdef01`), "old", "utf8");
+            }
+            const outcome = await runDigestDeploy(h.deps);
+            expect("code" in outcome && outcome.code).toBe(0);
+            expect((await readdir(backups)).filter((name) => name.startsWith(".env."))).toHaveLength(2);
         } finally {
             await rm(h.dir, { recursive: true, force: true });
         }
