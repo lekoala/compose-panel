@@ -70,7 +70,7 @@ export function parseDigestDeployState(source: string): DigestDeployState | null
     if (record.version !== 1) return null;
     const stack = text(record.stack, 63);
     const service = text(record.service, 129);
-    const project = text(record.project, 128);
+    const project = text(record.project, DIGEST_DEPLOY_STATE_BYTES);
     const repository = text(record.repository, 255);
     const requestedDigest =
         typeof record.requestedDigest === "string" && isImageDigest(record.requestedDigest) ? record.requestedDigest : null;
@@ -123,15 +123,13 @@ export function parseDigestDeployState(source: string): DigestDeployState | null
 
 export type DigestDeployStateRead = { kind: "none" } | { kind: "unreadable" } | { kind: "ok"; state: DigestDeployState };
 
-function statePath(root: string, stack: string, service: string): string {
-    return join(root, ...DIGEST_DEPLOY_STATE_COMPONENTS, stack, `${service}.json`);
-}
-
 /** Read one state record without following symlinks. A malformed record blocks later deployments. */
 export async function readDigestDeployState(root: string, stack: string, service: string): Promise<DigestDeployStateRead> {
     if (!isStackName(stack) || !isComposeServiceName(service)) return { kind: "unreadable" };
     try {
-        const file = await readFileSafe(statePath(root, stack, service), DIGEST_DEPLOY_STATE_BYTES);
+        const directory = await checkManagedDir(root, [...DIGEST_DEPLOY_STATE_COMPONENTS, stack], MANAGED_STATE_ERROR);
+        if (!directory) return { kind: "none" };
+        const file = await readFileSafe(join(directory, `${service}.json`), DIGEST_DEPLOY_STATE_BYTES);
         if (!file) return { kind: "none" };
         const state = parseDigestDeployState(file.source);
         return state && state.stack === stack && state.service === service ? { kind: "ok", state } : { kind: "unreadable" };
@@ -146,14 +144,18 @@ export async function writeDigestDeployState(root: string, state: DigestDeploySt
     const directory = await ensureManagedDir(root, [...DIGEST_DEPLOY_STATE_COMPONENTS, state.stack], MANAGED_STATE_ERROR);
     const path = join(directory, `${state.service}.json`);
     const temp = join(directory, `.${state.service}.${randomSuffix()}.tmp`);
+    const serialized = `${JSON.stringify(state)}\n`;
+    if (Buffer.byteLength(serialized, "utf8") > DIGEST_DEPLOY_STATE_BYTES) {
+        throw new Error("The digest deployment state record is too large to write safely.");
+    }
     const handle = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
     try {
-        await handle.writeFile(`${JSON.stringify(state)}\n`, "utf8");
-        await handle.sync();
-    } finally {
-        await handle.close();
-    }
-    try {
+        try {
+            await handle.writeFile(serialized, "utf8");
+            await handle.sync();
+        } finally {
+            await handle.close();
+        }
         await rename(temp, path);
     } catch (error) {
         await unlink(temp).catch(() => {});

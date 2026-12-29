@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -61,6 +61,36 @@ describe("digest deployment state records", () => {
             expect((await readDigestDeployProtectedImageIds(root)).complete).toBe(false);
         } finally {
             await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    test("accepts a long project inside the record bound and refuses an oversized serialized record", async () => {
+        const root = await mkdtemp(join(tmpdir(), "cp-digest-state-"));
+        try {
+            const project = `p${"a".repeat(1024)}`;
+            await writeDigestDeployState(root, state({ project }));
+            const read = await readDigestDeployState(root, "demo", "app");
+            expect(read.kind).toBe("ok");
+            if (read.kind === "ok") expect(read.state.project).toBe(project);
+            await expect(writeDigestDeployState(root, state({ project: `p${"a".repeat(4096)}` }))).rejects.toThrow(/too large/);
+            const files = await readdir(join(root, ".compose-panel", "digest-deploy", "demo"));
+            expect(files.some((file) => file.endsWith(".tmp"))).toBe(false);
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    test("a symlinked state directory is unreadable rather than followed", async () => {
+        const root = await mkdtemp(join(tmpdir(), "cp-digest-state-"));
+        const outside = await mkdtemp(join(tmpdir(), "cp-digest-outside-"));
+        try {
+            await mkdir(join(root, ".compose-panel", "digest-deploy"), { recursive: true });
+            await writeFile(join(outside, "app.json"), `${JSON.stringify(state())}\n`, "utf8");
+            await symlink(outside, join(root, ".compose-panel", "digest-deploy", "demo"), "dir");
+            expect((await readDigestDeployState(root, "demo", "app")).kind).toBe("unreadable");
+        } finally {
+            await rm(root, { recursive: true, force: true });
+            await rm(outside, { recursive: true, force: true });
         }
     });
 
