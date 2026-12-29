@@ -32,7 +32,7 @@ function manifest(remoteDigest: string): CommandResult {
 interface ProviderScript {
     facts?: Map<string, ServiceImageFact> | (() => Map<string, ServiceImageFact> | null);
     local?: ImageDetails[] | (() => ImageDetails[]);
-    remote?: (ref: string) => Promise<CommandResult> | CommandResult;
+    remote?: (ref: string, options?: { timeoutMs?: number }) => Promise<CommandResult> | CommandResult;
 }
 
 function dockerRow(value: ImageDetails) {
@@ -69,9 +69,9 @@ function providerOf(script: ProviderScript = {}) {
                 typeof script.local === "function" ? script.local() : (script.local ?? [detail({ repoDigests: [`app@${digest("b")}`] })]);
             return ok(JSON.stringify(details.map(dockerRow)));
         },
-        inspectRemoteManifest: async (ref: string) => {
+        inspectRemoteManifest: async (ref: string, options?: { timeoutMs?: number }) => {
             calls.remote.push(ref);
-            return script.remote ? await script.remote(ref) : manifest(digest("b"));
+            return script.remote ? await script.remote(ref, options) : manifest(digest("b"));
         },
     } as unknown as ComposeProvider;
     return { provider, calls };
@@ -344,6 +344,21 @@ describe("ImageCheckManager", () => {
             ["pinned", "not-tracked"],
             ["plain", "not-tracked"],
         ]);
+    });
+
+    test("registry deadline exhaustion publishes timeout verdicts instead of discarding them as a stack change", async () => {
+        let now = 1_000;
+        const { provider } = providerOf({
+            remote: async (_ref, options) => {
+                now += options?.timeoutMs ?? 0;
+                return { code: -1, stdout: "", stderr: "", timedOut: true, truncated: false };
+            },
+        });
+        const manager = new ImageCheckManager(provider, { now: () => now });
+        await manager.start({ stack: "demo", target });
+        const view = await settled(manager, "demo");
+        expect(view.discarded).toBe(false);
+        expect(view.services[0]?.verdict).toEqual({ kind: "unknown", reason: "timeout" });
     });
 
     test("stays unknown without a registry call when the local digest is ambiguous", async () => {

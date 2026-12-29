@@ -25,6 +25,24 @@ export type { LocalDigestResolution, NotTrackedReason, RemoteCheckReason, Remote
 export const IMAGE_CHECK_TIMEOUT_MS = 30_000;
 /** At most this many registries are queried at once (bounded fan-out). */
 const REMOTE_CONCURRENCY = 4;
+/**
+ * A stack check reserves the end of its deadline for validation. The read
+ * timeout is slightly shorter so subprocess termination stays inside the
+ * reserve; registry time is what remains before it.
+ */
+const VALIDATION_RESERVE_MAX_MS = 6_000;
+
+function validationReserveMs(timeoutMs: number): number {
+    return Math.min(VALIDATION_RESERVE_MAX_MS, Math.max(1, Math.floor(timeoutMs / 3)));
+}
+
+function validationReadTimeoutMs(timeoutMs: number): number {
+    return Math.max(1, Math.floor((validationReserveMs(timeoutMs) * 5) / 6));
+}
+
+function registryPhaseMs(timeoutMs: number): number {
+    return Math.max(1, timeoutMs - validationReserveMs(timeoutMs));
+}
 /** A stack with more pullable images than this is refused instead of hammering registries. */
 const MAX_TRACKED_SERVICES = 50;
 const GLOBAL_CHECK_SCOPE = "\0global-image-check";
@@ -190,7 +208,7 @@ export class ImageCheckManager {
         const globalGeneration = this.globalGeneration;
         let facts: Map<string, ServiceImageFact> | null;
         try {
-            facts = await this.provider.serviceImageFacts({ ...input.target, timeoutMs: this.timeoutMs });
+            facts = await this.provider.serviceImageFacts({ ...input.target, timeoutMs: registryPhaseMs(this.timeoutMs) });
         } catch {
             facts = null;
         }
@@ -485,14 +503,15 @@ export class ImageCheckManager {
         startedAt: number;
     }): Promise<void> {
         const deadline = input.startedAt + this.timeoutMs;
-        const local = await this.readLocal(input.tracked, deadline);
+        const registryDeadline = input.startedAt + registryPhaseMs(this.timeoutMs);
+        const local = await this.readLocal(input.tracked, registryDeadline);
         // Equivalent spellings of one mutable tag share one local resolution and
         // one registry lookup inside a stack too; every service still gets its
         // own row from the shared verdict.
         const unique = [...new Map(input.tracked.map((image) => [normalizeReference(image.reference), image])).values()];
         const verdicts = await mapPool(unique, REMOTE_CONCURRENCY, async (image): Promise<RemoteVerdict> => {
             const resolution = local.get(image.service)!;
-            return await this.compareRemote(image.reference, resolution, deadline);
+            return await this.compareRemote(image.reference, resolution, registryDeadline);
         });
         const verdictByReference = new Map(unique.map((image, index) => [normalizeReference(image.reference), verdicts[index]!]));
         const results = input.tracked.map((image): ServiceRemoteCheck => ({
@@ -587,22 +606,28 @@ export class ImageCheckManager {
         if (this.now() >= deadline) return false;
         if ((this.generations.get(input.stack) ?? 0) !== input.generation) return false;
         if (this.globalGeneration !== input.globalGeneration) return false;
-        let facts: Map<string, ServiceImageFact> | null;
-        try {
-            facts = await this.provider.serviceImageFacts({ ...input.target, timeoutMs: Math.max(1, Math.floor(deadline - this.now())) });
-        } catch {
-            return false;
-        }
-        if (!facts || signatureOf(facts) !== input.signature) return false;
-        if (this.now() >= deadline) return false;
         const verified = [...local.values()].filter(
             (entry): entry is Extract<LocalDigestResolution, { kind: "digest" }> => entry.kind === "digest",
         );
-        if (verified.length > 0) {
-            const read = await this.inspectLocal(
-                verified.map((entry) => entry.reference),
-                { timeoutMs: Math.max(1, Math.floor(deadline - this.now())) },
-            );
+        const readTimeout = Math.min(validationReadTimeoutMs(this.timeoutMs), Math.max(1, Math.floor(deadline - this.now())));
+        const factsRead = (async (): Promise<Map<string, ServiceImageFact> | null> => {
+            try {
+                return await this.provider.serviceImageFacts({ ...input.target, timeoutMs: readTimeout });
+            } catch {
+                return null;
+            }
+        })();
+        const digestRead = verified.length
+            ? this.inspectLocal(
+                  verified.map((entry) => entry.reference),
+                  { timeoutMs: readTimeout },
+              )
+            : Promise.resolve(null);
+        // The two independent validation reads run together so the reserved
+        // tail of the deadline is their parallel maximum, not their sum.
+        const [facts, read] = await Promise.all([factsRead, digestRead]);
+        if (!facts || signatureOf(facts) !== input.signature) return false;
+        if (read) {
             if (read.failure) return false;
             for (const entry of verified) {
                 const current = resolveLocalDigest(findByTag(read.details, entry.reference), entry.reference);
