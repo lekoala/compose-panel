@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { open, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { CommandResult } from "./docker.ts";
 import type { ComposeProjectFiles } from "./compose-provider.ts";
 import { parseContainerInspect, type ContainerDetails } from "./container-state.ts";
@@ -21,16 +21,7 @@ import {
     type DigestDeployPhase,
     type DigestDeployState,
 } from "./digest-deploy-state.ts";
-import {
-    backupFile,
-    dirIdentity,
-    ensureBackupDir,
-    ensureManagedDir,
-    randomSuffix,
-    readFileSafe,
-    sameDirIdentity,
-    writeFileAtomic,
-} from "./fs-safe.ts";
+import { anchorDir, backupFile, ensureBackupDir, ensureManagedDir, randomSuffix, readFileSafe, writeFileAtomic } from "./fs-safe.ts";
 import { ENV_FILENAME } from "./stacks.ts";
 import type { ProjectContext } from "./status.ts";
 
@@ -160,27 +151,28 @@ export async function publishDigestEnvFile(input: {
     backupRoot: string;
     stack: string;
 }): Promise<{ changed: boolean; backupPath: string | null }> {
-    const directory = dirname(input.envPath);
-    const pinned =
-        process.platform === "linux" ? await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW) : null;
+    const composeAnchor = await anchorDir(dirname(input.composePath), "The Compose folder is a symbolic link or not a folder.");
+    const sameDirectory = dirname(input.composePath) === dirname(input.envPath);
+    const envAnchor = sameDirectory
+        ? composeAnchor
+        : await anchorDir(dirname(input.envPath), "The .env folder is a symbolic link or not a folder.");
     try {
-        const identity = pinned ? await pinned.stat() : await dirIdentity(directory);
-        const compose = await readFileSafe(input.composePath, input.maxBytes);
-        const env = await readFileSafe(input.envPath, input.maxBytes);
+        const composePath = join(composeAnchor.path, basename(input.composePath));
+        const envPath = join(envAnchor.path, basename(input.envPath));
+        const compose = await readFileSafe(composePath, input.maxBytes);
+        const env = await readFileSafe(envPath, input.maxBytes);
         if (!compose) throw new Error("The Compose file is missing.");
         if (!env) throw new Error("The .env file is missing.");
         if (compose.hash !== input.baseComposeHash) throw new Error("The Compose file changed while the deployment was being prepared.");
         if (env.hash !== input.baseEnvHash) throw new Error("The .env file changed while the deployment was being prepared.");
-        if (!sameDirIdentity(await dirIdentity(directory), identity)) {
-            throw new Error("The stack folder was replaced while the deployment was being prepared.");
-        }
         if (env.source === input.candidateSource) return { changed: false, backupPath: null };
         const backupDir = await ensureBackupDir(input.backupRoot, input.stack);
-        const backupPath = await backupFile(input.envPath, backupDir, ENV_FILENAME);
-        await writeFileAtomic(input.envPath, input.candidateSource, env);
+        const backupPath = await backupFile(envPath, backupDir, ENV_FILENAME);
+        await writeFileAtomic(envPath, input.candidateSource, env);
         return { changed: true, backupPath };
     } finally {
-        await pinned?.close();
+        if (!sameDirectory) await envAnchor.close();
+        await composeAnchor.close();
     }
 }
 
