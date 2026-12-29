@@ -159,7 +159,10 @@ export function verifyPromotionScope(
 export function composeDeclaresEnvFile(source: string): boolean {
     for (const line of source.split(/\r\n|\n|\r/)) {
         if (/^\s*#/.test(line)) continue;
-        if (/^\s*["']?env_file["']?\s*:/.test(line)) return true;
+        // Not anchored: flow-style YAML may place the key after `{` or `,`.
+        // A mention inside a literal block can be a false positive, which is a
+        // safe refusal in this deliberately narrow first slice.
+        if (/\benv_file\b["']?\s*:/.test(line)) return true;
     }
     return false;
 }

@@ -29,6 +29,7 @@ function fact(overrides: Partial<ServiceDeployFact> = {}): ServiceDeployFact {
 
 test("composeDeclaresEnvFile detects a declaration without matching comments", () => {
     expect(composeDeclaresEnvFile("services:\n  app:\n    env_file: .env\n")).toBe(true);
+    expect(composeDeclaresEnvFile("services:\n  app: { env_file: .env, image: app }\n")).toBe(true);
     expect(composeDeclaresEnvFile("services:\n  app:\n    # env_file: .env\n    image: app\n")).toBe(false);
 });
 
