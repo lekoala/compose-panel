@@ -49,7 +49,7 @@ import { createActionRunner, type ActionRunner } from "./action-runner.ts";
 import { checkRolloutEligibility, parseRolloutDeclaration, parseRolloutInspect, type RolloutInspect } from "./rollout.ts";
 import { runRollout, type RolloutDependencies, type RolloutPreparation } from "./rollout-run.ts";
 import { runDigestDeploy } from "./digest-deploy-run.ts";
-import { canonicalImageId, isImageDigest, readEnvValue, resolveDigestDeployTarget } from "./digest-deploy.ts";
+import { canonicalImageId, composeDeclaresEnvFile, isImageDigest, readEnvValue, resolveDigestDeployTarget } from "./digest-deploy.ts";
 import { readDigestDeployState } from "./digest-deploy-state.ts";
 import { parseImageInspect, parseComposePs, summarizeServices } from "./compose-state.ts";
 import { actionArgv, buildCatalog, isActionName, parseToolboxSources, type ToolboxAction, type ToolboxSource } from "./toolbox.ts";
@@ -5152,6 +5152,9 @@ export function createApp(options: AppOptions): App {
         if (factsMap === null) {
             return { ok: false, reason: "Docker did not respond, so the digest deployment declaration could not be checked." };
         }
+        const compose = await readFileSafe(context.composeFile, config.maxEditBytes).catch(() => null);
+        if (!compose) return { ok: false, reason: "The Compose file cannot be read safely for digest deployment validation." };
+        const envFileUnsupported = composeDeclaresEnvFile(compose.source);
         const entries: DigestDeployEntry[] = [];
         const missingRequested = (reason: string): DigestDeployEntry => ({
             service: requested ?? "",
@@ -5194,7 +5197,10 @@ export function createApp(options: AppOptions): App {
             let reason: string | null = null;
             let runningImage: string | null = null;
             let runningImageId: string | null = null;
-            if (!context.envFile) {
+            if (envFileUnsupported) {
+                ready = false;
+                reason = "Compose env_file declarations cannot be proven safely by digest deployment.";
+            } else if (!context.envFile) {
                 ready = false;
                 reason = "This service needs a safe .env file holding its digest variable.";
             } else {

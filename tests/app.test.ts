@@ -5712,6 +5712,23 @@ describe("manual digest deployment (ADR 0065)", () => {
         }
     });
 
+    test("an env_file declaration is diagnosed without exposing an executable deployment form", async () => {
+        const { stacks, provider, inspector } = await fixture();
+        try {
+            await writeFile(
+                join(stacks, "demo", "compose.yaml"),
+                "services:\n  app:\n    image: example.invalid/repo@${APP_DIGEST}\n    env_file: .env\n",
+            );
+            const app = makeApp({}, undefined, provider, undefined, stacks, inspector);
+            const session = await login(app);
+            await authed(app, "/stacks/demo", session);
+            const html = await (await authed(app, "/stacks/demo/deploy-image?service=app", session)).text();
+            expect(html).not.toContain('action="/stacks/demo/deploy-image"');
+        } finally {
+            await rm(stacks, { recursive: true, force: true });
+        }
+    });
+
     test("the review page keeps showing the protected predecessor after a success", async () => {
         const { stacks, provider, inspector } = await fixture();
         try {
