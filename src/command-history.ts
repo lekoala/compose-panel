@@ -70,6 +70,13 @@ function validText(value: unknown, max = 128): value is string {
     return typeof value === "string" && value.length > 0 && value.length <= max && !hasControlCharacters(value);
 }
 
+function hasCommandControlCharacters(value: string): boolean {
+    return [...value].some((character) => {
+        const code = character.charCodeAt(0);
+        return (character !== "\t" && code < 32) || code === 127;
+    });
+}
+
 function validCommands(value: unknown): value is string[][] {
     if (!Array.isArray(value) || value.length === 0 || value.length > COMMAND_SEQUENCE_MAX_COMMANDS) return false;
     return value.every(
@@ -82,7 +89,7 @@ function validCommands(value: unknown): value is string[][] {
                     typeof part === "string" &&
                     part.length > 0 &&
                     part.length <= COMMAND_MAX_ARGUMENT_LENGTH &&
-                    !hasControlCharacters(part),
+                    !hasCommandControlCharacters(part),
             ) &&
             !argv[0]!.startsWith("-"),
     );

@@ -78,6 +78,11 @@ describe("command parser", () => {
         expect(parseCommandSequence(`echo ${"x".repeat(2048)}`).ok).toBe(false);
     });
 
+    test("preserves a quoted tab as ordinary argument content", () => {
+        const parsed = parseCommandSequence('printf "a\tb"');
+        expect(parsed).toEqual({ ok: true, commands: [["printf", "a\tb"]] });
+    });
+
     test("rejects empty quoted arguments, control characters and option-looking programs", () => {
         expect(parseCommandSequence('echo ""').ok).toBe(false);
         expect(parseCommandSequence("echo a\u0000b").ok).toBe(false);

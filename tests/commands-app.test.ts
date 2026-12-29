@@ -366,6 +366,17 @@ describe("service command routes", () => {
         expect(operation.output).toContain("Command 2/2");
     });
 
+    test("a remembered command may contain a tab inside a quoted argument", async () => {
+        const { app, execCalls, historyFile } = await harness({ execEnabled: true, historyEnabled: true });
+        const session = await login(app);
+        const csrf = await csrfOf(await getPage(app, session));
+        const response = await postCommand(app, session, csrf, 'printf "a\tb"', { remember: "1" });
+        expect(response.status).toBe(303);
+        await settle(app);
+        expect(execCalls).toEqual([{ id: ID, argv: ["printf", "a\tb"] }]);
+        expect(JSON.parse(await readFile(historyFile(), "utf8")).entries[0].commands).toEqual([["printf", "a\tb"]]);
+    });
+
     test("stops at the first failure and skips the remaining command", async () => {
         const { app, execCalls, setResults } = await harness({ execEnabled: true });
         setResults([ok, { ...ok, code: 7 }, ok]);

@@ -57,6 +57,15 @@ describe("command history", () => {
         expect(raw).not.toContain("stderr");
     });
 
+    test("persists a tab inside a command argument while rejecting other controls", async () => {
+        const dir = await freshDir("quoted-tab");
+        const store = createCommandHistoryStore({ root: dir });
+        const entry = await store.create({ stack: "demo", project: "demo", service: "app", commands: [["printf", "a\tb"]] });
+        expect(entry.commands).toEqual([["printf", "a\tb"]]);
+        expect(historyEntryText(entry)).toBe('printf "a\tb"');
+        await expect(store.create({ stack: "demo", project: "demo", service: "app", commands: [["printf", "a\nb"]] })).rejects.toThrow();
+    });
+
     test("keeps only the fixed newest retention window", async () => {
         const dir = await freshDir("retention");
         const store = createCommandHistoryStore({ root: dir, limit: 3 });
