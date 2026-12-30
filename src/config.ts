@@ -169,6 +169,17 @@ export interface AppConfig {
     toolboxMaxActions: number;
     /** Upper bound for a declared action timeout (the manifest value is clamped). */
     toolboxMaxTimeoutMs: number;
+    /**
+     * Explicitly opt-in advanced in-container command execution. Off by
+     * default; declared application actions do not depend on this escape hatch.
+     */
+    commandExecEnabled: boolean;
+    /** Separate opt-in persistence of remembered command sequences. */
+    commandHistoryEnabled: boolean;
+    /** Maximum duration of one non-interactive command in a sequence. */
+    commandPerCommandTimeoutMs: number;
+    /** Maximum duration of a whole command sequence, including discovery gaps. */
+    commandSequenceTimeoutMs: number;
 }
 
 type Env = Record<string, string | undefined>;
@@ -469,5 +480,9 @@ export function loadConfig(env: Env = process.env): AppConfig {
         toolboxMaxManifestBytes: parsePositiveInt(env, "COMPOSE_PANEL_TOOLBOX_MAX_MANIFEST_BYTES", 256 * 1024),
         toolboxMaxActions: parsePositiveInt(env, "COMPOSE_PANEL_TOOLBOX_MAX_ACTIONS", 50),
         toolboxMaxTimeoutMs: parsePositiveInt(env, "COMPOSE_PANEL_TOOLBOX_MAX_TIMEOUT_MS", 15 * 60 * 1000),
+        commandExecEnabled: parseBool(env, "COMPOSE_PANEL_COMMAND_EXEC_ENABLED", false),
+        commandHistoryEnabled: parseBool(env, "COMPOSE_PANEL_COMMAND_HISTORY_ENABLED", false),
+        commandPerCommandTimeoutMs: parsePositiveInt(env, "COMPOSE_PANEL_COMMAND_TIMEOUT_MS", 5 * 60 * 1000),
+        commandSequenceTimeoutMs: parsePositiveInt(env, "COMPOSE_PANEL_COMMAND_SEQUENCE_TIMEOUT_MS", 15 * 60 * 1000),
     };
 }

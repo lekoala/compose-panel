@@ -12,6 +12,28 @@
   service, environment files and deployment layout, and leaves a documented rollback
   point.
 
+### Advanced service commands and history
+
+- Added an explicitly opt-in service command escape hatch
+  (`COMPOSE_PANEL_COMMAND_EXEC_ENABLED=true`): one command argv per line in a
+  server-rendered textarea, parsed without host-shell semantics and executed
+  with fixed `docker exec` arguments in one verified running container. There
+  is no terminal, stdin/TTY, user or working-directory override, caller Docker
+  flag, shell interpolation or arbitrary host executable
+  ([ADR 0071](docs/adr/0071-service-command-sequences.md)).
+- Multi-line input executes sequentially under the existing per-stack lock,
+  always stopping at the first failed or unknown command. Each step is
+  observable as pending, running, succeeded, failed, unknown or skipped;
+  output remains live, escaped and bounded, and timeout or unconfirmed
+  termination is never reported as stopped or successful.
+- Added a separate opt-in remembered-command history
+  (`COMPOSE_PANEL_COMMAND_HISTORY_ENABLED=true`) under
+  `<stacksRoot>/.compose-panel/commands/`: at most 100 entries, owner-only
+  atomic writes, recall/edit/copy/delete/clear, interrupted entries shown as
+  unknown after restart, and no queue, replay or persisted output. Audit still
+  records only actor, target, command count and outcome, never arbitrary
+  arguments.
+
 ### Cross-stack image update inventory
 
 - Added a read-only **Updates** page listing eligible Compose service images

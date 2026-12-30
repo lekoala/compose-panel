@@ -322,3 +322,19 @@ footer a{color:inherit}
 .copy-toolbar{display:flex;justify-content:flex-end;margin-block:.35rem}
 .copy-button[hidden]{display:none}
 .clipboard-scratch{position:fixed;left:-9999px;top:0}
+
+/* Explicit service command escape hatch */
+.command-target code{overflow-wrap:anywhere}
+.command-form textarea{width:100%;min-height:10rem}
+.form .check{display:flex;flex-direction:row;align-items:flex-start;gap:.5rem;font-weight:400}
+.check input{margin-top:.2rem}
+.check .muted{font-weight:400}
+.history-list{display:flex;flex-direction:column;gap:.75rem;margin-block:1rem}
+.history-entry{padding:.75rem;border:1px solid var(--border);border-radius:.55rem}
+.history-head{display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;flex-wrap:wrap}
+.history-commands{max-height:12rem;margin-bottom:0}
+@media (max-width:40rem){
+  .history-head{display:block}
+  .history-head .row-actions{margin-top:.5rem}
+  .history-head .btn{min-height:2.5rem}
+}

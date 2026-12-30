@@ -50,8 +50,9 @@ describe("DockerContainerInspector", () => {
 
     test("inspects a validated container id with an explicit argument array", async () => {
         const { runner, calls } = recording();
-        await createContainerInspector({ runner }).inspect(ID);
+        await createContainerInspector({ runner }).inspect(ID, { timeoutMs: 1234 });
         expect(calls[0]!.args).toEqual(["container", "inspect", "--", ID]);
+        expect(calls[0]!.options?.timeoutMs).toBe(1234);
     });
 
     test("reads a bounded log snapshot, sanitizing the tail", async () => {

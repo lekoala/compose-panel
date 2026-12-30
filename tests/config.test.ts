@@ -257,3 +257,34 @@ describe("loadConfig instance name", () => {
         expect(() => loadConfig({ ...user, COMPOSE_PANEL_INSTANCE_NAME: "x".repeat(61) })).toThrow(/60 characters/);
     });
 });
+
+describe("loadConfig service command execution", () => {
+    const user = { ...base, COMPOSE_PANEL_ADMIN_USER: "lekoala" };
+
+    test("is disabled by default with bounded default deadlines", () => {
+        const config = loadConfig(user);
+        expect(config.commandExecEnabled).toBe(false);
+        expect(config.commandHistoryEnabled).toBe(false);
+        expect(config.commandPerCommandTimeoutMs).toBe(300_000);
+        expect(config.commandSequenceTimeoutMs).toBe(900_000);
+    });
+
+    test("parses the two explicit opt-ins and positive deadlines", () => {
+        const config = loadConfig({
+            ...user,
+            COMPOSE_PANEL_COMMAND_EXEC_ENABLED: "true",
+            COMPOSE_PANEL_COMMAND_HISTORY_ENABLED: "true",
+            COMPOSE_PANEL_COMMAND_TIMEOUT_MS: "1000",
+            COMPOSE_PANEL_COMMAND_SEQUENCE_TIMEOUT_MS: "5000",
+        });
+        expect(config.commandExecEnabled).toBe(true);
+        expect(config.commandHistoryEnabled).toBe(true);
+        expect(config.commandPerCommandTimeoutMs).toBe(1000);
+        expect(config.commandSequenceTimeoutMs).toBe(5000);
+    });
+
+    test("rejects non-positive command deadlines", () => {
+        expect(() => loadConfig({ ...user, COMPOSE_PANEL_COMMAND_TIMEOUT_MS: "0" })).toThrow();
+        expect(() => loadConfig({ ...user, COMPOSE_PANEL_COMMAND_SEQUENCE_TIMEOUT_MS: "-1" })).toThrow();
+    });
+});

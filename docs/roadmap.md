@@ -70,6 +70,11 @@ and [product.md](product.md#assumed-non-goals).
   3. **Zero-downtime composition.** Digest deployment currently recreates the
      service with downtime. Combining it with the rollout contract and a
      compatible proxy recipe remains separate work.
+- **Advanced command execution contexts.** ADR 0071 intentionally uses the
+  container's default user and working directory, one replica, one command per
+  line and no interactive input or multiline shell script. Relaxing any of
+  those boundaries needs separate proof and its own ADR; automatic retry,
+  scheduling and replay remain out of scope.
 - **Compose override files.** Stacks with `compose.override.yaml`, or several
   primary files, are refused today. Supporting them means editing and
   validating several files as one project (see ADR 0004).

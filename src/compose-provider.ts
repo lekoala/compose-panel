@@ -131,6 +131,7 @@ export interface ComposeProvider {
         cwd: string;
         service: string;
         envFile?: string;
+        timeoutMs?: number;
     }): Promise<string[] | null>;
     /**
      * Read-only: every container of one service, in any state (`ps -a -q`).
@@ -485,6 +486,7 @@ class DockerComposeProvider implements ComposeProvider {
         cwd: string;
         service: string;
         envFile?: string;
+        timeoutMs?: number;
     }): Promise<string[] | null> {
         if (!this.caps.operations.ps) return null;
         if (!isComposeServiceName(input.service)) return null;
@@ -493,7 +495,9 @@ class DockerComposeProvider implements ComposeProvider {
         // Compose cannot read one implicitly (COMPOSE_ENV_FILES or a local file).
         if (input.envFile) args.push("--env-file", input.envFile);
         args.push("-f", input.composeFile, "ps", "--status", "running", "-q", input.service);
-        const result = await this.runner(args, { cwd: input.cwd });
+        const options: { cwd: string; timeoutMs?: number } = { cwd: input.cwd };
+        if (input.timeoutMs !== undefined) options.timeoutMs = input.timeoutMs;
+        const result = await this.runner(args, options);
         if (result.code !== 0 || result.timedOut || result.truncated) return null;
         const ids = result.stdout
             .split("\n")
@@ -949,7 +953,7 @@ class DockerComposeProvider implements ComposeProvider {
         if (target.project) args.push("-p", target.project);
         if (target.envFile) args.push("--env-file", target.envFile);
         args.push("--project-directory", target.cwd, "-f", target.composeFile, "config", "--services");
-        const result = await this.runner(args, { cwd: target.cwd });
+        const result = await this.runner(args, { cwd: target.cwd, timeoutMs: target.timeoutMs, maxBytes: target.maxBytes });
         if (result.code !== 0 || result.timedOut || result.truncated) return null;
         const names = result.stdout
             .split("\n")

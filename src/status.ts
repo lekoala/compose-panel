@@ -151,6 +151,8 @@ export interface ProjectListCache {
 export interface ProjectContextTiming {
     /** Epoch millisecond deadline shared by every Docker read of this resolution. */
     deadlineMs?: number;
+    /** Maximum time for each individual Docker read inside this resolution. */
+    readTimeoutMs?: number;
     now?: () => number;
     /** Fail closed on remote OCI Compose resources instead of fetching them. */
     disableOciRemote?: boolean;
@@ -186,7 +188,9 @@ export async function resolveProjectContext(
     const remaining = (): number | undefined => (timing.deadlineMs === undefined ? undefined : timing.deadlineMs - now());
     const budget = (): { timeoutMs: number } | undefined => {
         const left = remaining();
-        return left === undefined ? undefined : { timeoutMs: Math.max(1, Math.floor(left)) };
+        const configured = timing.readTimeoutMs === undefined ? undefined : Math.max(1, Math.floor(timing.readTimeoutMs));
+        if (left === undefined) return configured === undefined ? undefined : { timeoutMs: configured };
+        return { timeoutMs: Math.max(1, Math.floor(Math.min(left, configured ?? left))) };
     };
     const expired = (): boolean => remaining() !== undefined && remaining()! <= 0;
     const readProjectList = async (): Promise<ComposeProject[] | null> => {

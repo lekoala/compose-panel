@@ -5,6 +5,7 @@ import { createNewSiteRoutes } from "./features/new-site/routes.ts";
 import { createAuditRoutes } from "./features/audit/routes.ts";
 import { createAccessRoutes } from "./features/access/routes.ts";
 import { createUpdatesRoutes } from "./features/updates/routes.ts";
+import { createCommandRoutes } from "./features/commands/routes.ts";
 import { otherContainersSection } from "./features/containers/views.ts";
 import {
     createStackPage,
@@ -29,6 +30,7 @@ import { serverLiveView, serverPage, type ServerImageReview, type ServerVolumeRe
 import type { NavSection, NavigationOptions, NoteKind } from "./html.ts";
 import { EMPTY, h, type SafeHtml } from "./framework/html.ts";
 import { SelfUpdater } from "./self-update.ts";
+import { createCommandHistoryStore } from "./command-history.ts";
 import { managedBy } from "./deployment.ts";
 import { createStack, StackCreationPartialError, type CreateStackRequest } from "./create-stack.ts";
 import { lstat, unlink } from "node:fs/promises";
@@ -534,14 +536,17 @@ export function createApp(options: AppOptions): App {
             void audit.record({
                 event: operation.source
                     ? "toolbox"
-                    : operation.action === "rollout"
-                      ? "rollout"
-                      : operation.action === "deploy" || operation.action === "digest-deploy" || operation.action === "baseline"
-                        ? "deploy"
-                        : operation.action === "backup" || operation.action === "restore"
-                          ? "backup"
-                          : "operation",
+                    : operation.action === "command"
+                      ? "command"
+                      : operation.action === "rollout"
+                        ? "rollout"
+                        : operation.action === "deploy" || operation.action === "digest-deploy" || operation.action === "baseline"
+                          ? "deploy"
+                          : operation.action === "backup" || operation.action === "restore"
+                            ? "backup"
+                            : "operation",
                 result: operation.status,
+                actor: operation.actor,
                 stack: operation.stack,
                 action: operation.action,
                 service: operation.service,
@@ -550,6 +555,9 @@ export function createApp(options: AppOptions): App {
                 detail:
                     [
                         operation.source ? `source ${operation.source}` : "",
+                        operation.commandCount !== undefined
+                            ? `${operation.commandCount} command${operation.commandCount === 1 ? "" : "s"}`
+                            : "",
                         operation.containerId ? `container ${operation.containerId}` : "",
                         operation.imageId ? `image ${operation.imageId}` : "",
                         operation.revision ? `revision ${operation.revision}` : "",
@@ -758,6 +766,34 @@ export function createApp(options: AppOptions): App {
         isSessionActive: (id) => sessions.isActive(id),
         isShuttingDown: () => shuttingDown,
         isSelfUpdatePending: () => aboutRoutes.isPending(),
+        actor: (request) => clientKey(request, config),
+        audit: recordAudit,
+    });
+
+    const commandHistory = createCommandHistoryStore({ root: stacksRoot });
+    const commandRoutes = createCommandRoutes({
+        stacksRoot,
+        provider,
+        inspector,
+        actionRunner,
+        operations,
+        history: commandHistory,
+        commandExecEnabled: config.commandExecEnabled,
+        commandHistoryEnabled: config.commandHistoryEnabled,
+        commandPerCommandTimeoutMs: config.commandPerCommandTimeoutMs,
+        commandSequenceTimeoutMs: config.commandSequenceTimeoutMs,
+        dockerTimeoutMs: config.dockerTimeoutMs,
+        dockerMaxBytes: config.dockerMaxBytes,
+        access,
+        instanceName: config.instanceName || undefined,
+        timezone: config.timeZone || undefined,
+        nav: (stack) => sidebarNav("stacks", stack),
+        guardedForm,
+        sessionEnded,
+        isSessionActive: (id) => sessions.isActive(id),
+        isShuttingDown: () => shuttingDown,
+        isSelfUpdatePending: () => aboutRoutes.isPending(),
+        refusePendingDeploy,
         actor: (request) => clientKey(request, config),
         audit: recordAudit,
     });
@@ -1501,6 +1537,7 @@ export function createApp(options: AppOptions): App {
             // A valid managed-site manifest keeps its own runtime lifecycle:
             // never offer the ordinary digest-deployment action there.
             siteCard?.manifest ? {} : status.digestDeploy,
+            config.commandExecEnabled,
         )}${databaseExplorerSection(
             stack.source,
             // Only a generated site reads the link from its manifest; an
@@ -5847,6 +5884,43 @@ export function createApp(options: AppOptions): App {
                 return routeError(error, session.csrf, safeName(toolboxMatch[1]!));
             }
         }
+        const commandExecuteMatch = /^\/stacks\/([^/]+)\/commands\/([^/]+)\/execute$/.exec(url.pathname);
+        if (commandExecuteMatch) {
+            if (method !== "POST") return methodNotAllowed("POST");
+            try {
+                return await commandRoutes.execute(
+                    request,
+                    session,
+                    decodeName(commandExecuteMatch[1]!),
+                    decodeName(commandExecuteMatch[2]!),
+                );
+            } catch (error) {
+                return routeError(error, session.csrf, safeName(commandExecuteMatch[1]!));
+            }
+        }
+        const commandDeleteMatch = /^\/stacks\/([^/]+)\/commands\/([^/]+)\/history\/delete$/.exec(url.pathname);
+        if (commandDeleteMatch) {
+            if (method !== "POST") return methodNotAllowed("POST");
+            try {
+                return await commandRoutes.deleteEntry(
+                    request,
+                    session,
+                    decodeName(commandDeleteMatch[1]!),
+                    decodeName(commandDeleteMatch[2]!),
+                );
+            } catch (error) {
+                return routeError(error, session.csrf, safeName(commandDeleteMatch[1]!));
+            }
+        }
+        const commandClearMatch = /^\/stacks\/([^/]+)\/commands\/([^/]+)\/history\/clear$/.exec(url.pathname);
+        if (commandClearMatch) {
+            if (method !== "POST") return methodNotAllowed("POST");
+            try {
+                return await commandRoutes.clear(request, session, decodeName(commandClearMatch[1]!), decodeName(commandClearMatch[2]!));
+            } catch (error) {
+                return routeError(error, session.csrf, safeName(commandClearMatch[1]!));
+            }
+        }
         const caddyAttachMatch = /^\/stacks\/([^/]+)\/domains\/attach$/.exec(url.pathname);
         if (caddyAttachMatch) {
             if (method !== "POST") return methodNotAllowed("POST");
@@ -5965,6 +6039,19 @@ export function createApp(options: AppOptions): App {
             if (logSnapshotMatch) {
                 const response = await handleLogsSnapshot(decodeName(logSnapshotMatch[1]!), session.id, url.searchParams);
                 return method === "HEAD" ? withoutBody(response) : response;
+            }
+            const commandMatch = /^\/stacks\/([^/]+)\/commands\/([^/]+)$/.exec(url.pathname);
+            if (commandMatch) {
+                try {
+                    return await commandRoutes.render(
+                        session,
+                        decodeName(commandMatch[1]!),
+                        decodeName(commandMatch[2]!),
+                        url.searchParams,
+                    );
+                } catch (error) {
+                    return routeError(error, session.csrf, safeName(commandMatch[1]!));
+                }
             }
             if (toolboxMatch) return await renderToolbox(decodeName(toolboxMatch[1]!), session.csrf);
             if (digestDeployMatch) {

@@ -24,6 +24,7 @@ Every stack stays a normal Compose directory that `docker compose` can run on it
 - **Follows logs** live (`docker compose logs --follow`), for the whole stack or one service, with a choice of line counts.
 - **Shows deployed versions** per container from OCI image labels, with full repository digests and image IDs. Optional `stack.*` labels declare environment, branch, version, commit and build/application links and an informational deployment owner separately ([metadata convention](docs/operations.md#deployment-metadata)).
 - **Runs application actions** from a dedicated **App actions** page: a stack declares, through an `x-compose-panel` Compose extension, the services whose Composer/npm/Bun scripts, or fixed commands for images without a package manager, are exposed from each project's own manifest. One action at a time under the per-stack lock, a fixed non-interactive command, live bounded output, one running container per service, and no free arguments ([ADR 0026](docs/adr/0026-application-toolbox.md), [ADR 0036](docs/adr/0036-exec-runner.md)).
+- **Runs advanced service commands** only when explicitly enabled: one verified running container, one non-interactive argv per line, sequential execution that stops at the first failed or unknown command, live bounded output, optional bounded remembered commands, and no terminal, stdin/TTY, host shell or automatic replay ([ADR 0071](docs/adr/0071-service-command-sequences.md)).
 - **Attaches domains through Caddy** (optional, off by default): from the stack page, route a public domain to a service port published on `127.0.0.1`, then detach it. A small host helper writes only its own per-domain files, never your main `Caddyfile`, refuses a domain already routed elsewhere, validates before reloading and rolls back a failed reload. DNS and HTTPS are left for you to check. Host setup is one command: `sudo bash scripts/setup-caddy.sh --check`, then `--install` ([ADR 0030](docs/adr/0030-optional-caddy-sites.md), [setup](docs/deployment.md#optional-caddy-site-management)).
 - **Starts from a reviewed recipe when you need one**: **New stack** offers a curated, version-pinned prefill for a complementary hosting service - LibreDB Studio first, so a stack's database can be browsed from the browser. It fills the existing form only: no secret is generated, no port is allocated, and the stack is ordinary once created ([ADR 0058](docs/adr/0058-curated-compose-recipes.md)). The explorer link itself stays declarative and the panel never contacts the explorer or holds a credential ([ADR 0027](docs/adr/0027-external-database-explorer-links.md), [LibreDB example](docs/integrations/libredb.md)).
 
@@ -53,7 +54,7 @@ These act on the same facts for a hand-written stack and for a managed site.
 
 **Works on a phone**, in light or dark mode, with server-rendered pages and a few lines of plain JavaScript.
 
-It deliberately has no terminal, no file browser, no arbitrary Docker command, no database engine or SQL client of its own and no multi-user support. It is not a general Docker-management or Linux-administration panel: Podman, host maintenance, CVE scanning and automatic update policies are explicitly not planned ([ADR 0056](docs/adr/0056-compose-first-web-hosting.md)). Stacks that use Compose override files are refused rather than half-managed.
+It deliberately has no interactive terminal, no file browser, no generic arbitrary Docker command, no database engine or SQL client of its own and no multi-user support. The opt-in service command escape hatch is deliberately narrower than those: one verified in-container argv at a time, never a shell or terminal ([ADR 0071](docs/adr/0071-service-command-sequences.md)). It is not a general Docker-management or Linux-administration panel: Podman, host maintenance, CVE scanning and automatic update policies are explicitly not planned ([ADR 0056](docs/adr/0056-compose-first-web-hosting.md)). Stacks that use Compose override files are refused rather than half-managed.
 
 ## Security in short
 
@@ -123,7 +124,7 @@ bun install
 bun run preview          # http://127.0.0.1:5081, sign in as admin / preview
 ```
 
-The preview runs the real panel on demo stacks (in `.preview/`, git-ignored) with a **simulated** Docker: listing, stack creation, editing and validation, actions with live output, logs and the activity log all work, and no Docker command ever runs. **New stack** writes only demo files; validation is simulated. `bun run preview --reset` recreates the demo stacks.
+The preview runs the real panel on demo stacks (in `.preview/`, git-ignored) with a **simulated** Docker: listing, stack creation, editing and validation, actions with live output, command sequences and history, logs and the activity log all work, and no Docker command ever runs. **New stack** writes only demo files; validation is simulated. `bun run preview --reset` recreates the demo stacks.
 
 To run it against your own stacks and the real Docker CLI, you need Bun 1.5.0+, a stacks directory, and optionally the Docker CLI with Compose v2 (the **Check** button also needs the Buildx plugin). Without Docker, stacks are simply listed as `unknown`.
 

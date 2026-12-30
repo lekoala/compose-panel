@@ -78,10 +78,10 @@ only a copyable example. See
 The shared page chrome (document layout, sidebar, notes, login and message
 pages, server badges and `htmlResponse`) stays in `src/html.ts`; every feature
 view lives in `src/features/<feature>/views.ts` (`server`, `containers`,
-`about`, `new-site`, `stacks`, `toolbox`, `rollout`, `audit` and `access`).
+`about`, `new-site`, `stacks`, `toolbox`, `commands`, `rollout`, `audit` and `access`).
 Shared HTTP helpers and formatting live in `src/web/` (including the panel
 version label). Self-contained route groups have their own `routes.ts`
-(`containers`, `about`, `new-site`, `audit` and `access`); the remaining
+(`containers`, `about`, `new-site`, `commands`, `audit` and `access`); the remaining
 stack-scoped handlers stay in `src/app.ts`, where they share its locks, saves,
 sessions and in-memory operation state. The browser script is
 typed in `src/client/` and bundled unminified by `Bun.build` into the committed
@@ -258,7 +258,7 @@ next panel reads its exit code and output from Docker, and the panel persists
 nothing. See [ADR 0018](adr/0018-self-update.md).
 
 ## Audit log
-Auth and action events are written by `src/audit.ts` as append-only NDJSON files, one per day under `<stacksRoot>/.compose-panel/audit/` (overridable), with a bounded number of retained files, a per-file size cap and bounded tail reads. It is not a database and holds no in-memory history: the files on disk are the record (see [ADR 0009](adr/0009-audit-log-and-login-backoff.md)). The same module backs the read-only `/audit` page and the change that replaces per-client login lockout with a bounded delay and one attempt in progress per client, so a single source cannot lock the administrator out.
+Auth and action events are written by `src/audit.ts` as append-only NDJSON files, one per day under `<stacksRoot>/.compose-panel/audit/` (overridable), with a bounded number of retained files, a per-file size cap and bounded tail reads. It is not a database and holds no in-memory history: the files on disk are the record (see [ADR 0009](adr/0009-audit-log-and-login-backoff.md)). Opt-in remembered service commands are a separate convenience store under `.compose-panel/commands/`, never the audit record (see [ADR 0071](adr/0071-service-command-sequences.md)). The same module backs the read-only `/audit` page and the change that replaces per-client login lockout with a bounded delay and one attempt in progress per client, so a single source cannot lock the administrator out.
 
 ## Compose provider
 Deployment metadata uses the same provider: `stackMetadata` reads resolved
@@ -277,7 +277,10 @@ Four classes, without a generic framework:
 4. **Subscriptions**: `logs --follow`; stop the subprocess when the last reader has left. One subprocess per (stack, service, tail) selection, two selections per stack at most.
 
 A fifth class — declared, non-interactive application actions — runs a declared Composer/npm/Bun script inside a stack service ([ADR 0026](adr/0026-application-toolbox.md));
-see *Application actions* below.
+see *Application actions* below. A sixth, separately opt-in class runs ad-hoc
+non-interactive service command sequences in one pinned container with the same
+lock/output semantics ([ADR 0071](adr/0071-service-command-sequences.md)); see
+*Advanced service commands* below.
 
 ## Service rollout (opt-in)
 `src/rollout.ts` holds the pure declaration parser, the allow-listed eligibility
@@ -560,6 +563,35 @@ The catalog revision hashes the container id, the image id, the execution
 context and the referenced script definitions (including `pre*`/`post*` hooks),
 and does not guarantee the immutability of the executed code. See
 [ADR 0026](adr/0026-application-toolbox.md).
+
+
+## Advanced service commands
+`src/command-parser.ts` owns the small line-oriented argv grammar;
+`src/command-sequence.ts` owns ordered execution, first-failure stopping,
+per-step outcomes, the typed overall outcome and the sequence deadline; `src/command-history.ts` owns the
+bounded optional JSON store. The browser surface is in
+`src/features/commands/` and uses the ordinary operation view rather than a
+second operation manager or workflow engine ([ADR 0071](adr/0071-service-command-sequences.md)).
+
+Resolution uses the verified Compose project context, `config --services` and
+`compose ps --status running -q`: the service must have exactly one running
+container. The immutable container ID is inspected, revalidated under the
+per-stack lock and resolved again through Compose between commands. Those
+revalidation reads are capped by the configured Docker timeout and the remaining sequence deadline. `ActionRunner.exec()` runs
+`docker exec <id> <argv>` with no shell, no stdin/TTY, no user or working-dir
+override, bounded time and bounded output. The sequence always stops after a
+failed or unknown step and never retries, replays or switches containers. The
+operation manager consumes the runner's typed overall outcome directly and
+gives the terminal skipped-step/partial-progress/final-outcome block its own
+small bounded allowance beyond the retained process-output cap.
+
+When `COMPOSE_PANEL_COMMAND_HISTORY_ENABLED=true`, remembered entries are kept
+in `<stacksRoot>/.compose-panel/commands/history.json` with owner-only atomic
+writes, managed-path symlink refusal and a fixed retention of 100 entries within a 1 MiB serialized file.
+Entries contain structured argv, outcomes, timestamps, project/service identity
+and operation ID, never output or secrets-bearing environment. Recall fills the
+textarea only. Standard audit remains separate and records count/outcome rather
+than arguments.
 
 ## External database explorer link (declarative)
 A stack may declare an `x-compose-panel.database` extension (a `label` and a

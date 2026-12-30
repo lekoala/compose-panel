@@ -44,6 +44,8 @@ need it.
 | `COMPOSE_PANEL_TIMEZONE` | empty | IANA display zone for rendered times, for example `Europe/Brussels`. Empty uses each reader's browser zone. Stored timestamps stay UTC. |
 | `COMPOSE_PANEL_INSTANCE_NAME` | host name | Optional display name for this panel, shown in the browser tab title (`Stacks · <name> · Compose Panel`) so several open panels can be told apart. It defaults to the machine host name (the Docker host's name with the supported host-network deployment); set it to a shorter or friendlier name. At most 60 characters, no control characters. Presentation only: it never affects routing, access checks or Docker calls. |
 | `COMPOSE_PANEL_AUDIT_ENABLED` | `true` | Append-only NDJSON activity log. On by default; the panel does not need this variable unless the log must be disabled. |
+| `COMPOSE_PANEL_COMMAND_EXEC_ENABLED` | `false` | Explicitly enable ad-hoc non-interactive command sequences in verified running service containers. Powerful by design; see [ADR 0071](adr/0071-service-command-sequences.md). |
+| `COMPOSE_PANEL_COMMAND_HISTORY_ENABLED` | `false` | Separately allow remembered command sequences on disk. Entries store arguments in plain text, never output; do not use command arguments for secrets. |
 
 ## Integration settings
 
@@ -94,6 +96,8 @@ budgets; they are not feature switches, and no operator file needs them.
 | `COMPOSE_PANEL_TOOLBOX_MAX_MANIFEST_BYTES` | 256 KiB | Maximum application-action manifest. |
 | `COMPOSE_PANEL_TOOLBOX_MAX_ACTIONS` | `50` | Actions accepted from one manifest. |
 | `COMPOSE_PANEL_TOOLBOX_MAX_TIMEOUT_MS` | 15 min | Maximum declared action timeout. |
+| `COMPOSE_PANEL_COMMAND_TIMEOUT_MS` | 5 min | Maximum duration of one ad-hoc service command. |
+| `COMPOSE_PANEL_COMMAND_SEQUENCE_TIMEOUT_MS` | 15 min | Maximum duration of a whole ad-hoc command sequence. |
 
 ## Security relaxations
 

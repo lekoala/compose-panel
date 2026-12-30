@@ -53,7 +53,7 @@ mkdir "$LAB_DIR/app"
 rsync -a --exclude node_modules --exclude .git --exclude private "$SRC/" "$LAB_DIR/app/"
 cd "$LAB_DIR/app"
 "$BUN" install --frozen-lockfile >/dev/null
-# Run the two lab suites in separate, sequential processes: the toolbox test
+# Run the lab suites in separate, sequential processes: the toolbox test
 # pulls an image, and overlapping it with the lifecycle suite can slow the
 # latter's short-timeout Docker reads (a flaky "deployed" metadata read).
 if [ "$#" -gt 0 ]; then
@@ -61,5 +61,6 @@ if [ "$#" -gt 0 ]; then
 else
     COMPOSE_PANEL_TEST_DOCKER_LAB=1 COMPOSE_PANEL_LAB_SHARED="$LAB_SHARED" "$BUN" test tests/docker-lifecycle-linux.test.ts
     COMPOSE_PANEL_TEST_DOCKER_LAB=1 COMPOSE_PANEL_LAB_SHARED="$LAB_SHARED" "$BUN" test tests/toolbox-linux.test.ts
+    COMPOSE_PANEL_TEST_DOCKER_LAB=1 COMPOSE_PANEL_LAB_SHARED="$LAB_SHARED" "$BUN" test tests/commands-linux.test.ts
     COMPOSE_PANEL_TEST_DOCKER_LAB=1 COMPOSE_PANEL_LAB_SHARED="$LAB_SHARED" "$BUN" test tests/maintenance-linux.test.ts
 fi

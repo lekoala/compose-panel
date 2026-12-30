@@ -257,6 +257,23 @@ describe("DockerComposeProvider", () => {
         }
     });
 
+    test("service discovery reads pass their caller time and output budgets to the runner", async () => {
+        const calls: { args: string[]; options?: Parameters<DockerRunner>[1] }[] = [];
+        const provider = createComposeProvider({
+            runner: async (args, options) => {
+                calls.push({ args, options });
+                if (args.includes("config")) return { ...ok, stdout: "web\n" };
+                return { ...ok, stdout: `${"a".repeat(64)}\n` };
+            },
+        });
+        const base = { project: "demo", composeFile: "compose.yaml", cwd: "/opt/stacks/demo" };
+        await provider.listServices({ ...base, timeoutMs: 1234, maxBytes: 2048 });
+        await provider.runningContainerIds({ ...base, service: "web", timeoutMs: 987 });
+        expect(calls[0]!.options?.timeoutMs).toBe(1234);
+        expect(calls[0]!.options?.maxBytes).toBe(2048);
+        expect(calls[1]!.options?.timeoutMs).toBe(987);
+    });
+
     test("scopes up and restart to one service without touching dependents", async () => {
         const { runner, calls } = recording();
         const provider = createComposeProvider({ runner });

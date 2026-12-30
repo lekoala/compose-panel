@@ -16,7 +16,7 @@ export type ActionFileResult = { kind: "ok"; content: string } | { kind: "too-la
 
 export interface ActionExecTarget {
     id: string;
-    /** Fixed argv, built from the declared action; never user input. */
+    /** Fixed argv from a declared action, or a validated ad-hoc command argv; never shell text. */
     argv: string[];
     user?: string | null;
     workdir?: string | null;
@@ -29,8 +29,10 @@ export interface ActionExecTarget {
  * Boundary for the two lower-level Docker calls the application toolbox needs:
  * a bounded manifest read (`docker cp`) and a non-interactive action launch
  * (`docker exec`). Both use the fixed executable and an explicit argument
- * array, never a shell, and neither exposes a free command: `exec` only ever
- * receives an argv built from a declared action ([ADR 0026]).
+ * array, never a shell. `exec` receives either an argv built from a declared
+ * action ([ADR 0026]) or one explicitly validated ad-hoc command argv when the
+ * administrator enables the command escape hatch. It never receives unparsed
+ * textarea input or caller-controlled Docker flags.
  */
 export interface ActionRunner {
     readonly engine: string;

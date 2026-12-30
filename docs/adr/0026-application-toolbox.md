@@ -2,6 +2,8 @@
 
 Status: Accepted
 
+Amended by [ADR 0071](0071-service-command-sequences.md): declared application actions remain unchanged, while a separate explicit opt-in now permits bounded ad-hoc non-interactive commands in one verified service container.
+
 ## Context
 
 The panel manages the stack lifecycle today: create, edit, validate, deploy,

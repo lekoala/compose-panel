@@ -266,6 +266,10 @@ async function fixture(overrides: (root: string) => Partial<AppConfig> = () => (
         toolboxMaxManifestBytes: 262_144,
         toolboxMaxActions: 50,
         toolboxMaxTimeoutMs: 900_000,
+        commandExecEnabled: false,
+        commandHistoryEnabled: false,
+        commandPerCommandTimeoutMs: 300_000,
+        commandSequenceTimeoutMs: 900_000,
         ...overrides(root),
     };
     const app = createApp({

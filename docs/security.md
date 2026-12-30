@@ -59,7 +59,7 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
 - Backups hold old `.env` secrets. The newest `COMPOSE_PANEL_BACKUP_RETAIN` per file are kept and older ones deleted after each save; "Delete all backups" (`POST /stacks/<name>/backups/purge`) removes them at once. The purge requires session, allowed Origin and CSRF, holds the per-stack lock, and is recorded in the activity log. Only regular files with the exact backup name format are deleted, with `unlink` (never follows symlinks), after the same lstat checks as backup creation (ADR 0017).
 
 ## Operations (P4)
-- Mutating actions are a fixed allow-list (`up`, `pull`, `stop`, `start`, `restart`, `down`, `pull-up`); there is no generic "run command" endpoint and no user-supplied option.
+- Compose lifecycle mutations are a fixed allow-list (`up`, `pull`, `stop`, `start`, `restart`, `down`, `pull-up`); they accept no user-supplied Docker option. The separately opt-in service command escape hatch is bounded by ADR 0071 and documented below.
 - `up` and `restart` accept one optional service (`action=up&service=web`): the name must pass the service syntax check and belong exactly to `config --services` discovery (no implicit profile activation), otherwise `400`/`503`/`409` before any mutation runs. Scoped `restart` is `restart --no-deps -- <service>`; scoped `up` is `up -d --no-deps -- <service>` with normal `Up` semantics (Compose may pull or build). Scoped `up` never creates a stack; a `service` field on any other action is refused, never ignored. The service is kept in the operation view and the activity log.
 - "Update ready" uses two read-only calls with fixed arguments (`compose images`, `image inspect`); image references are validated and passed after `--`. Image labels are untrusted: only absolute http(s) URLs become links, all label text is HTML-escaped, and links open with `rel="noopener noreferrer"` ([ADR 0011](adr/0011-pull-and-update-ready.md)).
 - The remote image check (`POST /stacks/<name>/image-check`, ADR 0041) requires session, allowed Origin and CSRF, and is audited (`image-check`). It is read-only but adds one outbound capability: `docker buildx imagetools inspect --format '{{json .Manifest}}'` on an already validated reference, one check at a time for the whole panel, bounded by a 30-second budget and a capped output, parsed into a single digest. Raw registry output is never rendered or logged; a failure becomes one classified `unknown` reason. Registry credentials stay in the Docker CLI's own `DOCKER_CONFIG` (none is stored by the panel); Buildx state and its lock go to a writable `BUILDX_CONFIG`, which defaults to an ephemeral panel-owned directory and is never written into `DOCKER_CONFIG`. Any started mutation drops every stored verdict (the image store is shared by all stacks), a stale or in-flight result is discarded instead of published, and no image is downloaded.
@@ -546,11 +546,10 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
 
 ## Application toolbox (ADR 0026)
 
-- The panel may execute only **explicitly declared, non-interactive application
-  actions** inside a running stack service. There is still no arbitrary command
-  execution and no interactive terminal, and the generic "run command" endpoint
-  stays prohibited (see Operations above). The new capability is a closed,
-  declared set of actions.
+- The panel may execute **explicitly declared, non-interactive application
+  actions** inside a running stack service independently of the ad-hoc command
+  escape hatch. This capability remains a closed, declared set of actions and
+  is not changed by ADR 0071.
 - Actions come only from a project's manifest (`extra["compose-panel"]` in
   `composer.json`, `"compose-panel"` in `package.json`), intersected with its
   `scripts`; under the `exec` runner each action carries its own fixed `command`
@@ -588,6 +587,56 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
   executed, distinct from a failed run. The lock does not protect against
   external Docker writers, and the container is pinned so an action is never run
   on a container other than the one discovered.
+
+
+## Advanced service commands (ADR 0071)
+
+- The feature exists only with `COMPOSE_PANEL_COMMAND_EXEC_ENABLED=true`. When
+  the flag is absent or false, no control is rendered and every execution,
+  recall, deletion or clearing route is refused. Declared application actions
+  do not depend on this flag.
+- The administrator is already trusted, but container selection is not a
+  sandbox: an arbitrary command can mutate application data or use mounted
+  credentials. Enabling the feature is therefore an explicit operator decision,
+  not a migration default.
+- Every browser mutation requires an active session, allowed Origin, valid
+  CSRF token, bounded body, shutdown/self-update admission and a session
+  liveness re-check after asynchronous target discovery. The per-stack lock is
+  held for the whole sequence and managed-site admission runs under that lock.
+- The textarea is never passed to a host shell. Each non-empty line is parsed
+  into one argv with a small documented grammar. Unquoted redirection, pipes,
+  separators, substitution, variables, globbing and other ambiguous shell
+  syntax are validation errors; quoted metacharacters are ordinary argument
+  bytes. Count, line, argument and request-size limits apply.
+- The target service must belong to the effective Compose configuration and
+  have exactly one running container. The panel uses the immutable container ID
+  returned by Compose, verifies it with `container inspect`, revalidates the
+  same ID under the lock and between sequence steps, and never switches to a
+  replacement midway. Replicas and unreliable identity are refused.
+- Execution is fixed-executable `docker exec <id> <argv>` with no shell, no
+  stdin, no TTY, no `--privileged`, no user or working-directory override and
+  no caller-controlled Docker flag. Output and duration are bounded. Timeout
+  or unconfirmed termination is `unknown`; the in-container process is never
+  claimed stopped. The ephemeral live operation stream can contain full
+  arguments and printed output for the authenticated administrator; it is not
+  a secret boundary, so arguments must not contain secrets.
+- A sequence always stops at the first failed or unknown command. Pending,
+  running, succeeded, failed, unknown and skipped states are observable. There
+  is no retry, undo, scheduler, durable queue or automatic replay.
+- Remembered commands require the separate `COMPOSE_PANEL_COMMAND_HISTORY_ENABLED=true`.
+  The JSON file lives under `<stacksRoot>/.compose-panel/commands/`, is written
+  atomically with owner-only permissions, rejects symlinked or non-regular
+  managed paths and retains at most 100 entries within a 1 MiB serialized file. It stores structured command
+  arguments and outcomes, never stdout, stderr, environment, interpolated
+  configuration, registry credentials, sessions or CSRF tokens. The UI warns
+  that arguments are plain text and must not contain secrets.
+- Recall only fills the editor; execution always revalidates the current
+  target. Individual delete and clear-all are authenticated CSRF-protected
+  POSTs. A row still marked running after a restart is shown as interrupted or
+  unknown and is never replayed.
+- Standard audit records timestamp, actor, stack, service, command count and
+  outcome, never arbitrary command arguments or output, and it is produced
+  even when history is disabled. History deletion does not alter audit.
 
 ## External database explorer link (ADR 0027)
 - The panel builds an **external link** to a separately deployed explorer

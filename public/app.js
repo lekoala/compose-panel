@@ -180,6 +180,10 @@
         if (!button.hasAttribute("data-state-locked"))
           button.disabled = false;
       });
+      each("[data-op-input]", (input) => {
+        if (!input.hasAttribute("data-state-locked"))
+          input.disabled = false;
+      });
     }
   }
 

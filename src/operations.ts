@@ -12,8 +12,19 @@ export function isOperationAction(value: string): value is OperationAction {
 
 export type OperationStatus = "running" | "succeeded" | "failed" | "unknown" | "refused" | "intervention";
 
-/** A declared app action either produces a command result or is refused before running. */
-export type AppActionOutcome = CommandResult | { refused: string } | { intervention: string } | { unknown: string };
+export interface ClassifiedActionOutcome {
+    /** Terminal classification decided by the action itself, not re-derived from one command. */
+    status: "succeeded" | "failed" | "unknown";
+    /** Short terminal summary, appended if the action did not already stream it. */
+    message: string;
+    exitCode?: number | null;
+    timedOut?: boolean;
+    terminationUnconfirmed?: boolean;
+}
+
+/** A declared app action either produces a command result, a typed terminal classification, or is refused before running. */
+export type AppActionOutcome =
+    CommandResult | ClassifiedActionOutcome | { refused: string } | { intervention: string } | { unknown: string };
 
 export interface OperationView {
     id: string;
@@ -34,6 +45,10 @@ export interface OperationView {
     imageId?: string;
     /** Catalog revision revalidated under the lock, for the audit record. */
     revision?: string;
+    /** Authenticated administrator who started a command sequence, for its audit record. */
+    actor?: string;
+    /** Number of commands in an ad-hoc command sequence; arguments are never stored here. */
+    commandCount?: number;
     status: OperationStatus;
     startedAt: number;
     endedAt: number | null;
@@ -69,6 +84,20 @@ export interface OperationManagerOptions {
      * marker before the lock is acquired.
      */
     admit?: (stack: string, action: string) => Promise<string | null>;
+}
+
+export const OPERATION_TERMINAL_MAX_BYTES = 1024;
+
+function utf8Bytes(text: string): number {
+    return Buffer.byteLength(text, "utf8");
+}
+
+function sliceUtf8Head(text: string, maxBytes: number): string {
+    const bytes = Buffer.from(text, "utf8");
+    if (bytes.byteLength <= maxBytes) return text;
+    let end = maxBytes;
+    while (end > 0 && end < bytes.byteLength && (bytes[end]! & 0xc0) === 0x80) end -= 1;
+    return new TextDecoder().decode(bytes.subarray(0, end));
 }
 
 /**
@@ -129,6 +158,11 @@ export class OperationManager {
         return this.tasks.size;
     }
 
+    /** Live operation ids, used to distinguish a running history row from an interrupted one. */
+    activeOperationIds(): Set<string> {
+        return new Set([...this.last.values()].filter((operation) => operation.status === "running").map((operation) => operation.id));
+    }
+
     start(input: { stack: string; action: OperationAction; target: ComposeTarget }): OperationView {
         const { operation, release } = this.begin({
             stack: input.stack,
@@ -144,6 +178,39 @@ export class OperationManager {
             maxBytes: this.options.maxBytes,
         };
         const task = this.execute(operation, input.action, target, release);
+        this.tasks.add(task);
+        void task.finally(() => this.tasks.delete(task));
+        return operation;
+    }
+
+    /**
+     * Run one explicitly enabled ad-hoc command sequence. The caller's closure
+     * revalidates and pins the exact container under the same stack lock and
+     * conservative unknown semantics as a declared application action.
+     */
+    startCommand(input: {
+        stack: string;
+        service: string;
+        actor: string;
+        commandCount: number;
+        project?: string;
+        run: (context: {
+            onOutput: (chunk: string) => void;
+            record: (detail: { containerId?: string; imageId?: string; revision?: string }) => void;
+            /** Live ID of this in-memory operation; never a durable replay token. */
+            operationId: string;
+        }) => Promise<AppActionOutcome>;
+    }): OperationView {
+        const { operation, release } = this.begin({
+            stack: input.stack,
+            action: "command",
+            label: "Execute commands",
+            service: input.service,
+            project: input.project,
+        });
+        operation.actor = input.actor;
+        operation.commandCount = input.commandCount;
+        const task = this.executeApp(operation, input.run, release, input.project);
         this.tasks.add(task);
         void task.finally(() => this.tasks.delete(task));
         return operation;
@@ -552,6 +619,7 @@ export class OperationManager {
         run: (context: {
             onOutput: (chunk: string) => void;
             record: (detail: { containerId?: string; imageId?: string; revision?: string }) => void;
+            operationId: string;
         }) => Promise<AppActionOutcome>,
         release: () => void,
         project: string | undefined,
@@ -582,7 +650,7 @@ export class OperationManager {
                     return;
                 }
             }
-            const outcome = await run({ onOutput, record });
+            const outcome = await run({ onOutput, record, operationId: operation.id });
             if ("refused" in outcome) {
                 // Nothing ran: the locked revalidation found a changed declaration.
                 // Append while still "running" (no final notification yet), then set
@@ -608,6 +676,16 @@ export class OperationManager {
                 this.appendTerminalText(operation, outcome.unknown);
                 operation.status = "unknown";
                 operation.endedAt = Date.now();
+                this.emit(operation);
+                return;
+            }
+            if ("status" in outcome) {
+                this.appendTerminalText(operation, outcome.message);
+                operation.status = outcome.status;
+                operation.endedAt = Date.now();
+                operation.exitCode = outcome.exitCode ?? null;
+                operation.timedOut = outcome.timedOut === true;
+                hold = outcome.terminationUnconfirmed === true;
                 this.emit(operation);
                 return;
             }
@@ -664,7 +742,18 @@ export class OperationManager {
     }
 
     private appendTerminalText(operation: OperationView, message: string): void {
-        if (!operation.output.includes(message)) this.appendText(operation, message);
+        if (!message || operation.output.includes(message)) return;
+        const separator = operation.output && !operation.output.endsWith("\n") && !message.startsWith("\n") ? "\n" : "";
+        let terminal = `${separator}${message}`;
+        // Terminal facts are panel-authored status metadata, not captured process
+        // output. They receive their own small allowance beyond the process-output
+        // cap so verbose output cannot erase the reason or the unexecuted steps.
+        if (utf8Bytes(terminal) > OPERATION_TERMINAL_MAX_BYTES) {
+            terminal = sliceUtf8Head(terminal, OPERATION_TERMINAL_MAX_BYTES);
+            operation.truncated = true;
+        }
+        operation.output += terminal;
+        this.emit(operation);
     }
 
     private appendText(operation: OperationView, chunk: string): void {

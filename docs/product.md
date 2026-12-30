@@ -17,7 +17,8 @@ A trusted technical administrator. No multi-tenancy, no access for untrusted use
 - Follow progress via SSE and review the real state after an interruption.
 - View Compose logs, without an interactive console.
 - Show read-only Docker diagnostics: engine facts, per-container and per-stack CPU/memory, and Docker-managed disk usage, with no history and no host agent ([ADR 0015](adr/0015-readonly-engine-insights.md)).
-- Run a stack's declared, non-interactive application actions (Composer, npm or Bun scripts, or fixed commands) from a dedicated page, one at a time under the per-stack lock, with live bounded output and no arbitrary command ([ADR 0026](adr/0026-application-toolbox.md)).
+- Run a stack's declared, non-interactive application actions (Composer, npm or Bun scripts, or fixed commands) from a dedicated page, one at a time under the per-stack lock, with live bounded output ([ADR 0026](adr/0026-application-toolbox.md)).
+- When explicitly enabled, run ad-hoc non-interactive commands in one verified running service container, sequentially with per-step outcomes and an optional bounded remembered-command history; no terminal, interactive input, host shell or automatic replay ([ADR 0071](adr/0071-service-command-sequences.md)).
 - Run an opt-in rollout of one explicitly declared service: start a second instance, wait for it to become healthy, optionally drain the old one, then stop and remove only the old container, with conditional cleanup before drainage and an intervention after it ([ADR 0035](adr/0035-optional-service-rollout.md)).
 - Manually deploy one exact immutable image digest to one explicitly declared ordinary Compose service, with complete effective-configuration proof, a protected recovery image, byte-preserving `.env` promotion, single-service recreation and deployed/healthy verification; no zero-downtime or machine trigger is claimed ([ADR 0065](adr/0065-digest-deploy.md)).
 - Show non-loopback server interface addresses with copyable fields, and list host-maintained local image build recipes as copyable operator scripts without executing them ([ADR 0068](adr/0068-server-resources-and-image-build-recipes.md)).
@@ -37,7 +38,7 @@ ground.
 
 | Layer | Content | Status |
 | --- | --- | --- |
-| Compose applications | Stacks and services, raw configuration, logs and diagnostics, declared application actions, bounded rollout, optional Caddy domain attach | Core |
+| Compose applications | Stacks and services, raw configuration, logs and diagnostics, declared application actions, explicitly enabled service command sequences, bounded rollout, optional Caddy domain attach | Core |
 | Managed websites | PHP provisioning, Git releases, Composer preparation, deploy and rollback, existing database attachment, offsite backup and verified restore | Optional, opt-in per site (manifest) |
 | Shared maintenance | Image checks and the cross-stack update inventory; bounded grouped updates stay future work; read-only Docker diagnostics | Crosses both layers |
 
@@ -58,8 +59,12 @@ scheduler.
   with `.env` remaining the durable desired state and rollback remaining an
   explicit later deployment ([ADR 0065](adr/0065-digest-deploy.md)).
 - A declared, non-interactive application action toolbox built from each
-  project's own Composer/npm/Bun scripts, not a terminal and not generic
-  command execution ([ADR 0026](adr/0026-application-toolbox.md)).
+  project's own Composer/npm/Bun scripts or fixed manifest commands
+  ([ADR 0026](adr/0026-application-toolbox.md)).
+- A separate, explicitly enabled ad-hoc service command escape hatch: one
+  verified container, bounded non-interactive sequences, first-failure stop,
+  optional remembered commands and no terminal or replay
+  ([ADR 0071](adr/0071-service-command-sequences.md)).
 - A declarative external link to a database explorer: a URL built from trusted
   configuration, never a SQL client or a credential store
   ([ADR 0027](adr/0027-external-database-explorer-links.md)).
@@ -180,6 +185,9 @@ These are current gaps in implemented features, not product refusals.
   explicit Compose `platform`, provide zero-downtime, roll back automatically,
   or accept a CI/machine trigger yet. Rollback is a later explicit deployment
   of the protected verified digest ([ADR 0065](adr/0065-digest-deploy.md)).
+- Service command sequences do not support interactive input, multiline shell
+  scripts, replicas, a user or working-directory override, or automatic
+  continuation after an interruption ([ADR 0071](adr/0071-service-command-sequences.md)).
 - Docker image reclamation protects `compose-panel:rollback` and declared images
   and removes only explicitly selected Reclaimable IDs. The build-cache prune
   keeps Docker's one-week age floor, and there is no automatic retention or

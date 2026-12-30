@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { SPAWN_FAILURE, composeEnvironment, runCommand } from "../src/docker.ts";
+import { SPAWN_FAILURE, composeEnvironment, createDockerRunner, runCommand } from "../src/docker.ts";
 
 test("strips panel-only variables from the subprocess environment", () => {
     const env = composeEnvironment({
@@ -35,6 +35,16 @@ test("binary capture preserves arbitrary bytes without a text copy", async () =>
     expect(result.code).toBe(0);
     expect(result.stdout).toBe("");
     expect(result.stdoutBytes).toEqual(Buffer.from([0, 255, 128, 13, 10]));
+});
+
+test("undefined runner overrides keep the configured Docker limits", async () => {
+    const runner = createDockerRunner({ dockerPath: process.execPath, timeoutMs: 40, maxBytes: 100 });
+    const output = await runner(["-e", "process.stdout.write('x'.repeat(500))"], { maxBytes: undefined });
+    expect(output.truncated).toBe(true);
+    const started = Date.now();
+    const hung = await runner(["-e", "setInterval(() => {}, 1000)"], { timeoutMs: undefined });
+    expect(hung.timedOut).toBe(true);
+    expect(Date.now() - started).toBeLessThan(1000);
 });
 
 test("times out a hanging process", async () => {

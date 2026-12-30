@@ -65,6 +65,13 @@ function machineJson(body: Record<string, unknown>, status: number): Response {
     });
 }
 
+function finishedActionResult(outcome: AppActionOutcome): "refused" | "failed" | "succeeded" {
+    if ("refused" in outcome) return "refused";
+    if ("intervention" in outcome || "unknown" in outcome) return "failed";
+    if ("status" in outcome) return outcome.status === "succeeded" ? "succeeded" : "failed";
+    return outcome.code === 0 ? "succeeded" : "failed";
+}
+
 export function createManagedSiteMachineRoutes({
     audit,
     operations,
@@ -217,14 +224,6 @@ export function createManagedSiteMachineRoutes({
                     } catch {
                         return { refused: "The CI attempt record could not be written; nothing was run." };
                     }
-                    const decided = (outcome: AppActionOutcome): "refused" | "failed" | "succeeded" =>
-                        "refused" in outcome
-                            ? "refused"
-                            : "intervention" in outcome || "unknown" in outcome
-                              ? "failed"
-                              : outcome.code === 0
-                                ? "succeeded"
-                                : "failed";
                     let outcome: AppActionOutcome;
                     try {
                         outcome = await executeManagedSiteDeploy({
@@ -241,7 +240,7 @@ export function createManagedSiteMachineRoutes({
                         }).catch(() => {});
                         throw error;
                     }
-                    const result = decided(outcome);
+                    const result = finishedActionResult(outcome);
                     await writeManagedSiteCiState(currentDir, {
                         ...recorded,
                         lastAttempt: { at: body.timestamp, sha: body.sha, result },
@@ -419,14 +418,7 @@ export function createManagedSiteMachineRoutes({
                         );
                         throw error;
                     }
-                    const result: ManagedSiteBackupTriggerResult =
-                        "refused" in outcome
-                            ? "refused"
-                            : "intervention" in outcome || "unknown" in outcome
-                              ? "failed"
-                              : outcome.code === 0
-                                ? "succeeded"
-                                : "failed";
+                    const result: ManagedSiteBackupTriggerResult = finishedActionResult(outcome);
                     await recordBackupTriggerFact(
                         currentDir,
                         current.manifest.siteId,
