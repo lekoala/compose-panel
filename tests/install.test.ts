@@ -266,8 +266,8 @@ cmp -s "$1" <(render_env)
             expect(content).toContain(`COMPOSE_PANEL_ADMIN_PASSWORD_HASH='${hash}'`);
             expect(content.includes("COMPOSE_PANEL_PROXY_ORIGINS=")).toBe(Boolean(domain));
             expect(content).toContain("COMPOSE_PANEL_ALLOW_LOOPBACK=true");
-            expect(content).not.toContain("COMPOSE_PANEL_CADDY_ENABLED=");
-            expect(content).not.toContain("COMPOSE_PANEL_CADDY_SOCKET_PATH=");
+            expect(content).toContain("COMPOSE_PANEL_CADDY_ENABLED=true");
+            expect(content).toContain("COMPOSE_PANEL_CADDY_SOCKET_PATH=/run/compose-panel/caddy-helper.sock");
         }
     });
 

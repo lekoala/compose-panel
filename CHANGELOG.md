@@ -28,9 +28,9 @@
   socket is configured: `COMPOSE_PANEL_CADDY_SOCKET_PATH` enables the
   integration when `COMPOSE_PANEL_CADDY_ENABLED` is unset. Explicit `true`
   keeps the preview behavior without a socket, and explicit `false` is a hard
-  opt-out. The installer writes only the socket path for a helper-enabled
-  current deployment, while preserving the explicit enable flag required when
-  installing a pre-0.10.0 panel image.
+  opt-out. Installation scripts still generate explicit
+  `COMPOSE_PANEL_CADDY_ENABLED=true` beside the socket path: redundant on this
+  version, but compatible with pre-0.10.0 images and rollbacks.
 
 ### Advanced service commands and history
 

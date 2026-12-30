@@ -25,10 +25,10 @@
 #   4. `import /etc/caddy/compose-panel.d/*.caddy` appended to the Caddyfile
 #      (backup first, `caddy validate`, then `systemctl reload caddy`; the
 #      backup is restored if either fails).
-#   5. COMPOSE_PANEL_CADDY_SOCKET_PATH set in deploy/compose-panel.env
-#      (backup first), plus the explicit enable flag required by panel versions
-#      before 0.10.0. On current versions the socket path enables the integration
-#      unless the operator explicitly disabled it.
+#   5. COMPOSE_PANEL_CADDY_ENABLED and COMPOSE_PANEL_CADDY_SOCKET_PATH set in
+#      deploy/compose-panel.env (backup first). The explicit flag is redundant
+#      on current panels but keeps generated configuration compatible with
+#      pre-0.10.0 images; an explicit false remains an operator opt-out.
 #   6. The panel recreated, then checked: healthy, socket mounted, helper
 #      answering from inside the container. A panel that does not come back
 #      healthy gets its previous compose-panel.env back and is recreated again.
@@ -107,27 +107,31 @@ append_caddy_import() {
     printf '\n# Compose Panel managed sites (ADR 0030). Added by scripts/setup-caddy.sh.\nimport %s/*.caddy\n' "$dir" >> "$file"
 }
 
+trim_env_scalar() {
+    sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+}
+
 # Value of KEY in an env file (last assignment wins), or nothing when unset.
-# Commented lines are ignored. Match Compose's useful subset for inline
-# comments: an unquoted # preceded by whitespace starts a comment, while a #
-# inside single or double quotes remains part of the value.
+# The keys consumed here hold simple scalars. Match Compose's useful subset:
+# surrounding quotes are removed, an unquoted value ends at whitespace, and a
+# quoted value may contain spaces or #. Boolean callers trim whitespace because
+# the application parser does the same before validating true/false.
 parse_env_scalar() {
-    local raw="$1" out="" quote="" c prev=""
-    local i
-    for ((i = 0; i < ${#raw}; i++)); do
-        c="${raw:i:1}"
-        if [ -n "$quote" ]; then
-            if [ "$c" = "$quote" ]; then quote=""; else out+="$c"; fi
-        elif { [ "$c" = "'" ] || [ "$c" = '"' ]; } && [ -z "$out" ]; then
-            quote="$c"
-        elif [ "$c" = "#" ] && { [ "$i" -eq 0 ] || [ "$prev" = " " ] || [ "$prev" = $'\t' ]; }; then
-            break
-        else
-            out+="$c"
-        fi
-        prev="$c"
-    done
-    printf '%s' "$out" | sed 's/[[:space:]]*$//'
+    local raw="$1" value="" rest="" squote="'" dquote='"'
+    raw="$(printf '%s' "$raw" | trim_env_scalar)"
+    case "${raw:0:1}" in
+        "'")
+            rest="${raw:1}"
+            value="${rest%%"$squote"*}"
+            ;;
+        '"')
+            rest="${raw:1}"
+            value="${rest%%"$dquote"*}"
+            ;;
+        '#') value="" ;;
+        *) read -r value _ <<< "$raw" ;;
+    esac
+    printf '%s' "$value" | trim_env_scalar
 }
 
 env_value() {
@@ -137,29 +141,6 @@ env_value() {
     [ -n "$raw" ] || return 0
     parse_env_scalar "$raw"
 }
-
-# Numeric semver comparison for the installer compatibility boundary. Values
-# outside X.Y.Z are treated as older: a local/dev build cannot prove that it
-# supports socket-derived Caddy availability.
-version_at_least() {
-    local version="$1" minimum="$2" IFS=.
-    local v1 v2 v3 m1 m2 m3
-    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$minimum" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
-    read -r v1 v2 v3 <<< "$version"
-    read -r m1 m2 m3 <<< "$minimum"
-    (( 10#$v1 > 10#$m1 )) && return 0
-    (( 10#$v1 < 10#$m1 )) && return 1
-    (( 10#$v2 > 10#$m2 )) && return 0
-    (( 10#$v2 < 10#$m2 )) && return 1
-    (( 10#$v3 >= 10#$m3 ))
-}
-
-# Socket-derived Caddy availability starts with 0.10.0. Older panel images
-# still require the explicit enable flag when the socket path is present.
-version_supports_socket_derived_caddy() {
-    version_at_least "$1" 0.10.0
-}
-
 
 # True when the operator explicitly disabled Caddy management. setup-caddy
 # must not install a helper that the panel then ignores; removing the opt-out
@@ -388,7 +369,7 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 COMPOSE_PANEL_CADDY_LOCK_LIB=1 CADDY_MANAGED_DIR="$MANAGED_DIR" source "$REPO/deploy/caddy/with-caddy-lock.sh"
 COMPOSE_FILE="$REPO/deploy/compose.yaml"
 ENV_FILE="$REPO/deploy/compose-panel.env"
-ENV_PAIRS=("COMPOSE_PANEL_CADDY_SOCKET_PATH=$SOCKET_PATH")
+ENV_PAIRS=("COMPOSE_PANEL_CADDY_ENABLED=true" "COMPOSE_PANEL_CADDY_SOCKET_PATH=$SOCKET_PATH")
 
 MODE=""
 ASSUME_YES=0
@@ -503,10 +484,6 @@ if docker inspect "$CONTAINER" >/dev/null 2>&1; then
     fi
     panel_port="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER" | sed -n 's/^PORT=//p' | tail -n 1)"
     panel_port="${panel_port:-5081}"
-    panel_image_version="$(timeout --kill-after=5 15 docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$panel_image_ref" 2>/dev/null || true)"
-    if ! version_supports_socket_derived_caddy "$panel_image_version"; then
-        ENV_PAIRS=("COMPOSE_PANEL_CADDY_ENABLED=true" "${ENV_PAIRS[@]}")
-    fi
     ok "container $CONTAINER ($(docker inspect -f '{{.Config.Image}}' "$CONTAINER"))"
 else
     bad "Container $CONTAINER not found: deploy the panel first (docs/deployment.md)."

@@ -106,9 +106,9 @@ export interface AppConfig {
     caddyEnabled: boolean;
     /**
      * Unix socket of the privileged Caddy helper, mounted into the panel
-     * container (ADR 0030, PR2). Null means attach/detach are unavailable and
-     * the Domains section stays a preview. A socket without the flag above is
-     * refused at startup as a misconfiguration.
+     * container (ADR 0030). Null means attach/detach are unavailable. With no
+     * explicit flag, a configured socket also makes the integration available;
+     * explicit true can still preview without it and explicit false opts out.
      */
     caddySocketPath: string | null;
     /**

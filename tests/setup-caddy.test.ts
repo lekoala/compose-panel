@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const SCRIPT = fileURLToPath(new URL("../scripts/setup-caddy.sh", import.meta.url));
 const MANAGED = "/etc/caddy/compose-panel.d";
-const PAIRS = ["COMPOSE_PANEL_CADDY_SOCKET_PATH=/run/compose-panel/caddy-helper.sock"];
+const PAIRS = ["COMPOSE_PANEL_CADDY_ENABLED=true", "COMPOSE_PANEL_CADDY_SOCKET_PATH=/run/compose-panel/caddy-helper.sock"];
 
 async function lib(command: string, ...args: string[]): Promise<{ code: number; stdout: string }> {
     return shell(`${command} "$@"`, ...args);
@@ -101,10 +101,10 @@ describe.skipIf(process.platform !== "linux")("setup-caddy.sh file steps", () =>
     test("env settings already set, quoted or commented, are read like Compose does", async () => {
         await writeFile(
             envFile,
-            `# COMPOSE_PANEL_CADDY_SOCKET_PATH=/elsewhere.sock\nCOMPOSE_PANEL_CADDY_SOCKET_PATH='/run/compose-panel/caddy-helper.sock'\n`,
+            `# COMPOSE_PANEL_CADDY_SOCKET_PATH=/elsewhere.sock\nCOMPOSE_PANEL_CADDY_ENABLED='true'\nCOMPOSE_PANEL_CADDY_SOCKET_PATH='/run/compose-panel/caddy-helper.sock'\n`,
         );
         expect((await lib("env_state", envFile, ...PAIRS)).stdout).toBe("ok");
-        // An unrelated feature flag does not need to be rewritten or duplicated.
+        // An exact existing feature flag is reused rather than rewritten or duplicated.
         await writeFile(envFile, "COMPOSE_PANEL_CADDY_ENABLED=true\n");
         await lib("ensure_env", envFile, ...PAIRS);
         const content = await readFile(envFile, "utf8");
@@ -124,17 +124,18 @@ describe.skipIf(process.platform !== "linux")("setup-caddy.sh file steps", () =>
         }
     });
 
-    test("only panel versions before 0.10.0 need the compatibility enable flag", async () => {
-        for (const version of ["0.9.0", "0.9.10", "dev", ""]) {
-            expect((await lib("version_supports_socket_derived_caddy", version)).code).not.toBe(0);
-        }
-        for (const version of ["0.10.0", "0.10.1", "0.11.0", "1.0.0"]) {
-            expect((await lib("version_supports_socket_derived_caddy", version)).code).toBe(0);
-        }
-    });
-
     test("an explicit Caddy opt-out is detected without treating it as a socket conflict", async () => {
-        for (const value of ["false", "FALSE", "'no'", '"off"', "0", "false # keep disabled", '"off" # keep disabled']) {
+        for (const value of [
+            "false",
+            "FALSE",
+            "'no'",
+            '"off"',
+            "0",
+            "false # keep disabled",
+            '"off" # keep disabled',
+            "' false '",
+            '" false "',
+        ]) {
             await writeFile(envFile, `COMPOSE_PANEL_CADDY_ENABLED=${value}\n`);
             expect((await lib("caddy_explicitly_disabled", envFile)).code).toBe(0);
         }
