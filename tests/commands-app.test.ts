@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createApp, type App } from "../src/app.ts";
+import { OPERATION_TERMINAL_MAX_BYTES } from "../src/operations.ts";
 import type { AppConfig } from "../src/config.ts";
 import type { CommandResult, DockerRunner } from "../src/docker.ts";
 import type { ComposeCapabilities, ComposeProvider, ComposeTarget } from "../src/compose-provider.ts";
@@ -417,7 +418,7 @@ describe("service command routes", () => {
     });
 
     test("keeps the failed sequence outcome and skipped step visible within a small output cap", async () => {
-        const { app, setResults } = await harness({ execEnabled: true, dockerMaxBytes: 180 });
+        const { app, setResults } = await harness({ execEnabled: true, dockerMaxBytes: 64 });
         setResults([{ code: 1, stdout: "", stderr: "", timedOut: false, truncated: false }]);
         const session = await login(app);
         const csrf = await csrfOf(await getPage(app, session));
@@ -427,7 +428,7 @@ describe("service command routes", () => {
         expect(operation.status).toBe("failed");
         expect(operation.output).toContain("Command 2/2 skipped");
         expect(operation.output).toContain("The sequence stopped at the first failed command.");
-        expect(Buffer.byteLength(operation.output, "utf8")).toBeLessThanOrEqual(180);
+        expect(Buffer.byteLength(operation.output, "utf8")).toBeLessThanOrEqual(64 + OPERATION_TERMINAL_MAX_BYTES);
     });
 
     test("rejects several running replicas as ambiguous", async () => {

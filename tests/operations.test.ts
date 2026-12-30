@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { OperationManager, OperationsDisabledError, isOperationAction } from "../src/operations.ts";
+import { OPERATION_TERMINAL_MAX_BYTES, OperationManager, OperationsDisabledError, isOperationAction } from "../src/operations.ts";
 import { StackBusyError, StackLocks } from "../src/locks.ts";
 import type { ComposeCapabilities, ComposeProvider, ComposeTarget } from "../src/compose-provider.ts";
 import type { CommandResult } from "../src/docker.ts";
@@ -462,7 +462,7 @@ test("startApp does not duplicate a streamed terminal intervention or unknown su
 });
 
 test("startApp reserves terminal summaries when verbose output was already truncated", async () => {
-    const manager = new OperationManager(new StackLocks(), fakeProvider(), { timeoutMs: 1000, maxBytes: 100 });
+    const manager = new OperationManager(new StackLocks(), fakeProvider(), { timeoutMs: 1000, maxBytes: 20 });
     const run = async ({ onOutput }: { onOutput: (chunk: string) => void }) => {
         onOutput("x".repeat(200));
         return { unknown: "terminal outcome unknown" };
@@ -473,7 +473,9 @@ test("startApp reserves terminal summaries when verbose output was already trunc
     expect(operation.status).toBe("unknown");
     expect(operation.truncated).toBe(true);
     expect(operation.output).toContain("terminal outcome unknown");
-    expect(Buffer.byteLength(operation.output, "utf8")).toBeLessThanOrEqual(100);
+    const terminalBytes = Buffer.byteLength("\nterminal outcome unknown", "utf8");
+    expect(Buffer.byteLength(operation.output, "utf8")).toBeLessThanOrEqual(20 + terminalBytes);
+    expect(Buffer.byteLength(operation.output, "utf8")).toBeLessThanOrEqual(20 + OPERATION_TERMINAL_MAX_BYTES);
 });
 
 test("startApp still appends a terminal summary that was not streamed", async () => {

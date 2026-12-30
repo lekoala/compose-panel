@@ -86,6 +86,8 @@ export interface OperationManagerOptions {
     admit?: (stack: string, action: string) => Promise<string | null>;
 }
 
+export const OPERATION_TERMINAL_MAX_BYTES = 1024;
+
 function utf8Bytes(text: string): number {
     return Buffer.byteLength(text, "utf8");
 }
@@ -743,19 +745,14 @@ export class OperationManager {
         if (!message || operation.output.includes(message)) return;
         const separator = operation.output && !operation.output.endsWith("\n") && !message.startsWith("\n") ? "\n" : "";
         let terminal = `${separator}${message}`;
-        const maxBytes = this.options.maxBytes;
-        if (utf8Bytes(terminal) > maxBytes) terminal = sliceUtf8Head(terminal, maxBytes);
-        const terminalBytes = utf8Bytes(terminal);
-        const outputBytes = utf8Bytes(operation.output);
-        if (!operation.truncated && outputBytes + terminalBytes <= maxBytes) {
-            operation.output += terminal;
-        } else {
-            // Terminal facts are more important than the tail of verbose output.
-            // Replace just enough earlier output to keep them visible instead of
-            // dropping them once the ordinary append path has marked truncation.
-            operation.output = `${sliceUtf8Head(operation.output, Math.max(0, maxBytes - terminalBytes))}${terminal}`;
+        // Terminal facts are panel-authored status metadata, not captured process
+        // output. They receive their own small allowance beyond the process-output
+        // cap so verbose output cannot erase the reason or the unexecuted steps.
+        if (utf8Bytes(terminal) > OPERATION_TERMINAL_MAX_BYTES) {
+            terminal = sliceUtf8Head(terminal, OPERATION_TERMINAL_MAX_BYTES);
             operation.truncated = true;
         }
+        operation.output += terminal;
         this.emit(operation);
     }
 

@@ -582,8 +582,8 @@ revalidation reads are capped by the configured Docker timeout and the remaining
 override, bounded time and bounded output. The sequence always stops after a
 failed or unknown step and never retries, replays or switches containers. The
 operation manager consumes the runner's typed overall outcome directly and
-reserves room for the terminal skipped-step/partial-progress/final-outcome
-block when verbose output reaches the retained-output cap.
+gives the terminal skipped-step/partial-progress/final-outcome block its own
+small bounded allowance beyond the retained process-output cap.
 
 When `COMPOSE_PANEL_COMMAND_HISTORY_ENABLED=true`, remembered entries are kept
 in `<stacksRoot>/.compose-panel/commands/history.json` with owner-only atomic
