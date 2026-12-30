@@ -113,9 +113,10 @@ trim_env_scalar() {
 
 # Value of KEY in an env file (last assignment wins), or nothing when unset.
 # The keys consumed here hold simple scalars. Match Compose's useful subset:
-# surrounding quotes are removed, an unquoted value ends at whitespace, and a
-# quoted value may contain spaces or #. Boolean callers trim whitespace because
-# the application parser does the same before validating true/false.
+# surrounding quotes are removed, whitespace followed by # starts a comment in
+# an unquoted value, and a quoted value may contain spaces or #. Boolean callers
+# trim whitespace because the application parser does the same before validating
+# true/false.
 parse_env_scalar() {
     local raw="$1" value="" rest="" squote="'" dquote='"'
     raw="$(printf '%s' "$raw" | trim_env_scalar)"
@@ -129,7 +130,7 @@ parse_env_scalar() {
             value="${rest%%"$dquote"*}"
             ;;
         '#') value="" ;;
-        *) read -r value _ <<< "$raw" ;;
+        *) value="$(printf '%s' "$raw" | sed 's/[[:space:]][#].*$//' | trim_env_scalar)" ;;
     esac
     printf '%s' "$value" | trim_env_scalar
 }

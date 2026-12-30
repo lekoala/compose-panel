@@ -148,6 +148,14 @@ describe.skipIf(process.platform !== "linux")("setup-caddy.sh file steps", () =>
         expect((await lib("env_state", envFile, ...PAIRS)).stdout).toBe("conflict");
     });
 
+    test("an unquoted socket suffix is not mistaken for the expected path", async () => {
+        await writeFile(
+            envFile,
+            "COMPOSE_PANEL_CADDY_ENABLED=true\nCOMPOSE_PANEL_CADDY_SOCKET_PATH=/run/compose-panel/caddy-helper.sock extra\n",
+        );
+        expect((await lib("env_state", envFile, ...PAIRS)).stdout).toBe("conflict");
+    });
+
     test("without --check or --install the script refuses and changes nothing", async () => {
         const proc = Bun.spawn(["bash", SCRIPT], { stdout: "pipe", stderr: "pipe" });
         expect(await proc.exited).toBe(64);
