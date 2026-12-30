@@ -58,7 +58,9 @@ interface Harness {
     inspectTimeouts: number[];
 }
 
-async function harness(options: { execEnabled?: boolean; historyEnabled?: boolean; audit?: boolean } = {}): Promise<Harness> {
+async function harness(
+    options: { execEnabled?: boolean; historyEnabled?: boolean; audit?: boolean; dockerMaxBytes?: number } = {},
+): Promise<Harness> {
     harnessCount += 1;
     const instanceRoot = join(root, `case-${harnessCount}`);
     await mkdir(join(instanceRoot, "demo"), { recursive: true });
@@ -201,7 +203,7 @@ async function harness(options: { execEnabled?: boolean; historyEnabled?: boolea
         hostStacksPathAliases: [],
         timeZone: "",
         dockerTimeoutMs: 5000,
-        dockerMaxBytes: 1024 * 1024,
+        dockerMaxBytes: options.dockerMaxBytes ?? 1024 * 1024,
         insightsTimeoutMs: 10_000,
         diskUsageTimeoutMs: 30_000,
         diskUsageTtlMs: 300_000,
@@ -412,6 +414,20 @@ describe("service command routes", () => {
         const operation = app.operations.forStack("demo")!;
         expect(operation.status).toBe("failed");
         expect(operation.output).toContain("skipped");
+    });
+
+    test("keeps the failed sequence outcome and skipped step visible within a small output cap", async () => {
+        const { app, setResults } = await harness({ execEnabled: true, dockerMaxBytes: 180 });
+        setResults([{ code: 1, stdout: "", stderr: "", timedOut: false, truncated: false }]);
+        const session = await login(app);
+        const csrf = await csrfOf(await getPage(app, session));
+        await postCommand(app, session, csrf, "echo one\necho two");
+        await settle(app);
+        const operation = app.operations.forStack("demo")!;
+        expect(operation.status).toBe("failed");
+        expect(operation.output).toContain("Command 2/2 skipped");
+        expect(operation.output).toContain("The sequence stopped at the first failed command.");
+        expect(Buffer.byteLength(operation.output, "utf8")).toBeLessThanOrEqual(180);
     });
 
     test("rejects several running replicas as ambiguous", async () => {

@@ -206,17 +206,20 @@ export async function runCommandSequence(options: CommandSequenceRunOptions): Pr
         }
     }
     if (overall === "succeeded") finalResult = lastSuccess;
+    const terminal: string[] = [];
     if (overall !== "succeeded") {
         for (const step of steps) {
-            if (step.state === "skipped") options.onOutput(line(`– Command ${step.index}/${total} skipped`));
+            if (step.state === "skipped") terminal.push(`– Command ${step.index}/${total} skipped`);
         }
     }
-    const message =
+    terminal.push(
         overall === "succeeded"
             ? "The command sequence completed successfully."
             : overall === "failed"
               ? "The sequence stopped at the first failed command."
-              : (unknown ?? "The sequence outcome is unknown.");
+              : (unknown ?? "The sequence outcome is unknown."),
+    );
+    const message = terminal.join("\n");
     options.onOutput(line(message));
     return { steps, overall, result: finalResult, unknown, message };
 }
