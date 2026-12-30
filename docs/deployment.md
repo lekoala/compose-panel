@@ -428,9 +428,10 @@ match the running container's reference and still exist locally.
    that fails (see "Systemd sandbox" below);
 5. adds `COMPOSE_PANEL_CADDY_SOCKET_PATH` to `deploy/compose-panel.env` after
    a backup (ignored by Git; it contains the same secrets as the original).
-   That socket path enables the integration unless the file explicitly sets
-   `COMPOSE_PANEL_CADDY_ENABLED=false`; other values already set there are
-   refused, not overwritten;
+   Panel versions before 0.10.0 also receive the explicit enable flag they
+   require. On current versions the socket path enables the integration unless
+   the file explicitly sets `COMPOSE_PANEL_CADDY_ENABLED=false`; other values
+   already set there are refused, not overwritten;
 6. recreates the panel and checks it is healthy, mounts the socket directory
    and reaches the helper from inside the container. If the panel does not
    come back healthy, or Compose exits unsuccessfully, the previous

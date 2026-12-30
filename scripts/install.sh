@@ -76,7 +76,6 @@ render_env() {
     [ -z "$domain" ] || printf 'COMPOSE_PANEL_PROXY_ORIGINS=https://%s\n' "$domain"
     # The namespace is stripped from all application Compose subprocesses.
     printf "COMPOSE_PANEL_INSTALLER_PROXY_HASH='%s'\n" "$proxy_hash"
-    printf 'COMPOSE_PANEL_CADDY_SOCKET_PATH=/run/compose-panel/caddy-helper.sock\n'
 }
 
 render_caddy() {

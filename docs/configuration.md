@@ -70,7 +70,7 @@ These are usually written by the installer or a host setup step, not by hand.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `COMPOSE_PANEL_CADDY_ENABLED` | socket-derived | Explicit override for Caddy site management. Unset: a configured socket below enables it and no socket leaves it off. `true` without a socket shows the read-only Domains preview; `false` is a hard opt-out even with a socket. |
-| `COMPOSE_PANEL_CADDY_SOCKET_PATH` | empty | Absolute Unix socket of the privileged Caddy helper, mounted into the panel. With no explicit flag above, setting this path enables real attach/detach. `scripts/setup-caddy.sh --install` writes it after installing the helper. See [deployment.md](deployment.md#optional-caddy-site-management) and [ADR 0030](adr/0030-optional-caddy-sites.md). |
+| `COMPOSE_PANEL_CADDY_SOCKET_PATH` | empty | Absolute Unix socket of the privileged Caddy helper, mounted into the panel. With no explicit flag above, setting this path enables real attach/detach. `scripts/setup-caddy.sh --install` writes it after installing the helper, adding the explicit enable flag only for a pre-0.10.0 panel that still requires it. See [deployment.md](deployment.md#optional-caddy-site-management) and [ADR 0030](adr/0030-optional-caddy-sites.md). |
 | `COMPOSE_PANEL_STACKS_PATH_ALIASES` | empty | Comma-separated `hostPrefix=panelPrefix` remaps used after a migration where the Docker-side Compose path differs from the panel's mount. Both sides must be absolute and free of `..`. |
 | `COMPOSE_PANEL_AUDIT_DIR` | `<STACKS_DIR>/.compose-panel/audit` | Absolute audit directory. Change only when the default location is not writable or must live on another mount. |
 

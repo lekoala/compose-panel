@@ -39,7 +39,7 @@ Caddy site management is an external integration, not a purely native feature:
 - `COMPOSE_PANEL_CADDY_ENABLED=false` is an explicit opt-out even when a socket path is present;
 - with neither value set, the Domains section stays absent.
 
-Installing the privileged helper, importing the managed directory into the host `Caddyfile` and mounting the socket remain deliberate host operations. This decision only removes the redundant second activation once that configuration exists.
+Installing the privileged helper, importing the managed directory into the host `Caddyfile` and mounting the socket remain deliberate host operations. This decision only removes the redundant second activation once that configuration exists. The installer preserves compatibility when asked to install a pre-0.10.0 panel: it starts that image without integration settings first, then `setup-caddy.sh` writes both the socket path and the explicit enable flag required by those older versions.
 
 ## Consequences
 

@@ -27,9 +27,10 @@
 - Caddy site management no longer needs a redundant enable flag once its helper
   socket is configured: `COMPOSE_PANEL_CADDY_SOCKET_PATH` enables the
   integration when `COMPOSE_PANEL_CADDY_ENABLED` is unset. Explicit `true`
-  keeps the preview behavior without a socket, explicit `false` is a hard
-  opt-out, and the installer writes only the socket path for a helper-enabled
-  deployment.
+  keeps the preview behavior without a socket, and explicit `false` is a hard
+  opt-out. The installer writes only the socket path for a helper-enabled
+  current deployment, while preserving the explicit enable flag required when
+  installing a pre-0.10.0 panel image.
 
 ### Advanced service commands and history
 

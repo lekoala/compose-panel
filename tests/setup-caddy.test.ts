@@ -112,8 +112,29 @@ describe.skipIf(process.platform !== "linux")("setup-caddy.sh file steps", () =>
         expect(content).toContain("COMPOSE_PANEL_CADDY_SOCKET_PATH=/run/compose-panel/caddy-helper.sock");
     });
 
+    test("env values follow Compose inline-comment and quoting rules", async () => {
+        for (const [raw, expected] of [
+            ["false # keep disabled", "false"],
+            ["false#keep", "false#keep"],
+            ["'false # keep disabled'", "false # keep disabled"],
+            ['"false" # keep disabled', "false"],
+        ] as const) {
+            await writeFile(envFile, `COMPOSE_PANEL_CADDY_ENABLED=${raw}\n`);
+            expect((await lib("env_value", envFile, "COMPOSE_PANEL_CADDY_ENABLED")).stdout).toBe(expected);
+        }
+    });
+
+    test("only panel versions before 0.10.0 need the compatibility enable flag", async () => {
+        for (const version of ["0.9.0", "0.9.10", "dev", ""]) {
+            expect((await lib("version_supports_socket_derived_caddy", version)).code).not.toBe(0);
+        }
+        for (const version of ["0.10.0", "0.10.1", "0.11.0", "1.0.0"]) {
+            expect((await lib("version_supports_socket_derived_caddy", version)).code).toBe(0);
+        }
+    });
+
     test("an explicit Caddy opt-out is detected without treating it as a socket conflict", async () => {
-        for (const value of ["false", "FALSE", "'no'", '"off"', "0"]) {
+        for (const value of ["false", "FALSE", "'no'", '"off"', "0", "false # keep disabled", '"off" # keep disabled']) {
             await writeFile(envFile, `COMPOSE_PANEL_CADDY_ENABLED=${value}\n`);
             expect((await lib("caddy_explicitly_disabled", envFile)).code).toBe(0);
         }

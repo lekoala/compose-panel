@@ -267,7 +267,7 @@ cmp -s "$1" <(render_env)
             expect(content.includes("COMPOSE_PANEL_PROXY_ORIGINS=")).toBe(Boolean(domain));
             expect(content).toContain("COMPOSE_PANEL_ALLOW_LOOPBACK=true");
             expect(content).not.toContain("COMPOSE_PANEL_CADDY_ENABLED=");
-            expect(content).toContain("COMPOSE_PANEL_CADDY_SOCKET_PATH=/run/compose-panel/caddy-helper.sock");
+            expect(content).not.toContain("COMPOSE_PANEL_CADDY_SOCKET_PATH=");
         }
     });
 
