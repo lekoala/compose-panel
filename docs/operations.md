@@ -314,10 +314,10 @@ root?" never blocks the action. See
 
 ## Advanced service commands
 
-With `COMPOSE_PANEL_COMMAND_EXEC_ENABLED=true`, a running single-container
-service shows **Execute command…** in the Services table. This is an operational
-escape hatch for application-specific maintenance, not a terminal and not a
-replacement for declared App actions.
+A running single-container service shows **Execute command…** in the Services
+table by default; set `COMPOSE_PANEL_COMMAND_EXEC_ENABLED=false` to remove the
+feature. This is an operational escape hatch for application-specific
+maintenance, not a terminal and not a replacement for declared App actions.
 
 Enter one non-interactive command per line, for example:
 
@@ -344,8 +344,10 @@ arguments and anything printed by the commands; it is not a secret boundary.
 A timeout is unknown because the work inside the container may continue;
 inspect the container before retrying.
 
-With the separate `COMPOSE_PANEL_COMMAND_HISTORY_ENABLED=true`, the form shows
-an unchecked **Remember commands** choice for each execution. Remembered arguments are stored in plain text under
+When command history is available (the default), the form shows an unchecked
+**Remember commands** choice for each execution. Set
+`COMPOSE_PANEL_COMMAND_HISTORY_ENABLED=false` to disable the feature.
+Remembered arguments are stored in plain text under
 `<stacksRoot>/.compose-panel/commands/history.json`; output is never stored.
 Do not put passwords, tokens or other secrets in command arguments. Entries can
 be recalled into the editor, copied, deleted individually or cleared globally
@@ -360,9 +362,8 @@ that audit record. See [ADR 0071](adr/0071-service-command-sequences.md).
 
 ## Service rollout
 
-With `COMPOSE_PANEL_ROLLOUT_ENABLED=true`, a service that declares
-`panel.rollout.enabled: "true"` gets a **Rollout** link in the Services table
-(and a readiness page under **Rollout**). The panel starts a second instance
+A service that declares `panel.rollout.enabled: "true"` gets a **Rollout** link
+in the Services table (and a readiness page under **Rollout**). The panel starts a second instance
 without recreating the first, waits for it to become healthy, optionally drains
 the old one, then stops and removes only the old container. See
 [ADR 0035](adr/0035-optional-service-rollout.md) and the operator guide in

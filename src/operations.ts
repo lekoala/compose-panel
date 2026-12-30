@@ -184,7 +184,7 @@ export class OperationManager {
     }
 
     /**
-     * Run one explicitly enabled ad-hoc command sequence. The caller's closure
+     * Run one ad-hoc command sequence. The caller's closure
      * revalidates and pins the exact container under the same stack lock and
      * conservative unknown semantics as a declared application action.
      */
@@ -250,7 +250,7 @@ export class OperationManager {
     }
 
     /**
-     * Run an opt-in service rollout (ADR 0035). The lock, project reservation,
+     * Run a service rollout (ADR 0035). The lock, project reservation,
      * streaming and finalize semantics are the same as any other operation;
      * the `run` closure performs the locked revalidation and the phase machine.
      */

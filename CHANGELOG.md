@@ -12,10 +12,28 @@
   service, environment files and deployment layout, and leaves a documented rollback
   point.
 
+### Native feature availability
+
+- Service command execution, remembered-command availability and service
+  rollout now default to enabled ([ADR 0072](docs/adr/0072-native-feature-defaults.md)).
+  This is an explicit product decision: upgrading an installation that never
+  set these variables makes the manual pages/actions visible, but it does not
+  execute a command or rollout by itself. An explicit `false` in an existing
+  `.env` remains authoritative.
+- Remembering a command still requires the unchecked per-execution **Remember
+  commands** choice, so arguments are not written to the plain-text history by
+  accident. Audit remains enabled by default and security relaxations remain
+  disabled by default.
+- Caddy site management no longer needs a redundant enable flag once its helper
+  socket is configured: `COMPOSE_PANEL_CADDY_SOCKET_PATH` enables the
+  integration when `COMPOSE_PANEL_CADDY_ENABLED` is unset. Explicit `true`
+  keeps the preview behavior without a socket, explicit `false` is a hard
+  opt-out, and the installer writes only the socket path for a helper-enabled
+  deployment.
+
 ### Advanced service commands and history
 
-- Added an explicitly opt-in service command escape hatch
-  (`COMPOSE_PANEL_COMMAND_EXEC_ENABLED=true`): one command argv per line in a
+- Added a service command escape hatch: one command argv per line in a
   server-rendered textarea, parsed without host-shell semantics and executed
   with fixed `docker exec` arguments in one verified running container. There
   is no terminal, stdin/TTY, user or working-directory override, caller Docker
@@ -26,8 +44,7 @@
   observable as pending, running, succeeded, failed, unknown or skipped;
   output remains live, escaped and bounded, and timeout or unconfirmed
   termination is never reported as stopped or successful.
-- Added a separate opt-in remembered-command history
-  (`COMPOSE_PANEL_COMMAND_HISTORY_ENABLED=true`) under
+- Added a remembered-command history under
   `<stacksRoot>/.compose-panel/commands/`: at most 100 entries, owner-only
   atomic writes, recall/edit/copy/delete/clear, interrupted entries shown as
   unknown after restart, and no queue, replay or persisted output. Audit still

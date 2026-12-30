@@ -59,7 +59,7 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
 - Backups hold old `.env` secrets. The newest `COMPOSE_PANEL_BACKUP_RETAIN` per file are kept and older ones deleted after each save; "Delete all backups" (`POST /stacks/<name>/backups/purge`) removes them at once. The purge requires session, allowed Origin and CSRF, holds the per-stack lock, and is recorded in the activity log. Only regular files with the exact backup name format are deleted, with `unlink` (never follows symlinks), after the same lstat checks as backup creation (ADR 0017).
 
 ## Operations (P4)
-- Compose lifecycle mutations are a fixed allow-list (`up`, `pull`, `stop`, `start`, `restart`, `down`, `pull-up`); they accept no user-supplied Docker option. The separately opt-in service command escape hatch is bounded by ADR 0071 and documented below.
+- Compose lifecycle mutations are a fixed allow-list (`up`, `pull`, `stop`, `start`, `restart`, `down`, `pull-up`); they accept no user-supplied Docker option. The service command escape hatch is bounded by ADR 0071 and documented below.
 - `up` and `restart` accept one optional service (`action=up&service=web`): the name must pass the service syntax check and belong exactly to `config --services` discovery (no implicit profile activation), otherwise `400`/`503`/`409` before any mutation runs. Scoped `restart` is `restart --no-deps -- <service>`; scoped `up` is `up -d --no-deps -- <service>` with normal `Up` semantics (Compose may pull or build). Scoped `up` never creates a stack; a `service` field on any other action is refused, never ignored. The service is kept in the operation view and the activity log.
 - "Update ready" uses two read-only calls with fixed arguments (`compose images`, `image inspect`); image references are validated and passed after `--`. Image labels are untrusted: only absolute http(s) URLs become links, all label text is HTML-escaped, and links open with `rel="noopener noreferrer"` ([ADR 0011](adr/0011-pull-and-update-ready.md)).
 - The remote image check (`POST /stacks/<name>/image-check`, ADR 0041) requires session, allowed Origin and CSRF, and is audited (`image-check`). It is read-only but adds one outbound capability: `docker buildx imagetools inspect --format '{{json .Manifest}}'` on an already validated reference, one check at a time for the whole panel, bounded by a 30-second budget and a capped output, parsed into a single digest. Raw registry output is never rendered or logged; a failure becomes one classified `unknown` reason. Registry credentials stay in the Docker CLI's own `DOCKER_CONFIG` (none is stored by the panel); Buildx state and its lock go to a writable `BUILDX_CONFIG`, which defaults to an ephemeral panel-owned directory and is never written into `DOCKER_CONFIG`. Any started mutation drops every stored verdict (the image store is shared by all stacks), a stale or in-flight result is discarded instead of published, and no image is downloaded.
@@ -74,9 +74,10 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
 - Operation output is captured from both streams and bounded; pipe chunks stream to observers while the command runs (retention stays head-capped with a truncation flag). Output is HTML-escaped before display and never written to application logs.
 
 ## Service rollout (ADR 0035)
-- The route exists only with `COMPOSE_PANEL_ROLLOUT_ENABLED=true` **and** a
-  valid `panel.rollout.enabled: "true"` declaration on the service. The backend
-  refuses a service that is not declared, even if the form is forged.
+- The route exists when the global feature is available (the default) **and** a
+  valid `panel.rollout.enabled: "true"` declaration exists on the service.
+  `COMPOSE_PANEL_ROLLOUT_ENABLED=false` is a hard opt-out. The backend refuses
+  a service that is not declared, even if the form is forged.
 - Every mutation reuses the existing guards: session re-check after awaited
   Docker reads, Origin, CSRF, per-stack lock, shutdown/self-update refusal and
   audit (`event: "rollout"`). One rollout per stack; a second request is `409`.
@@ -591,14 +592,14 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
 
 ## Advanced service commands (ADR 0071)
 
-- The feature exists only with `COMPOSE_PANEL_COMMAND_EXEC_ENABLED=true`. When
-  the flag is absent or false, no control is rendered and every execution,
-  recall, deletion or clearing route is refused. Declared application actions
-  do not depend on this flag.
+- The feature is available by default as an explicit product decision. An
+  explicit `COMPOSE_PANEL_COMMAND_EXEC_ENABLED=false` is a hard opt-out: no
+  control is rendered and every execution, recall, deletion or clearing route
+  is refused. Declared application actions do not depend on this flag.
 - The administrator is already trusted, but container selection is not a
   sandbox: an arbitrary command can mutate application data or use mounted
-  credentials. Enabling the feature is therefore an explicit operator decision,
-  not a migration default.
+  credentials. The default availability widens the manual web action surface and
+  must remain visible in release notes; it never executes a command by itself.
 - Every browser mutation requires an active session, allowed Origin, valid
   CSRF token, bounded body, shutdown/self-update admission and a session
   liveness re-check after asynchronous target discovery. The per-stack lock is
@@ -623,8 +624,11 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
 - A sequence always stops at the first failed or unknown command. Pending,
   running, succeeded, failed, unknown and skipped states are observable. There
   is no retry, undo, scheduler, durable queue or automatic replay.
-- Remembered commands require the separate `COMPOSE_PANEL_COMMAND_HISTORY_ENABLED=true`.
-  The JSON file lives under `<stacksRoot>/.compose-panel/commands/`, is written
+- Remembered commands are available by default; an explicit
+  `COMPOSE_PANEL_COMMAND_HISTORY_ENABLED=false` disables that feature. Making
+  history available does not persist a command: **Remember commands** stays
+  unchecked until the administrator chooses it for one execution. The JSON file
+  lives under `<stacksRoot>/.compose-panel/commands/`, is written
   atomically with owner-only permissions, rejects symlinked or non-regular
   managed paths and retains at most 100 entries within a 1 MiB serialized file. It stores structured command
   arguments and outcomes, never stdout, stderr, environment, interpolated

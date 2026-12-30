@@ -21,7 +21,7 @@ export interface ContainerMutationOptions {
 }
 
 /**
- * Narrow mutation boundary for the opt-in service rollout (ADR 0035).
+ * Narrow mutation boundary for service rollout (ADR 0035).
  *
  * The read-only `ContainerInspector` (ADR 0014) stays read-only and the Compose
  * lifecycle contract stays in `ComposeProvider` (ADR 0005). This module owns the

@@ -25,8 +25,9 @@
 #   4. `import /etc/caddy/compose-panel.d/*.caddy` appended to the Caddyfile
 #      (backup first, `caddy validate`, then `systemctl reload caddy`; the
 #      backup is restored if either fails).
-#   5. COMPOSE_PANEL_CADDY_ENABLED / COMPOSE_PANEL_CADDY_SOCKET_PATH set in
-#      deploy/compose-panel.env (backup first).
+#   5. COMPOSE_PANEL_CADDY_SOCKET_PATH set in deploy/compose-panel.env
+#      (backup first). The socket path enables the integration unless the
+#      operator explicitly disabled it.
 #   6. The panel recreated, then checked: healthy, socket mounted, helper
 #      answering from inside the container. A panel that does not come back
 #      healthy gets its previous compose-panel.env back and is recreated again.
@@ -111,6 +112,19 @@ env_value() {
     local file="$1" key="$2"
     [ -f "$file" ] || return 0
     sed -n "s/^[[:space:]]*$key=//p" "$file" | tail -n 1 | sed "s/^'\(.*\)'\$/\1/; s/^\"\(.*\)\"\$/\1/"
+}
+
+
+# True when the operator explicitly disabled Caddy management. setup-caddy
+# must not install a helper that the panel then ignores; removing the opt-out
+# is a deliberate configuration edit.
+caddy_explicitly_disabled() {
+    local value
+    value="$(env_value "$1" COMPOSE_PANEL_CADDY_ENABLED | tr '[:upper:]' '[:lower:]')"
+    case "$value" in
+        0|false|no|off) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 # Print `ok` when every KEY=VALUE pair is already set, `missing` when some keys
@@ -328,7 +342,7 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 COMPOSE_PANEL_CADDY_LOCK_LIB=1 CADDY_MANAGED_DIR="$MANAGED_DIR" source "$REPO/deploy/caddy/with-caddy-lock.sh"
 COMPOSE_FILE="$REPO/deploy/compose.yaml"
 ENV_FILE="$REPO/deploy/compose-panel.env"
-ENV_PAIRS=("COMPOSE_PANEL_CADDY_ENABLED=true" "COMPOSE_PANEL_CADDY_SOCKET_PATH=$SOCKET_PATH")
+ENV_PAIRS=("COMPOSE_PANEL_CADDY_SOCKET_PATH=$SOCKET_PATH")
 
 MODE=""
 ASSUME_YES=0
@@ -456,11 +470,15 @@ fi
 if [ ! -f "$ENV_FILE" ]; then
     bad "$ENV_FILE missing."
 else
-    case "$(env_state "$ENV_FILE" "${ENV_PAIRS[@]}")" in
-        ok) ok "compose-panel.env enables the integration" ;;
-        missing) todo "set ${ENV_PAIRS[*]} in compose-panel.env (backup first)" ;;
-        conflict) bad "compose-panel.env sets COMPOSE_PANEL_CADDY_* to other values. Fix them by hand: ${ENV_PAIRS[*]}." ;;
-    esac
+    if caddy_explicitly_disabled "$ENV_FILE"; then
+        bad "compose-panel.env explicitly sets COMPOSE_PANEL_CADDY_ENABLED=false. Remove that opt-out only if this integration should be installed."
+    else
+        case "$(env_state "$ENV_FILE" "${ENV_PAIRS[@]}")" in
+            ok) ok "compose-panel.env configures the integration socket" ;;
+            missing) todo "set ${ENV_PAIRS[*]} in compose-panel.env (backup first)" ;;
+            conflict) bad "compose-panel.env sets COMPOSE_PANEL_CADDY_SOCKET_PATH to another value. Fix it by hand: ${ENV_PAIRS[*]}." ;;
+        esac
+    fi
 fi
 todo "recreate the panel and verify the helper from inside it"
 

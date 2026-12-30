@@ -266,7 +266,8 @@ cmp -s "$1" <(render_env)
             expect(content).toContain(`COMPOSE_PANEL_ADMIN_PASSWORD_HASH='${hash}'`);
             expect(content.includes("COMPOSE_PANEL_PROXY_ORIGINS=")).toBe(Boolean(domain));
             expect(content).toContain("COMPOSE_PANEL_ALLOW_LOOPBACK=true");
-            expect(content).toContain("COMPOSE_PANEL_CADDY_ENABLED=true");
+            expect(content).not.toContain("COMPOSE_PANEL_CADDY_ENABLED=");
+            expect(content).toContain("COMPOSE_PANEL_CADDY_SOCKET_PATH=/run/compose-panel/caddy-helper.sock");
         }
     });
 
@@ -279,7 +280,7 @@ admin_user=operator42; admin_hash=$2; domain=""; proxy_hash=""
 render_env > "$1"
 `;
         // A documented flag added by hand must not make a later run refuse.
-        let result = await shell(`${write}printf 'COMPOSE_PANEL_ROLLOUT_ENABLED=true\\n' >> "$1"\nexisting_settings_match "$1"`, [
+        let result = await shell(`${write}printf 'COMPOSE_PANEL_ROLLOUT_ENABLED=false\\n' >> "$1"\nexisting_settings_match "$1"`, [
             file,
             hash,
             SETUP,

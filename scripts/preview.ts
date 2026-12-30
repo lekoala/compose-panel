@@ -833,8 +833,6 @@ const config = loadConfig({
     COMPOSE_PANEL_ADMIN_USER: "admin",
     COMPOSE_PANEL_ADMIN_PASSWORD_HASH: await Bun.password.hash(PASSWORD, { algorithm: "argon2id" }),
     COMPOSE_PANEL_DATABASE_EXPLORER_URL: process.env.COMPOSE_PANEL_DATABASE_EXPLORER_URL || "https://db.example.com",
-    COMPOSE_PANEL_COMMAND_EXEC_ENABLED: process.env.COMPOSE_PANEL_COMMAND_EXEC_ENABLED || "true",
-    COMPOSE_PANEL_COMMAND_HISTORY_ENABLED: process.env.COMPOSE_PANEL_COMMAND_HISTORY_ENABLED || "true",
 });
 const app = createApp({ config, stacksRoot, provider, runner });
 const server = Bun.serve({ hostname: "127.0.0.1", port: config.port, fetch: (request) => app.fetch(request) });

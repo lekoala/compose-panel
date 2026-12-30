@@ -222,7 +222,7 @@ describe("loadConfig Caddy domains preview", () => {
         expect(config.caddySocketPath).toBeNull();
     });
 
-    test("parses the opt-in flag", () => {
+    test("parses the explicit enable flag", () => {
         expect(loadConfig({ ...user, COMPOSE_PANEL_CADDY_ENABLED: "true" }).caddyEnabled).toBe(true);
         expect(loadConfig({ ...user, COMPOSE_PANEL_CADDY_ENABLED: "yes" }).caddyEnabled).toBe(true);
     });
@@ -236,8 +236,16 @@ describe("loadConfig Caddy domains preview", () => {
         expect(config.caddySocketPath).toBe("/run/compose-panel/caddy-helper.sock");
     });
 
-    test("refuses a socket path without the opt-in flag or with a bad shape", () => {
-        expect(() => loadConfig({ ...user, COMPOSE_PANEL_CADDY_SOCKET_PATH: "/run/caddy.sock" })).toThrow(/COMPOSE_PANEL_CADDY_ENABLED/);
+    test("a socket path enables the integration unless explicitly disabled", () => {
+        const configured = loadConfig({ ...user, COMPOSE_PANEL_CADDY_SOCKET_PATH: "/run/caddy.sock" });
+        expect(configured.caddyEnabled).toBe(true);
+        expect(configured.caddySocketPath).toBe("/run/caddy.sock");
+        const disabled = loadConfig({ ...user, COMPOSE_PANEL_CADDY_ENABLED: "false", COMPOSE_PANEL_CADDY_SOCKET_PATH: "/run/caddy.sock" });
+        expect(disabled.caddyEnabled).toBe(false);
+        expect(disabled.caddySocketPath).toBe("/run/caddy.sock");
+    });
+
+    test("refuses a badly shaped socket path", () => {
         expect(() =>
             loadConfig({ ...user, COMPOSE_PANEL_CADDY_ENABLED: "true", COMPOSE_PANEL_CADDY_SOCKET_PATH: "run/caddy.sock" }),
         ).toThrow(/absolute/);
@@ -261,24 +269,27 @@ describe("loadConfig instance name", () => {
 describe("loadConfig service command execution", () => {
     const user = { ...base, COMPOSE_PANEL_ADMIN_USER: "lekoala" };
 
-    test("is disabled by default with bounded default deadlines", () => {
+    test("is available by default with bounded default deadlines", () => {
         const config = loadConfig(user);
-        expect(config.commandExecEnabled).toBe(false);
-        expect(config.commandHistoryEnabled).toBe(false);
+        expect(config.commandExecEnabled).toBe(true);
+        expect(config.commandHistoryEnabled).toBe(true);
+        expect(config.rolloutEnabled).toBe(true);
         expect(config.commandPerCommandTimeoutMs).toBe(300_000);
         expect(config.commandSequenceTimeoutMs).toBe(900_000);
     });
 
-    test("parses the two explicit opt-ins and positive deadlines", () => {
+    test("parses explicit feature opt-outs and positive deadlines", () => {
         const config = loadConfig({
             ...user,
-            COMPOSE_PANEL_COMMAND_EXEC_ENABLED: "true",
-            COMPOSE_PANEL_COMMAND_HISTORY_ENABLED: "true",
+            COMPOSE_PANEL_COMMAND_EXEC_ENABLED: "false",
+            COMPOSE_PANEL_COMMAND_HISTORY_ENABLED: "false",
+            COMPOSE_PANEL_ROLLOUT_ENABLED: "false",
             COMPOSE_PANEL_COMMAND_TIMEOUT_MS: "1000",
             COMPOSE_PANEL_COMMAND_SEQUENCE_TIMEOUT_MS: "5000",
         });
-        expect(config.commandExecEnabled).toBe(true);
-        expect(config.commandHistoryEnabled).toBe(true);
+        expect(config.commandExecEnabled).toBe(false);
+        expect(config.commandHistoryEnabled).toBe(false);
+        expect(config.rolloutEnabled).toBe(false);
         expect(config.commandPerCommandTimeoutMs).toBe(1000);
         expect(config.commandSequenceTimeoutMs).toBe(5000);
     });

@@ -1,5 +1,5 @@
 /**
- * Parser for the explicitly enabled ad-hoc service command runner.
+ * Parser for the ad-hoc service command runner.
  *
  * Grammar (per line): whitespace separates arguments; single quotes preserve
  * every byte until the next single quote; double quotes preserve whitespace

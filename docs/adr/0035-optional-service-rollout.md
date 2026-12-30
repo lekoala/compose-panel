@@ -1,6 +1,6 @@
 # ADR 0035 — Optional native service rollout
 
-Status: accepted
+Status: accepted. Amended by [ADR 0072](0072-native-feature-defaults.md): the global flag defaults to enabled, while the per-service declaration remains mandatory.
 
 ## Context
 
@@ -30,8 +30,9 @@ candidate preservation **after** any drainage attempt.
 
 Two independent gates:
 
-- Global: `COMPOSE_PANEL_ROLLOUT_ENABLED=true` (default `false`). When off,
-  there is no route, no button and no extra Docker read.
+- Global: `COMPOSE_PANEL_ROLLOUT_ENABLED` defaults to `true`. An explicit
+  `false` is a hard opt-out: there is no route, no button and no extra Docker
+  read.
 - Per service: `panel.rollout.enabled: "true"` in the service labels.
 
 The declaration is read from the resolved Compose config through the
