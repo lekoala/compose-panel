@@ -431,6 +431,17 @@ test("startApp notifies the finish callback exactly once for a refusal", async (
     expect(finished).toEqual(["refused"]);
 });
 
+test("startApp uses a classified action outcome without reinterpreting a command result", async () => {
+    const manager = new OperationManager(new StackLocks(), fakeProvider(), { timeoutMs: 1000, maxBytes: 10_000 });
+    const run = async () => ({ status: "failed" as const, message: "sequence failed", exitCode: 7 });
+    manager.startApp({ stack: "demo", source: "backend", script: "db:migrate", label: "x", run });
+    await settle(manager);
+    const operation = manager.forStack("demo")!;
+    expect(operation.status).toBe("failed");
+    expect(operation.exitCode).toBe(7);
+    expect(operation.output).toContain("sequence failed");
+});
+
 test("startApp does not duplicate a streamed terminal intervention or unknown summary", async () => {
     const manager = new OperationManager(new StackLocks(), fakeProvider(), { timeoutMs: 1000, maxBytes: 10_000 });
     const interventionRun = async ({ onOutput }: { onOutput: (chunk: string) => void }) => {
@@ -448,6 +459,21 @@ test("startApp does not duplicate a streamed terminal intervention or unknown su
     manager.startApp({ stack: "two", source: "backend", script: "db:migrate", label: "x", run: unknownRun });
     await settle(manager);
     expect(manager.forStack("two")!.output.match(/deployment outcome is unknown/g)).toHaveLength(1);
+});
+
+test("startApp reserves terminal summaries when verbose output was already truncated", async () => {
+    const manager = new OperationManager(new StackLocks(), fakeProvider(), { timeoutMs: 1000, maxBytes: 100 });
+    const run = async ({ onOutput }: { onOutput: (chunk: string) => void }) => {
+        onOutput("x".repeat(200));
+        return { unknown: "terminal outcome unknown" };
+    };
+    manager.startApp({ stack: "demo", source: "backend", script: "db:migrate", label: "x", run });
+    await settle(manager);
+    const operation = manager.forStack("demo")!;
+    expect(operation.status).toBe("unknown");
+    expect(operation.truncated).toBe(true);
+    expect(operation.output).toContain("terminal outcome unknown");
+    expect(Buffer.byteLength(operation.output, "utf8")).toBeLessThanOrEqual(100);
 });
 
 test("startApp still appends a terminal summary that was not streamed", async () => {

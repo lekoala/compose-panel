@@ -24,6 +24,8 @@ export interface CommandSequenceOutcome {
     result: CommandResult | null;
     /** Infrastructure/deadline fact behind an unknown overall state. */
     unknown: string | null;
+    /** Terminal user-visible summary of the whole sequence. */
+    message: string;
 }
 
 export interface CommandSequenceRunOptions {
@@ -208,11 +210,13 @@ export async function runCommandSequence(options: CommandSequenceRunOptions): Pr
         for (const step of steps) {
             if (step.state === "skipped") options.onOutput(line(`– Command ${step.index}/${total} skipped`));
         }
-        const message =
-            overall === "failed" ? "The sequence stopped at the first failed command." : (unknown ?? "The sequence outcome is unknown.");
-        options.onOutput(line(message));
-    } else {
-        options.onOutput(line("The command sequence completed successfully."));
     }
-    return { steps, overall, result: finalResult, unknown };
+    const message =
+        overall === "succeeded"
+            ? "The command sequence completed successfully."
+            : overall === "failed"
+              ? "The sequence stopped at the first failed command."
+              : (unknown ?? "The sequence outcome is unknown.");
+    options.onOutput(line(message));
+    return { steps, overall, result: finalResult, unknown, message };
 }

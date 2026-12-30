@@ -12,8 +12,19 @@ export function isOperationAction(value: string): value is OperationAction {
 
 export type OperationStatus = "running" | "succeeded" | "failed" | "unknown" | "refused" | "intervention";
 
-/** A declared app action either produces a command result or is refused before running. */
-export type AppActionOutcome = CommandResult | { refused: string } | { intervention: string } | { unknown: string };
+export interface ClassifiedActionOutcome {
+    /** Terminal classification decided by the action itself, not re-derived from one command. */
+    status: "succeeded" | "failed" | "unknown";
+    /** Short terminal summary, appended if the action did not already stream it. */
+    message: string;
+    exitCode?: number | null;
+    timedOut?: boolean;
+    terminationUnconfirmed?: boolean;
+}
+
+/** A declared app action either produces a command result, a typed terminal classification, or is refused before running. */
+export type AppActionOutcome =
+    CommandResult | ClassifiedActionOutcome | { refused: string } | { intervention: string } | { unknown: string };
 
 export interface OperationView {
     id: string;
@@ -73,6 +84,18 @@ export interface OperationManagerOptions {
      * marker before the lock is acquired.
      */
     admit?: (stack: string, action: string) => Promise<string | null>;
+}
+
+function utf8Bytes(text: string): number {
+    return Buffer.byteLength(text, "utf8");
+}
+
+function sliceUtf8Head(text: string, maxBytes: number): string {
+    const bytes = Buffer.from(text, "utf8");
+    if (bytes.byteLength <= maxBytes) return text;
+    let end = maxBytes;
+    while (end > 0 && end < bytes.byteLength && (bytes[end]! & 0xc0) === 0x80) end -= 1;
+    return new TextDecoder().decode(bytes.subarray(0, end));
 }
 
 /**
@@ -654,6 +677,16 @@ export class OperationManager {
                 this.emit(operation);
                 return;
             }
+            if ("status" in outcome) {
+                this.appendTerminalText(operation, outcome.message);
+                operation.status = outcome.status;
+                operation.endedAt = Date.now();
+                operation.exitCode = outcome.exitCode ?? null;
+                operation.timedOut = outcome.timedOut === true;
+                hold = outcome.terminationUnconfirmed === true;
+                this.emit(operation);
+                return;
+            }
             hold = outcome.terminationUnconfirmed === true;
             if (!live) this.append(operation, outcome);
             this.finalize(operation, outcome);
@@ -707,7 +740,23 @@ export class OperationManager {
     }
 
     private appendTerminalText(operation: OperationView, message: string): void {
-        if (!operation.output.includes(message)) this.appendText(operation, message);
+        if (!message || operation.output.includes(message)) return;
+        const separator = operation.output && !operation.output.endsWith("\n") && !message.startsWith("\n") ? "\n" : "";
+        let terminal = `${separator}${message}`;
+        const maxBytes = this.options.maxBytes;
+        if (utf8Bytes(terminal) > maxBytes) terminal = sliceUtf8Head(terminal, maxBytes);
+        const terminalBytes = utf8Bytes(terminal);
+        const outputBytes = utf8Bytes(operation.output);
+        if (!operation.truncated && outputBytes + terminalBytes <= maxBytes) {
+            operation.output += terminal;
+        } else {
+            // Terminal facts are more important than the tail of verbose output.
+            // Replace just enough earlier output to keep them visible instead of
+            // dropping them once the ordinary append path has marked truncation.
+            operation.output = `${sliceUtf8Head(operation.output, Math.max(0, maxBytes - terminalBytes))}${terminal}`;
+            operation.truncated = true;
+        }
+        this.emit(operation);
     }
 
     private appendText(operation: OperationView, chunk: string): void {

@@ -449,8 +449,16 @@ export function createCommandRoutes(deps: CommandRoutesDependencies): CommandRou
                                 outcome.steps.map((step) => ({ state: step.state, exitCode: step.exitCode })),
                                 outcome.overall,
                             );
-                            if (outcome.result) return outcome.result;
-                            return { unknown: outcome.unknown ?? "The command sequence outcome is unknown." };
+                            return {
+                                status: outcome.overall,
+                                message: outcome.message,
+                                exitCode:
+                                    outcome.result && !outcome.result.timedOut && !outcome.result.terminationUnconfirmed
+                                        ? outcome.result.code
+                                        : null,
+                                timedOut: outcome.result?.timedOut === true,
+                                terminationUnconfirmed: outcome.result?.terminationUnconfirmed === true,
+                            };
                         } catch (error) {
                             await finishHistory(skipped, "unknown");
                             throw error;
