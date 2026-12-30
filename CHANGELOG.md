@@ -1,9 +1,28 @@
 # Changelog
 
-## Unreleased
+## 0.10.0
+
+This minor release makes native panel capabilities available by default, adds
+bounded service command sequences with explicit remembered commands, inventories
+image updates across stacks, supports manual immutable-digest deployment and
+provides a controlled migration path to official panel images. It also improves
+the presentation of long container and image identifiers.
 
 ### Upgrade notes
 
+- No stack file or required configuration migration is needed. Existing Compose
+  directories, containers, images, volumes and explicit feature-flag values are
+  untouched by upgrading the panel.
+- Service command execution, remembered-command availability and service
+  rollout now default to enabled. An installation that never set these variables
+  will show those manual capabilities after upgrade; nothing runs automatically.
+  This is an explicit product decision, and an existing explicit `false` remains
+  authoritative. Remembering command arguments still requires the unchecked
+  per-execution **Remember commands** choice.
+- With `COMPOSE_PANEL_CADDY_ENABLED` unset, a configured
+  `COMPOSE_PANEL_CADDY_SOCKET_PATH` now enables Caddy site management. Explicit
+  `true` keeps the previous preview behavior without a socket and explicit
+  `false` remains a hard opt-out.
 - Upgrading the panel does not migrate an existing local-build deployment by
   itself. Migration to the official image is explicit: use
   `sudo bash scripts/install.sh --migrate-to-official [--version X.Y.Z]` on
@@ -14,16 +33,17 @@
 
 ### Native feature availability
 
-- Service command execution, remembered-command availability and service
-  rollout now default to enabled ([ADR 0072](docs/adr/0072-native-feature-defaults.md)).
-  This is an explicit product decision: upgrading an installation that never
-  set these variables makes the manual pages/actions visible, but it does not
-  execute a command or rollout by itself. An explicit `false` in an existing
-  `.env` remains authoritative.
-- Remembering a command still requires the unchecked per-execution **Remember
-  commands** choice, so arguments are not written to the plain-text history by
-  accident. Audit remains enabled by default and security relaxations remain
-  disabled by default.
+- [ADR 0072](docs/adr/0072-native-feature-defaults.md) establishes the general
+  availability policy: native panel features are on by default, externally
+  configured integrations follow their configuration, and security relaxations
+  stay off. No negative `COMPOSE_PANEL_DISABLE_*` family or feature-flag
+  versioning is introduced.
+- Command execution, remembered-command availability and rollout no longer
+  require activation lines. A restrictive installation can still set the same
+  three variables to `false`; audit remains on by default.
+- History availability remains distinct from persistence: **Remember commands**
+  is unchecked for each execution, so command arguments are not written to the
+  plain-text history by accident.
 - Caddy site management no longer needs a redundant enable flag once its helper
   socket is configured: `COMPOSE_PANEL_CADDY_SOCKET_PATH` enables the
   integration when `COMPOSE_PANEL_CADDY_ENABLED` is unset. Explicit `true`
