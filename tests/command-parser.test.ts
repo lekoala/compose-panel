@@ -96,10 +96,12 @@ describe("command parser", () => {
         expect(parsed("echo one\necho two")).toHaveLength(2);
     });
 
-    test("canonical formatting keeps long backslash arguments inside the parser line bound", () => {
-        const backslashes = "\\".repeat(512);
-        const commands = [["echo", backslashes, backslashes]];
+    test("canonical formatting keeps a near-boundary backslash command recallable", () => {
+        const long = "\\".repeat(512);
+        const tail = "\\".repeat(480);
+        const commands = [["echo", long, long, long, tail]];
         const canonical = formatCommandSequence(commands);
+        expect(canonical.length).toBeGreaterThan(COMMAND_MAX_LINE_LENGTH - 32);
         expect(canonical.length).toBeLessThanOrEqual(COMMAND_MAX_LINE_LENGTH);
         expect(parsed(canonical)).toEqual(commands);
     });
