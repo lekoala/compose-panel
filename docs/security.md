@@ -617,7 +617,9 @@ An administrator able to edit and then deploy a Compose file on a rootful Docker
   stdin, no TTY, no `--privileged`, no user or working-directory override and
   no caller-controlled Docker flag. Output and duration are bounded. Timeout
   or unconfirmed termination is `unknown`; the in-container process is never
-  claimed stopped.
+  claimed stopped. The ephemeral live operation stream can contain full
+  arguments and printed output for the authenticated administrator; it is not
+  a secret boundary, so arguments must not contain secrets.
 - A sequence always stops at the first failed or unknown command. Pending,
   running, succeeded, failed, unknown and skipped states are observable. There
   is no retry, undo, scheduler, durable queue or automatic replay.

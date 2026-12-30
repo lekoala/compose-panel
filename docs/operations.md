@@ -339,8 +339,10 @@ implementation.
 Commands run in order and always stop at the first failure or unknown outcome.
 Each line is shown as pending, running, succeeded, failed, unknown or skipped.
 The operation keeps running if you close the browser, but it is never replayed
-after a panel crash. A timeout is unknown because the work inside the container
-may continue; inspect the container before retrying.
+after a panel crash. The ephemeral operation stream can include the full
+arguments and anything printed by the commands; it is not a secret boundary.
+A timeout is unknown because the work inside the container may continue;
+inspect the container before retrying.
 
 With the separate `COMPOSE_PANEL_COMMAND_HISTORY_ENABLED=true`, the form shows
 **Remember commands**. Remembered arguments are stored in plain text under
