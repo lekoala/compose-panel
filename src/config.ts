@@ -419,7 +419,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     const devMode = parseBool(env, "COMPOSE_PANEL_DEV", false);
     const caddySocketPath = parseCaddySocketPath(env);
     const caddyFlagRaw = env.COMPOSE_PANEL_CADDY_ENABLED;
-    const caddyFlagSet = caddyFlagRaw !== undefined && caddyFlagRaw.trim() !== "";
+    const caddyFlagSet = caddyFlagRaw !== undefined && caddyFlagRaw !== "";
     const caddyEnabled = caddyFlagSet ? parseBool(env, "COMPOSE_PANEL_CADDY_ENABLED", false) : caddySocketPath !== null;
     const adminUser = env.COMPOSE_PANEL_ADMIN_USER?.trim() || "admin";
     if (!devMode && WEAK_ADMIN_USERS.has(adminUser.toLowerCase())) {

@@ -250,6 +250,12 @@ describe("loadConfig Caddy domains preview", () => {
             loadConfig({ ...user, COMPOSE_PANEL_CADDY_ENABLED: "true", COMPOSE_PANEL_CADDY_SOCKET_PATH: "run/caddy.sock" }),
         ).toThrow(/absolute/);
     });
+
+    test("rejects whitespace as a malformed explicit Caddy flag", () => {
+        expect(() => loadConfig({ ...user, COMPOSE_PANEL_CADDY_ENABLED: " ", COMPOSE_PANEL_CADDY_SOCKET_PATH: "/run/caddy.sock" })).toThrow(
+            /COMPOSE_PANEL_CADDY_ENABLED/,
+        );
+    });
 });
 
 describe("loadConfig instance name", () => {
