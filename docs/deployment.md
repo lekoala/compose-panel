@@ -428,8 +428,11 @@ match the running container's reference and still exist locally.
    that fails (see "Systemd sandbox" below);
 5. adds `COMPOSE_PANEL_CADDY_ENABLED=true` and
    `COMPOSE_PANEL_CADDY_SOCKET_PATH` to `deploy/compose-panel.env` after a
-   backup (ignored by Git; it contains the same secrets as the original).
-   Other values already set there are refused, not overwritten;
+   backup (ignored by Git; it contains the same secrets as the original). The
+   explicit flag is redundant on current versions but keeps generated
+   configuration compatible with pre-0.10.0 images. An explicit
+   `COMPOSE_PANEL_CADDY_ENABLED=false` remains an opt-out; other values already
+   set there are refused, not overwritten;
 6. recreates the panel and checks it is healthy, mounts the socket directory
    and reaches the helper from inside the container. If the panel does not
    come back healthy, or Compose exits unsuccessfully, the previous
@@ -513,12 +516,12 @@ layouts and for review.
    `chmod 750 /run/compose-panel`. Then, in `deploy/compose-panel.env`, set:
 
     ```sh
-    COMPOSE_PANEL_CADDY_ENABLED=true
     COMPOSE_PANEL_CADDY_SOCKET_PATH=/run/compose-panel/caddy-helper.sock
     ```
 
-    Then `docker compose -f deploy/compose.yaml up -d --no-deps panel`. A
-    socket path without the flag, or a relative path, is refused at startup.
+    Then `docker compose -f deploy/compose.yaml up -d --no-deps panel`. The
+    configured socket enables the integration; a relative path is refused at
+    startup, and an explicit `COMPOSE_PANEL_CADDY_ENABLED=false` disables it.
 
 ### Behavior once enabled
 
@@ -621,18 +624,16 @@ Manual verification (release gate, on the target host with its real Caddy):
 The panel can replace **one explicitly declared service** with a short overlap:
 start a second instance, wait for it to become healthy, let a reverse proxy
 discover it, optionally drain the old instance, then stop and remove only the old
-container. It is off by default and is not a general zero-downtime guarantee.
-See [ADR 0035](adr/0035-optional-service-rollout.md).
+container. It is not a general zero-downtime guarantee. See
+[ADR 0035](adr/0035-optional-service-rollout.md).
 
-### Enable it
+### Declare it
 
-```dotenv
-COMPOSE_PANEL_ROLLOUT_ENABLED=true
-# Optional: overall budget for one rollout (default 15 minutes).
-# COMPOSE_PANEL_ROLLOUT_TIMEOUT_MS=900000
-```
-
-Then declare the service in its Compose labels:
+The feature is available by default. Set
+`COMPOSE_PANEL_ROLLOUT_ENABLED=false` only when this panel must refuse rollout
+altogether; the overall budget can be tuned with
+`COMPOSE_PANEL_ROLLOUT_TIMEOUT_MS` (default 15 minutes). Declare the service in
+its Compose labels:
 
 ```yaml
 services:

@@ -76,6 +76,9 @@ render_env() {
     [ -z "$domain" ] || printf 'COMPOSE_PANEL_PROXY_ORIGINS=https://%s\n' "$domain"
     # The namespace is stripped from all application Compose subprocesses.
     printf "COMPOSE_PANEL_INSTALLER_PROXY_HASH='%s'\n" "$proxy_hash"
+    # Keep the explicit flag in generated installer configuration: current
+    # panels do not need it, but pre-0.10.0 images refuse a configured socket
+    # without it. This is installer compatibility, not a product opt-in.
     printf 'COMPOSE_PANEL_CADDY_ENABLED=true\n'
     printf 'COMPOSE_PANEL_CADDY_SOCKET_PATH=/run/compose-panel/caddy-helper.sock\n'
 }

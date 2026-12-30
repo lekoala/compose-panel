@@ -277,17 +277,18 @@ Four classes, without a generic framework:
 4. **Subscriptions**: `logs --follow`; stop the subprocess when the last reader has left. One subprocess per (stack, service, tail) selection, two selections per stack at most.
 
 A fifth class — declared, non-interactive application actions — runs a declared Composer/npm/Bun script inside a stack service ([ADR 0026](adr/0026-application-toolbox.md));
-see *Application actions* below. A sixth, separately opt-in class runs ad-hoc
-non-interactive service command sequences in one pinned container with the same
-lock/output semantics ([ADR 0071](adr/0071-service-command-sequences.md)); see
-*Advanced service commands* below.
+see *Application actions* below. A sixth class runs ad-hoc non-interactive
+service command sequences in one pinned container with the same lock/output
+semantics ([ADR 0071](adr/0071-service-command-sequences.md)); see *Advanced
+service commands* below.
 
-## Service rollout (opt-in)
+## Service rollout
 `src/rollout.ts` holds the pure declaration parser, the allow-listed eligibility
 rules and the restricted `container inspect` projection. `src/rollout-run.ts`
 holds the phase machine. The route is `GET/POST /stacks/<name>/rollout`, exposed
-only when `COMPOSE_PANEL_ROLLOUT_ENABLED=true` **and** the service declares
-`panel.rollout.enabled: "true"` ([ADR 0035](adr/0035-optional-service-rollout.md)).
+when the global feature is available (the default) **and** the service declares
+`panel.rollout.enabled: "true"`; `COMPOSE_PANEL_ROLLOUT_ENABLED=false` is a
+panel-wide opt-out ([ADR 0035](adr/0035-optional-service-rollout.md)).
 
 The provider gains `pullService`, `scaleService`, `serviceContainerIds` and
 `serviceRolloutFacts`; only the latter's allow-listed projection leaves it. A
@@ -585,7 +586,7 @@ operation manager consumes the runner's typed overall outcome directly and
 gives the terminal skipped-step/partial-progress/final-outcome block its own
 small bounded allowance beyond the retained process-output cap.
 
-When `COMPOSE_PANEL_COMMAND_HISTORY_ENABLED=true`, remembered entries are kept
+When command history is available (the default), remembered entries are kept
 in `<stacksRoot>/.compose-panel/commands/history.json` with owner-only atomic
 writes, managed-path symlink refusal and a fixed retention of 100 entries within a 1 MiB serialized file.
 Entries contain structured argv, outcomes, timestamps, project/service identity
@@ -641,9 +642,11 @@ through a bounded Unix-socket client (`src/caddy-client.ts`); attach/detach
 plus fail-closed Docker checks (deployed identity, `config --services`
 membership, loopback-bound port read through the `ContainerInspector`). The
 stack page shows attached sites with an application link, a two-step detach
-and a GET preview that never mutates. Disabled by default
-(`COMPOSE_PANEL_CADDY_ENABLED`, `COMPOSE_PANEL_CADDY_SOCKET_PATH`); with no
-socket the section stays a preview. See [ADR 0030](adr/0030-optional-caddy-sites.md).
+and a GET preview that never mutates. With no explicit
+`COMPOSE_PANEL_CADDY_ENABLED` value, a configured
+`COMPOSE_PANEL_CADDY_SOCKET_PATH` enables the integration; `true` without a
+socket keeps the section as a preview and `false` is a hard opt-out. See
+[ADR 0030](adr/0030-optional-caddy-sites.md).
 
 ## Compose context
 Stack creation (`src/create-stack.ts`, [ADR 0024](adr/0024-controlled-stack-creation.md))

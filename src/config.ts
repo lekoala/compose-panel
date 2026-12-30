@@ -100,14 +100,15 @@ export interface AppConfig {
      * Optional Caddy site management (ADR 0030). When true, the stack page
      * shows a Domains section: a preview of the managed Caddy file always,
      * plus real attach/detach through the host helper when `caddySocketPath`
-     * is set. False means no section, no socket access, no new dependency.
+     * is set. With no explicit flag, a configured socket enables the
+     * integration; an explicit false remains an operator opt-out.
      */
     caddyEnabled: boolean;
     /**
      * Unix socket of the privileged Caddy helper, mounted into the panel
-     * container (ADR 0030, PR2). Null means attach/detach are unavailable and
-     * the Domains section stays a preview. A socket without the flag above is
-     * refused at startup as a misconfiguration.
+     * container (ADR 0030). Null means attach/detach are unavailable. With no
+     * explicit flag, a configured socket also makes the integration available;
+     * explicit true can still preview without it and explicit false opts out.
      */
     caddySocketPath: string | null;
     /**
@@ -135,8 +136,9 @@ export interface AppConfig {
     /** Maximum duration of a mutating Compose operation. */
     operationTimeoutMs: number;
     /**
-     * Opt-in service rollout (ADR 0035). When false, no rollout route, button
-     * or extra Docker read is exposed. The per-service label is a second gate.
+     * Service rollout (ADR 0035), available by default. When false, no
+     * rollout route, button or extra Docker read is exposed. The per-service
+     * label remains the second gate.
      */
     rolloutEnabled: boolean;
     /** Overall budget for one rollout: pull, health, settle, drain, stop, cleanup. */
@@ -170,11 +172,12 @@ export interface AppConfig {
     /** Upper bound for a declared action timeout (the manifest value is clamped). */
     toolboxMaxTimeoutMs: number;
     /**
-     * Explicitly opt-in advanced in-container command execution. Off by
-     * default; declared application actions do not depend on this escape hatch.
+     * Advanced in-container command execution, available by default as a
+     * product decision. Declared application actions do not depend on this
+     * escape hatch.
      */
     commandExecEnabled: boolean;
-    /** Separate opt-in persistence of remembered command sequences. */
+    /** Availability of remembered command sequences; persistence stays a per-execution choice. */
     commandHistoryEnabled: boolean;
     /** Maximum duration of one non-interactive command in a sequence. */
     commandPerCommandTimeoutMs: number;
@@ -269,18 +272,13 @@ function parseInstanceName(env: Env): string {
 
 /**
  * Unix socket of the privileged Caddy helper (ADR 0030). Empty means the
- * helper is not used and Domains stays a preview. A socket path without the
- * opt-in flag is a misconfiguration and is refused at startup. The socket
- * itself must be absolute: it is a host path mounted into the panel.
+ * helper is not configured; with no explicit enable/disable flag its presence
+ * is what makes the integration available. The socket itself must be
+ * absolute: it is a host path mounted into the panel.
  */
-function parseCaddySocketPath(env: Env, caddyEnabled: boolean): string | null {
+function parseCaddySocketPath(env: Env): string | null {
     const raw = env.COMPOSE_PANEL_CADDY_SOCKET_PATH?.trim() ?? "";
     if (raw === "") return null;
-    if (!caddyEnabled) {
-        throw new Error(
-            "COMPOSE_PANEL_CADDY_SOCKET_PATH is set but COMPOSE_PANEL_CADDY_ENABLED is not true. Enable the integration or remove the socket path.",
-        );
-    }
     if (!posix.isAbsolute(raw)) {
         throw new Error("COMPOSE_PANEL_CADDY_SOCKET_PATH must be an absolute Unix socket path.");
     }
@@ -419,7 +417,10 @@ export function loadConfig(env: Env = process.env): AppConfig {
     }
 
     const devMode = parseBool(env, "COMPOSE_PANEL_DEV", false);
-    const caddyEnabled = parseBool(env, "COMPOSE_PANEL_CADDY_ENABLED", false);
+    const caddySocketPath = parseCaddySocketPath(env);
+    const caddyFlagRaw = env.COMPOSE_PANEL_CADDY_ENABLED;
+    const caddyFlagSet = caddyFlagRaw !== undefined && caddyFlagRaw !== "";
+    const caddyEnabled = caddyFlagSet ? parseBool(env, "COMPOSE_PANEL_CADDY_ENABLED", false) : caddySocketPath !== null;
     const adminUser = env.COMPOSE_PANEL_ADMIN_USER?.trim() || "admin";
     if (!devMode && WEAK_ADMIN_USERS.has(adminUser.toLowerCase())) {
         throw new Error(
@@ -457,7 +458,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
         composeEngine: parseComposeEngine(env),
         databaseExplorerUrl: normalizeDatabaseExplorerUrl(env.COMPOSE_PANEL_DATABASE_EXPLORER_URL ?? "", devMode),
         caddyEnabled,
-        caddySocketPath: parseCaddySocketPath(env, caddyEnabled),
+        caddySocketPath,
         hostStacksPathAliases: parsePathAliases(env),
         timeZone: parseTimeZone(env),
         instanceName: parseInstanceName(env),
@@ -467,7 +468,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
         diskUsageTimeoutMs: parsePositiveInt(env, "COMPOSE_PANEL_DISK_USAGE_TIMEOUT_MS", 30_000),
         diskUsageTtlMs: parsePositiveInt(env, "COMPOSE_PANEL_DISK_USAGE_TTL_MS", 300_000),
         operationTimeoutMs: parsePositiveInt(env, "COMPOSE_PANEL_OPERATION_TIMEOUT_MS", 5 * 60 * 1000),
-        rolloutEnabled: parseBool(env, "COMPOSE_PANEL_ROLLOUT_ENABLED", false),
+        rolloutEnabled: parseBool(env, "COMPOSE_PANEL_ROLLOUT_ENABLED", true),
         rolloutTimeoutMs: parsePositiveInt(env, "COMPOSE_PANEL_ROLLOUT_TIMEOUT_MS", 15 * 60 * 1000),
         maintenanceTimeoutMs: parsePositiveInt(env, "COMPOSE_PANEL_MAINTENANCE_TIMEOUT_MS", 5 * 60 * 1000),
         shutdownGraceMs: parsePositiveInt(env, "COMPOSE_PANEL_SHUTDOWN_GRACE_MS", 30 * 1000),
@@ -480,8 +481,8 @@ export function loadConfig(env: Env = process.env): AppConfig {
         toolboxMaxManifestBytes: parsePositiveInt(env, "COMPOSE_PANEL_TOOLBOX_MAX_MANIFEST_BYTES", 256 * 1024),
         toolboxMaxActions: parsePositiveInt(env, "COMPOSE_PANEL_TOOLBOX_MAX_ACTIONS", 50),
         toolboxMaxTimeoutMs: parsePositiveInt(env, "COMPOSE_PANEL_TOOLBOX_MAX_TIMEOUT_MS", 15 * 60 * 1000),
-        commandExecEnabled: parseBool(env, "COMPOSE_PANEL_COMMAND_EXEC_ENABLED", false),
-        commandHistoryEnabled: parseBool(env, "COMPOSE_PANEL_COMMAND_HISTORY_ENABLED", false),
+        commandExecEnabled: parseBool(env, "COMPOSE_PANEL_COMMAND_EXEC_ENABLED", true),
+        commandHistoryEnabled: parseBool(env, "COMPOSE_PANEL_COMMAND_HISTORY_ENABLED", true),
         commandPerCommandTimeoutMs: parsePositiveInt(env, "COMPOSE_PANEL_COMMAND_TIMEOUT_MS", 5 * 60 * 1000),
         commandSequenceTimeoutMs: parsePositiveInt(env, "COMPOSE_PANEL_COMMAND_SEQUENCE_TIMEOUT_MS", 15 * 60 * 1000),
     };

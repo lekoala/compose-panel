@@ -1,6 +1,6 @@
 # ADR 0071 — Service command sequences and remembered commands
 
-Status: accepted
+Status: accepted. Amended by [ADR 0072](0072-native-feature-defaults.md): the execution and history features are available by default, while explicit `false` values remain hard opt-outs.
 
 ## Context
 
@@ -8,13 +8,13 @@ Status: accepted
 
 This need does not make a web terminal desirable. An interactive terminal would add a large client component, a long-lived input channel, terminal emulation semantics and a much broader attack surface. A host shell or generic Docker runner would be broader still: Compose Panel manages Compose applications, not the operating system.
 
-The product boundary therefore changes intentionally and narrowly: the trusted single administrator may explicitly opt in to non-interactive ad-hoc commands inside one verified service container. Declared application actions remain the preferred, safer interface and are unchanged.
+The product boundary therefore changes intentionally and narrowly: the trusted single administrator may run non-interactive ad-hoc commands inside one verified service container. Declared application actions remain the preferred, safer interface and are unchanged.
 
 ## Decision
 
-### Explicit opt-in and scope
+### Availability and scope
 
-`COMPOSE_PANEL_COMMAND_EXEC_ENABLED=true` enables the feature. It is disabled by default. When disabled, no control is rendered and every command route is refused; declared App actions remain available independently.
+`COMPOSE_PANEL_COMMAND_EXEC_ENABLED` defaults to `true` as an explicit product decision recorded in [ADR 0072](0072-native-feature-defaults.md). An explicit `false` remains a hard opt-out: no control is rendered and every command route is refused. Declared App actions remain available independently.
 
 The feature is not a terminal, SSH client, host shell, global Docker CLI, scheduler or workflow engine. It accepts only non-interactive commands. There is no interactive stdin, no TTY, no terminal emulator, no user or working-directory override, no privileged mode and no caller-controlled Docker flag in the first implementation.
 
@@ -59,9 +59,9 @@ A command sequence is a normal operation from the lock manager's point of view. 
 
 The lock coordinates panel work; it is not a sandbox and cannot prevent in-container side effects from affecting data used by other applications. Command execution uses the existing mutation invalidation hooks so image-update and server inventory state is not treated as authoritative after a mutation.
 
-### Remembered commands, separately opt-in
+### Remembered commands, available but never automatic
 
-`COMPOSE_PANEL_COMMAND_HISTORY_ENABLED=true` separately enables remembered sequences. It is disabled by default and is never enabled silently by migration. When both options are enabled, the execution form shows a visible **Remember commands** checkbox. It is unchecked by default because arguments can be sensitive; remembering always requires a per-execution choice.
+`COMPOSE_PANEL_COMMAND_HISTORY_ENABLED` defaults to `true`; an explicit `false` disables the history feature. Availability only exposes the choice: the execution form shows a visible **Remember commands** checkbox, unchecked by default because arguments can be sensitive. Remembering always requires a per-execution choice.
 
 History is operator convenience, not an audit log and not a durable queue. It is stored as one bounded JSON file under `<stacksRoot>/.compose-panel/commands/history.json`, separate from audit. There is no database, external service or scheduler. The file is written atomically with owner-only permissions; symlinked or non-regular managed paths are refused. Writes are serialized inside the panel's single Bun process. Compose Panel remains a mono-instance deployment: two panels must not share one `stacksRoot`, and this feature deliberately adds no interprocess lock. At most 100 entries are retained globally, newest first, and the serialized file stays within a 1 MiB bound by dropping older entries.
 
@@ -84,7 +84,7 @@ A row still marked running is live only while its operation is live in the curre
 - An administrator can handle small application-specific maintenance tasks without opening SSH, while keeping a narrower interface than a terminal.
 - The feature is powerful by design. Enabling it means trusting the administrator with arbitrary non-interactive commands in application containers; container selection is not a security boundary.
 - The explicit parser avoids host-shell semantics but also means common shell constructs must be written differently or deliberately quoted. Multiline scripts and interactive input remain outside this implementation.
-- Persistent history increases local sensitivity because arguments are visible in plain text. The separate opt-in, warning, permissions, retention and delete/clear controls keep that risk explicit and bounded.
+- Persistent history increases local sensitivity because arguments are visible in plain text. The unchecked per-execution choice, warning, permissions, retention and delete/clear controls keep that risk explicit and bounded.
 - A crash can leave a running entry whose true outcome is unknown. This is honest and preferable to replaying privileged commands.
 
 ## Alternatives considered
@@ -100,4 +100,4 @@ A row still marked running is live only while its operation is live in the curre
 
 Focused tests cover the parser grammar and bounds, order and first-failure behavior, timeout/unknown handling, total deadlines, pinned immutable IDs, replicas, replacement refusal, conflicting operations, CSRF/Origin/session/shutdown admission, markup escaping, persistence, retention, deletion, restart recall, malformed or symlinked history, audit separation and output exclusion. The guarded Docker lab test runs one command, a successful sequence, a mid-sequence failure, history recall and restart without replay on a disposable daemon.
 
-Manual verification before release: enable both options in the preview, run a successful one-line command, a successful sequence, a sequence whose middle command fails, and confirm that the final command is skipped. Recall and edit an existing history entry, copy it, delete it, run one execution without remembering it, and verify the same page in a mobile-width browser. Use only a disposable preview or lab stack, never a production container.
+Manual verification before release: with the default options in the preview, run a successful one-line command, a successful sequence, a sequence whose middle command fails, and confirm that the final command is skipped. Recall and edit an existing history entry, copy it, delete it, run one execution without remembering it, and verify the same page in a mobile-width browser. Use only a disposable preview or lab stack, never a production container.

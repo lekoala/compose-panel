@@ -17,6 +17,21 @@ it.
 Do not copy the advanced table into an operator `.env`. Most deployments never
 need it.
 
+## Feature availability policy
+
+Native panel features are available by default; an administrator can explicitly
+disable one with its existing `COMPOSE_PANEL_*_ENABLED=false` variable.
+Integrations that depend on external configuration become available when that
+configuration is present. Security relaxations and development conveniences stay
+off by default. There are no negative `COMPOSE_PANEL_DISABLE_*` variables and no
+feature-flag versioning: an explicit existing value always wins over a changed
+default. [ADR 0072](adr/0072-native-feature-defaults.md) records the policy.
+
+Feature availability is not automatic execution. A new page or manual action may
+appear after upgrade, but backup work, sensitive persistence, network exposure
+or a new system privilege still requires their own deliberate configuration or
+action.
+
 ## Operator settings
 
 ### Required
@@ -44,8 +59,9 @@ need it.
 | `COMPOSE_PANEL_TIMEZONE` | empty | IANA display zone for rendered times, for example `Europe/Brussels`. Empty uses each reader's browser zone. Stored timestamps stay UTC. |
 | `COMPOSE_PANEL_INSTANCE_NAME` | host name | Optional display name for this panel, shown in the browser tab title (`Stacks · <name> · Compose Panel`) so several open panels can be told apart. It defaults to the machine host name (the Docker host's name with the supported host-network deployment); set it to a shorter or friendlier name. At most 60 characters, no control characters. Presentation only: it never affects routing, access checks or Docker calls. |
 | `COMPOSE_PANEL_AUDIT_ENABLED` | `true` | Append-only NDJSON activity log. On by default; the panel does not need this variable unless the log must be disabled. |
-| `COMPOSE_PANEL_COMMAND_EXEC_ENABLED` | `false` | Explicitly enable ad-hoc non-interactive command sequences in verified running service containers. Powerful by design; see [ADR 0071](adr/0071-service-command-sequences.md). |
-| `COMPOSE_PANEL_COMMAND_HISTORY_ENABLED` | `false` | Separately allow remembered command sequences on disk. Entries store arguments in plain text, never output; do not use command arguments for secrets. |
+| `COMPOSE_PANEL_COMMAND_EXEC_ENABLED` | `true` | Ad-hoc non-interactive command sequences in verified running service containers. Powerful by design; set `false` to refuse the feature. See [ADR 0071](adr/0071-service-command-sequences.md). |
+| `COMPOSE_PANEL_COMMAND_HISTORY_ENABLED` | `true` | Make remembered command sequences available. Remembering is still an unchecked per-execution choice; entries store arguments in plain text, never output, so do not use command arguments for secrets. |
+| `COMPOSE_PANEL_ROLLOUT_ENABLED` | `true` | Per-service rollout availability. The per-service `panel.rollout.*` labels remain the eligibility gate; set `false` to refuse the feature panel-wide ([ADR 0035](adr/0035-optional-service-rollout.md)). |
 
 ## Integration settings
 
@@ -53,8 +69,8 @@ These are usually written by the installer or a host setup step, not by hand.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `COMPOSE_PANEL_CADDY_ENABLED` | `false` | Show the Domains section on a stack and allow real attach/detach through the host helper. `scripts/setup-caddy.sh --install` sets this with the socket path below. |
-| `COMPOSE_PANEL_CADDY_SOCKET_PATH` | empty | Absolute Unix socket of the privileged Caddy helper, mounted into the panel. A socket path without `COMPOSE_PANEL_CADDY_ENABLED=true` is refused at startup. With the flag and no socket, Domains stays a read-only preview. See [deployment.md](deployment.md#optional-caddy-site-management) and [ADR 0030](adr/0030-optional-caddy-sites.md). |
+| `COMPOSE_PANEL_CADDY_ENABLED` | socket-derived | Explicit override for Caddy site management. Unset: a configured socket below enables it and no socket leaves it off. `true` without a socket shows the read-only Domains preview; `false` is a hard opt-out even with a socket. |
+| `COMPOSE_PANEL_CADDY_SOCKET_PATH` | empty | Absolute Unix socket of the privileged Caddy helper, mounted into the panel. With no explicit flag above, setting this path enables real attach/detach. `scripts/setup-caddy.sh --install` writes it together with explicit `COMPOSE_PANEL_CADDY_ENABLED=true` so generated configuration also works on pre-0.10.0 releases. See [deployment.md](deployment.md#optional-caddy-site-management) and [ADR 0030](adr/0030-optional-caddy-sites.md). |
 | `COMPOSE_PANEL_STACKS_PATH_ALIASES` | empty | Comma-separated `hostPrefix=panelPrefix` remaps used after a migration where the Docker-side Compose path differs from the panel's mount. Both sides must be absolute and free of `..`. |
 | `COMPOSE_PANEL_AUDIT_DIR` | `<STACKS_DIR>/.compose-panel/audit` | Absolute audit directory. Change only when the default location is not writable or must live on another mount. |
 
@@ -84,7 +100,6 @@ budgets; they are not feature switches, and no operator file needs them.
 | `COMPOSE_PANEL_DISK_USAGE_TTL_MS` | 5 min | In-memory cache for the on-demand disk-usage read. |
 | `COMPOSE_PANEL_OPERATION_TIMEOUT_MS` | 5 min | Maximum duration of one mutating Compose operation. |
 | `COMPOSE_PANEL_SHUTDOWN_GRACE_MS` | 30 s | Drain window for running operations on shutdown. Keep `stop_grace_period` above it. |
-| `COMPOSE_PANEL_ROLLOUT_ENABLED` | `false` | Opt-in per-service rollout. The per-service `panel.rollout.*` labels are the second gate ([ADR 0035](adr/0035-optional-service-rollout.md)). |
 | `COMPOSE_PANEL_ROLLOUT_TIMEOUT_MS` | 15 min | Overall rollout budget: pull, health wait, drain, stop and cleanup. |
 | `COMPOSE_PANEL_MAINTENANCE_TIMEOUT_MS` | 5 min | Maximum duration of one build-cache prune or the global budget of one selected-image or selected-volume removal run. There is no enable flag. |
 | `COMPOSE_PANEL_SSE_HEARTBEAT_MS` | 15 s | Live-stream heartbeat. |

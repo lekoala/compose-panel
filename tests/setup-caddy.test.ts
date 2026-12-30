@@ -101,21 +101,58 @@ describe.skipIf(process.platform !== "linux")("setup-caddy.sh file steps", () =>
     test("env settings already set, quoted or commented, are read like Compose does", async () => {
         await writeFile(
             envFile,
-            `# COMPOSE_PANEL_CADDY_ENABLED=false\nCOMPOSE_PANEL_CADDY_ENABLED="true"\nCOMPOSE_PANEL_CADDY_SOCKET_PATH='/run/compose-panel/caddy-helper.sock'\n`,
+            `# COMPOSE_PANEL_CADDY_SOCKET_PATH=/elsewhere.sock\nCOMPOSE_PANEL_CADDY_ENABLED='true'\nCOMPOSE_PANEL_CADDY_SOCKET_PATH='/run/compose-panel/caddy-helper.sock'\n`,
         );
         expect((await lib("env_state", envFile, ...PAIRS)).stdout).toBe("ok");
-        // Only one key set: the other is added, the existing one kept.
+        // An exact existing feature flag is reused rather than rewritten or duplicated.
         await writeFile(envFile, "COMPOSE_PANEL_CADDY_ENABLED=true\n");
         await lib("ensure_env", envFile, ...PAIRS);
         const content = await readFile(envFile, "utf8");
         expect(content.match(/^COMPOSE_PANEL_CADDY_ENABLED=/gm)).toHaveLength(1);
-        expect((await lib("env_state", envFile, ...PAIRS)).stdout).toBe("ok");
+        expect(content).toContain("COMPOSE_PANEL_CADDY_SOCKET_PATH=/run/compose-panel/caddy-helper.sock");
+    });
+
+    test("env values follow Compose inline-comment and quoting rules", async () => {
+        for (const [raw, expected] of [
+            ["false # keep disabled", "false"],
+            ["false#keep", "false#keep"],
+            ["'false # keep disabled'", "false # keep disabled"],
+            ['"false" # keep disabled', "false"],
+        ] as const) {
+            await writeFile(envFile, `COMPOSE_PANEL_CADDY_ENABLED=${raw}\n`);
+            expect((await lib("env_value", envFile, "COMPOSE_PANEL_CADDY_ENABLED")).stdout).toBe(expected);
+        }
+    });
+
+    test("an explicit Caddy opt-out is detected without treating it as a socket conflict", async () => {
+        for (const value of [
+            "false",
+            "FALSE",
+            "'no'",
+            '"off"',
+            "0",
+            "false # keep disabled",
+            '"off" # keep disabled',
+            "' false '",
+            '" false "',
+        ]) {
+            await writeFile(envFile, `COMPOSE_PANEL_CADDY_ENABLED=${value}\n`);
+            expect((await lib("caddy_explicitly_disabled", envFile)).code).toBe(0);
+        }
+        await writeFile(envFile, "COMPOSE_PANEL_CADDY_ENABLED=true\n");
+        expect((await lib("caddy_explicitly_disabled", envFile)).code).not.toBe(0);
     });
 
     test("an env setting with another value is a conflict and is left alone", async () => {
-        await writeFile(envFile, "COMPOSE_PANEL_CADDY_ENABLED=false\n");
-        expect((await lib("env_state", envFile, ...PAIRS)).stdout).toBe("conflict");
         await writeFile(envFile, "COMPOSE_PANEL_CADDY_SOCKET_PATH=/elsewhere.sock\n");
+        expect((await lib("env_state", envFile, ...PAIRS)).stdout).toBe("conflict");
+    });
+
+    test("an unquoted socket suffix is not mistaken for the expected path", async () => {
+        await writeFile(
+            envFile,
+            "COMPOSE_PANEL_CADDY_ENABLED=true\nCOMPOSE_PANEL_CADDY_SOCKET_PATH=/run/compose-panel/caddy-helper.sock extra\n",
+        );
         expect((await lib("env_state", envFile, ...PAIRS)).stdout).toBe("conflict");
     });
 

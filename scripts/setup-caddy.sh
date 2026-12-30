@@ -25,8 +25,10 @@
 #   4. `import /etc/caddy/compose-panel.d/*.caddy` appended to the Caddyfile
 #      (backup first, `caddy validate`, then `systemctl reload caddy`; the
 #      backup is restored if either fails).
-#   5. COMPOSE_PANEL_CADDY_ENABLED / COMPOSE_PANEL_CADDY_SOCKET_PATH set in
-#      deploy/compose-panel.env (backup first).
+#   5. COMPOSE_PANEL_CADDY_ENABLED and COMPOSE_PANEL_CADDY_SOCKET_PATH set in
+#      deploy/compose-panel.env (backup first). The explicit flag is redundant
+#      on current panels but keeps generated configuration compatible with
+#      pre-0.10.0 images; an explicit false remains an operator opt-out.
 #   6. The panel recreated, then checked: healthy, socket mounted, helper
 #      answering from inside the container. A panel that does not come back
 #      healthy gets its previous compose-panel.env back and is recreated again.
@@ -105,12 +107,52 @@ append_caddy_import() {
     printf '\n# Compose Panel managed sites (ADR 0030). Added by scripts/setup-caddy.sh.\nimport %s/*.caddy\n' "$dir" >> "$file"
 }
 
-# Value of KEY in an env file (last assignment wins, surrounding quotes
-# removed), or nothing when unset. Commented lines are ignored.
+trim_env_scalar() {
+    sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+}
+
+# Value of KEY in an env file (last assignment wins), or nothing when unset.
+# The keys consumed here hold simple scalars. Match Compose's useful subset:
+# surrounding quotes are removed, whitespace followed by # starts a comment in
+# an unquoted value, and a quoted value may contain spaces or #. Boolean callers
+# trim whitespace because the application parser does the same before validating
+# true/false.
+parse_env_scalar() {
+    local raw="$1" value="" rest="" squote="'" dquote='"'
+    raw="$(printf '%s' "$raw" | trim_env_scalar)"
+    case "${raw:0:1}" in
+        "'")
+            rest="${raw:1}"
+            value="${rest%%"$squote"*}"
+            ;;
+        '"')
+            rest="${raw:1}"
+            value="${rest%%"$dquote"*}"
+            ;;
+        '#') value="" ;;
+        *) value="$(printf '%s' "$raw" | sed 's/[[:space:]][#].*$//' | trim_env_scalar)" ;;
+    esac
+    printf '%s' "$value" | trim_env_scalar
+}
+
 env_value() {
-    local file="$1" key="$2"
+    local file="$1" key="$2" raw=""
     [ -f "$file" ] || return 0
-    sed -n "s/^[[:space:]]*$key=//p" "$file" | tail -n 1 | sed "s/^'\(.*\)'\$/\1/; s/^\"\(.*\)\"\$/\1/"
+    raw="$(sed -n "s/^[[:space:]]*$key=//p" "$file" | tail -n 1)"
+    [ -n "$raw" ] || return 0
+    parse_env_scalar "$raw"
+}
+
+# True when the operator explicitly disabled Caddy management. setup-caddy
+# must not install a helper that the panel then ignores; removing the opt-out
+# is a deliberate configuration edit.
+caddy_explicitly_disabled() {
+    local value
+    value="$(env_value "$1" COMPOSE_PANEL_CADDY_ENABLED | tr '[:upper:]' '[:lower:]')"
+    case "$value" in
+        0|false|no|off) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 # Print `ok` when every KEY=VALUE pair is already set, `missing` when some keys
@@ -456,11 +498,15 @@ fi
 if [ ! -f "$ENV_FILE" ]; then
     bad "$ENV_FILE missing."
 else
-    case "$(env_state "$ENV_FILE" "${ENV_PAIRS[@]}")" in
-        ok) ok "compose-panel.env enables the integration" ;;
-        missing) todo "set ${ENV_PAIRS[*]} in compose-panel.env (backup first)" ;;
-        conflict) bad "compose-panel.env sets COMPOSE_PANEL_CADDY_* to other values. Fix them by hand: ${ENV_PAIRS[*]}." ;;
-    esac
+    if caddy_explicitly_disabled "$ENV_FILE"; then
+        bad "compose-panel.env explicitly sets COMPOSE_PANEL_CADDY_ENABLED=false. Remove that opt-out only if this integration should be installed."
+    else
+        case "$(env_state "$ENV_FILE" "${ENV_PAIRS[@]}")" in
+            ok) ok "compose-panel.env configures the integration socket" ;;
+            missing) todo "set ${ENV_PAIRS[*]} in compose-panel.env (backup first)" ;;
+            conflict) bad "compose-panel.env has a conflicting integration setting. Fix it by hand: ${ENV_PAIRS[*]}." ;;
+        esac
+    fi
 fi
 todo "recreate the panel and verify the helper from inside it"
 

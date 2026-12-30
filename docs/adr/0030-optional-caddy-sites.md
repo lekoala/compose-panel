@@ -1,6 +1,6 @@
 # ADR 0030 — Optional Caddy site management
 
-Status: Accepted
+Status: Accepted. Amended by [ADR 0072](0072-native-feature-defaults.md): with no explicit flag, a configured helper socket enables the integration; explicit `true` still enables the preview and explicit `false` remains an opt-out.
 
 ## Context
 
@@ -237,7 +237,7 @@ manual verification on the target host.
 - Landed in two steps: first the pure domain model, validation, canonical file
   generation and a preview-only Domains section on the stack page (no
   privileged path, no mutation, no network call; `COMPOSE_PANEL_CADDY_ENABLED`
-  off by default with the pure module `src/caddy.ts`), then the host helper
+  initially gated the pure module `src/caddy.ts`), then the host helper
   with its systemd socket/service units, the bounded socket client, real
   attach/detach/status operations under both locks, the import/adapt checks,
   rollback semantics, and an end-to-end test against a disposable Caddy
@@ -267,7 +267,7 @@ manual verification on the target host.
 
 PR1: `tests/caddy.test.ts` (domain/service/stack/port validation, canonical
 generation, strict header parsing, refusal of foreign or externally modified
-files, loopback binding check), `tests/config.test.ts` (opt-in flag defaults
+files, loopback binding check), `tests/config.test.ts` (flag and socket-derived availability
 and parsing), `tests/html.test.ts` (Domains preview rendering, escaping, no
 form for externally managed stacks) and `tests/app.test.ts` (section absent
 when disabled, preview shown when enabled, invalid input is a warning never a
