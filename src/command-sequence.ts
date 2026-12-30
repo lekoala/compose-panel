@@ -211,6 +211,8 @@ export async function runCommandSequence(options: CommandSequenceRunOptions): Pr
         for (const step of steps) {
             if (step.state === "skipped") terminal.push(`– Command ${step.index}/${total} skipped`);
         }
+        const succeeded = steps.filter((step) => step.state === "succeeded").length;
+        if (succeeded > 0) terminal.push(`${succeeded} command${succeeded === 1 ? "" : "s"} succeeded before the sequence stopped.`);
     }
     terminal.push(
         overall === "succeeded"
