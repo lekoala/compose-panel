@@ -336,6 +336,7 @@ describe("service command routes", () => {
         expect(html).toContain('name="commands"');
         expect(html).toContain("data-op-input");
         expect(html).toContain('name="remember"');
+        expect(/name="remember"[^>]*checked/.test(html)).toBe(false);
         expect(html).toContain("plain text");
     });
 
@@ -361,6 +362,8 @@ describe("service command routes", () => {
         const html = await response.text();
         expect(html).toContain("echo one &amp;&amp; echo two");
         expect(/name="remember"[^>]*checked/.test(html)).toBe(false);
+        const remembered = await postCommand(app, session, csrf, "echo one && echo two", { remember: "1" });
+        expect(/name="remember"[^>]*checked/.test(await remembered.text())).toBe(true);
     });
 
     test("executes a sequence in order against the verified immutable container and keeps it after redirect", async () => {

@@ -345,7 +345,7 @@ A timeout is unknown because the work inside the container may continue;
 inspect the container before retrying.
 
 With the separate `COMPOSE_PANEL_COMMAND_HISTORY_ENABLED=true`, the form shows
-**Remember commands**. Remembered arguments are stored in plain text under
+an unchecked **Remember commands** choice for each execution. Remembered arguments are stored in plain text under
 `<stacksRoot>/.compose-panel/commands/history.json`; output is never stored.
 Do not put passwords, tokens or other secrets in command arguments. Entries can
 be recalled into the editor, copied, deleted individually or cleared globally
