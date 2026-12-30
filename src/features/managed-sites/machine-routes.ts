@@ -222,9 +222,13 @@ export function createManagedSiteMachineRoutes({
                             ? "refused"
                             : "intervention" in outcome || "unknown" in outcome
                               ? "failed"
-                              : outcome.code === 0
-                                ? "succeeded"
-                                : "failed";
+                              : "status" in outcome
+                                ? outcome.status === "succeeded"
+                                    ? "succeeded"
+                                    : "failed"
+                                : outcome.code === 0
+                                  ? "succeeded"
+                                  : "failed";
                     let outcome: AppActionOutcome;
                     try {
                         outcome = await executeManagedSiteDeploy({
@@ -424,9 +428,13 @@ export function createManagedSiteMachineRoutes({
                             ? "refused"
                             : "intervention" in outcome || "unknown" in outcome
                               ? "failed"
-                              : outcome.code === 0
-                                ? "succeeded"
-                                : "failed";
+                              : "status" in outcome
+                                ? outcome.status === "succeeded"
+                                    ? "succeeded"
+                                    : "failed"
+                                : outcome.code === 0
+                                  ? "succeeded"
+                                  : "failed";
                     await recordBackupTriggerFact(
                         currentDir,
                         current.manifest.siteId,
