@@ -568,7 +568,7 @@ and does not guarantee the immutability of the executed code. See
 ## Advanced service commands
 `src/command-parser.ts` owns the small line-oriented argv grammar;
 `src/command-sequence.ts` owns ordered execution, first-failure stopping,
-per-step outcomes and the sequence deadline; `src/command-history.ts` owns the
+per-step outcomes, the typed overall outcome and the sequence deadline; `src/command-history.ts` owns the
 bounded optional JSON store. The browser surface is in
 `src/features/commands/` and uses the ordinary operation view rather than a
 second operation manager or workflow engine ([ADR 0071](adr/0071-service-command-sequences.md)).
@@ -580,7 +580,10 @@ per-stack lock and resolved again through Compose between commands. Those
 revalidation reads are capped by the configured Docker timeout and the remaining sequence deadline. `ActionRunner.exec()` runs
 `docker exec <id> <argv>` with no shell, no stdin/TTY, no user or working-dir
 override, bounded time and bounded output. The sequence always stops after a
-failed or unknown step and never retries, replays or switches containers.
+failed or unknown step and never retries, replays or switches containers. The
+operation manager consumes the runner's typed overall outcome directly and
+reserves room for the terminal skipped-step/final-outcome block when verbose
+output reaches the retained-output cap.
 
 When `COMPOSE_PANEL_COMMAND_HISTORY_ENABLED=true`, remembered entries are kept
 in `<stacksRoot>/.compose-panel/commands/history.json` with owner-only atomic
